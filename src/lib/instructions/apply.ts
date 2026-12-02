@@ -109,7 +109,7 @@ function cursorRuleBody(projectRoot: string, binName: string): string {
     "",
     `1. Run \`${binName} agents set-task "<short focus>"\` during the turn, even when the focus is unchanged.`,
     `2. Make \`${statusCommand}\` your final tool call.`,
-    "3. Append that command's stdout verbatim in a fenced code block at the bottom of the same substantive reply.",
+    "3. Write your whole answer after that call, and append that command's stdout verbatim in a fenced code block at the bottom of the same reply. Never end on the status block alone: some surfaces show only the last message.",
     "",
     "If a step is missing, the Stop hook runs the status check or carries your task forward itself. It sends one follow-up only when owned work is not committed and pushed, or when the session has never declared a task.",
   ].join("\n");

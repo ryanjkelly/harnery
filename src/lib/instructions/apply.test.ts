@@ -166,7 +166,7 @@ describe("applyInstructions (cursor)", () => {
     expect(has(".cursor/rules/harnery-turn-ritual.mdc")).toBe(true);
     expect(read(".cursor/rules/harnery-turn-ritual.mdc")).toContain("alwaysApply: true");
     expect(read(".cursor/rules/harnery-turn-ritual.mdc")).toContain(
-      "Append that command's stdout verbatim in a fenced code block",
+      "append that command's stdout verbatim in a fenced code block",
     );
     expect(read(".cursor/rules/harnery-turn-ritual.mdc")).not.toContain("prompt-context consume");
   });

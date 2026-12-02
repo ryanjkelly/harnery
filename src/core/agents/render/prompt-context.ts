@@ -303,7 +303,7 @@ function renderTurnRitualReminder(
   // Claude Code and Cursor can both enforce completed assistant reply text.
   const paste =
     adapter === "claude-code" || adapter === "cursor"
-      ? " and paste its output verbatim in a fenced code block at the end of your reply"
+      ? ". Write your whole answer after that call, as one final reply, and paste its output verbatim in a fenced code block at the end of that reply. Never put the answer before the status call and finish with the status block alone: some surfaces show only the last message and fold everything earlier away"
       : "";
   // The Stop hook heals a missing status, paste, or repeated task itself
   // (ADR 0266); only unfinished Git work and a never-declared task refuse.

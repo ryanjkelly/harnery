@@ -76,6 +76,9 @@ describe("renderPromptContext on the V3 coordination projection", () => {
     const claude = render({ turnRitualNudge: "claude-code" });
     expect(claude).toContain("Turn ritual:");
     expect(claude).toContain("paste its output verbatim in a fenced code block");
+    // The answer and the status share the final message, so surfaces that fold
+    // earlier messages still show the answer.
+    expect(claude).toContain("Write your whole answer after that call");
     // A missing status is healed, not refused (ADR 0266).
     expect(claude).not.toContain("bounced");
     expect(claude).toContain("not committed and pushed");
