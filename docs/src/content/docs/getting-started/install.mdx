@@ -8,7 +8,7 @@ sidebar:
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 :::caution[Pre-1.0]
-Harnery is still pre-1.0; the API surface is settling. Pin a specific minor version (`harnery@^0.33.0`) and read the [CHANGELOG](https://github.com/ryanjkelly/harnery/blob/main/CHANGELOG.md) before each upgrade.
+Harnery is still pre-1.0; the API surface is settling. Pin a specific minor version (`harnery@^0.57.0`) and read the [CHANGELOG](https://github.com/ryanjkelly/harnery/blob/main/CHANGELOG.md) before each upgrade.
 :::
 
 ## Requirements
@@ -62,7 +62,7 @@ Prefer to drive your package manager yourself? Same result:
 Pass flags to the one-liner through `bash -s --`:
 
 ```bash
-curl -fsSL https://harnery.com/install.sh | bash -s -- --method bun --version 0.3.2
+curl -fsSL https://harnery.com/install.sh | bash -s -- --method bun --version 0.57.0
 ```
 
 `--version` (or `HARNERY_VERSION`) pins a version, `--method npm|bun` forces a package manager, and `--install-runtime` installs Bun when neither Bun nor Node is present (without it, the installer prints how to get a runtime and exits). It's served straight from the docs site, so you can read it before running: [harnery.com/install.sh](https://harnery.com/install.sh).
@@ -97,7 +97,7 @@ This verifies the runtime + dependencies Harnery expects (Node version, optional
 harn init
 ```
 
-Run once per adapter to create the `.harnery/` coord root and wire that adapter's hooks. Pass `--adapter claude-code` (default), `cursor`, `codex`, or `opencode`; run it once per adapter when a project uses several. It is idempotent and preserves non-Harnery hooks. OpenCode has no hook file, so `--adapter opencode` installs a Harnery plugin under `.opencode/plugins/harnery/` instead. See [`harn init`](/cli/init/) for `--dry-run` and details.
+Creates the `.harnery/` coord root, installs the managed Git hooks and instructions block, and wires every adapter installed on this machine plus any adapter the project already uses (falling back to `claude-code` when neither is present). Pass `--adapter` with one or more of `claude-code`, `cursor`, `codex`, `opencode`, `antigravity`, or `all` to target specific harnesses. It is idempotent and preserves non-Harnery hooks. OpenCode has no hook file, so `--adapter opencode` installs a Harnery plugin under `.opencode/plugins/harnery/` instead. See [`harn init`](/cli/init/) for `--dry-run`, `--check`, and per-adapter details.
 
 ## Uninstall
 

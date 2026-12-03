@@ -449,7 +449,7 @@ Inspect a packet with `harn run proof <run-id>`. Human mode renders the
 status, criteria, evidence count, repository drift, unknowns, and transcript
 digest. `--json` emits the validated packet. Older packets whose repository
 comparison cannot be proved read with unknown drift and incomplete evidence.
-Failed `workflow run` commands include the proof path in their error output.
+Failed `harn run` commands include the proof path in their error output.
 
 Proof packets are bounded to 50 criteria, 200 evidence records, and 512 KiB.
 Labels, summaries, and references have field-level limits. Unknown acceptance

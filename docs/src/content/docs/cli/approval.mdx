@@ -1,0 +1,59 @@
+---
+title: harn approval
+description: Inspect and resolve durable workflow approvals parked by harn run.
+sidebar:
+  order: 51
+---
+
+```
+harn approval list [--status pending|approved|denied] [--remote] [--json]
+harn approval show <approval-id> [--json]
+harn approval approve <approval-id> [--actor <name>] [--reason <text>] [--json]
+harn approval deny <approval-id> [--actor <name>] [--reason <text>] [--json]
+```
+
+Inspects and resolves durable policy approvals created when a [`harn run`](/cli/run/#durable-approval-parking) workflow hits a policy `ask` verdict and parks under `.harnery/approvals/`.
+
+Approvals are durable and idempotent: resolving an approval records a receipt without auto-spawning the parked run, then prints the exact `harn run resume <run-id>` command to continue. Conflicting retries against an already-resolved approval are refused.
+
+## Subcommands
+
+### `list`
+
+Lists local workflow approvals. Filter with `--status pending|approved|denied` or emit structured records with `--json`.
+
+When a project shares dockets across machines (see [`harn decision`](/cli/decision/#sharing-across-machines)), pass `--remote` to also include pending approvals parked on other machines. Remote entries are marked read-only.
+
+```bash
+harn approval list --status pending
+harn approval list --remote
+```
+
+### `show <approval-id>`
+
+Displays one approval request, its target phase and action, addressed reviewer, status, and resolution receipt. If the ID is not present locally, `show` falls back to shared remote docket copies and prints who to ping on the originating machine.
+
+```bash
+harn approval show apr-0123456789abcdef0123
+```
+
+### `approve` / `deny`
+
+Resolves a pending local approval with `allow` (`approve`) or `deny` (`deny`).
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--actor <name>` | `$USER` / `$USERNAME` / `"operator"` | Actor recorded in the decision receipt. |
+| `--reason <text>` | none | Short bounded explanation recorded with the decision. |
+| `--json` | off | Emit the resolved approval record as JSON. |
+
+```bash
+harn approval approve apr-0123456789abcdef0123 --reason "diff verified"
+harn approval deny apr-0123456789abcdef0123 --reason "narrow target scope first"
+```
+
+## Cross-machine boundary
+
+Remote approvals can only be approved or denied on the machine that parked the run. Running `approve` or `deny` against a remote approval ID fails closed and prints the originating machine and ping target.
+
+See [`harn run`](/cli/run/#durable-approval-parking) for the full park-and-resume lifecycle.

@@ -1,0 +1,41 @@
+---
+title: harn instructions
+description: Inspect and version the repo-authored instruction bundle loaded by each adapter.
+sidebar:
+  order: 52
+---
+
+```
+harn instructions manifest [paths...] [--adapter <id>] [--format json|table] [-o <file>]
+```
+
+Inspects the repository-authored instruction files that each coding-agent adapter loads for a given working path, along with byte counts, character counts, and offline `o200k_base` token counts grouped by loading role (`always_loaded`, `just_in_time`, `runtime_config`).
+
+Use it to measure instruction-bundle size, audit what each adapter sees from a subdirectory or submodule, or save a versioned snapshot tied to the current Git commit.
+
+## Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--adapter <id>` | `all` | Target adapter: `claude-code`, `cursor`, `codex`, `opencode`, `antigravity`, or `all`. |
+| `--format <type>` | `json` | Output format: `json` or `table`. |
+| `-o, --output <file>` | stdout | Write the full JSON manifest to a file and print a short summary. |
+
+When no `[paths...]` are given, `manifest` inspects the current working directory. Passing multiple paths produces one profile per `(path, adapter)` pair.
+
+## Examples
+
+```bash
+# Emit a JSON manifest for every adapter at the current directory
+harn instructions manifest
+
+# Inspect Claude Code and Antigravity for two working paths
+harn instructions manifest --adapter claude-code . packages/app
+
+# Save the full manifest to disk
+harn instructions manifest --adapter all -o instruction-manifest.json
+```
+
+## Manifest shape
+
+The JSON output includes `schema_version`, `generated_at`, `source_commit` (current `HEAD`), `tokenizer` (`o200k_base`), `profile_count`, and `profiles[]`. Each profile reports its `components`, `canonical_sources`, and `totals` (files, bytes, tokens, and per-role breakdowns). Binary files report `chars: null` and `tokens: null`.

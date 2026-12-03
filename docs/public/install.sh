@@ -12,7 +12,7 @@
 # so every choice is flag- or env-driven. Idempotent; safe to re-run.
 #
 # Pass flags through the pipe with `bash -s --`:
-#   curl -fsSL https://harnery.com/install.sh | bash -s -- --method bun --version 0.3.2
+#   curl -fsSL https://harnery.com/install.sh | bash -s -- --method bun --version 0.57.0
 #
 # Flags / env:
 #   --method npm|bun        force a package manager           (env: HARNERY_INSTALL_METHOD)

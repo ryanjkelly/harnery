@@ -68,6 +68,7 @@ Use `.harnery/config.local.jsonc` when one machine needs a different value from 
 | `binName`      | string  | `harn`           | Host CLI bin name used in agent-facing prompts (see below) |
 | `timeZone`     | string  | system zone      | IANA zone for human-facing times and new journal timestamps (see below) |
 | `agents`       | object  | see below        | Host-owned agent ritual policy |
+| `admission`    | object  | see [`harn admission`](/cli/admission/#per-resource-defaults) | Per-resource slot limits, timeouts, and memory-pressure deferral |
 | `coord`        | object  | see below        | Coord-layer settings |
 | `storage`      | object  | see below        | Who can use the project's `.harnery/` state |
 | `artifacts`    | object  | see below        | Working-artifact retention |
@@ -359,7 +360,7 @@ segments are gone. See [`harn logs`](/cli/logs/) for the evidence fields and
 
 | Field              | Type | Default | Description |
 | ------------------ | ---- | ------- | ----------- |
-| `subscriptionOnly` | bool | `false` (engine) / `true` (stamped by `harn init`) | Pin `workflow run` to subscription billing: API-key vars are scrubbed from every child env, so children can only authenticate via the adapter CLI's stored login |
+| `subscriptionOnly` | bool | `false` (engine) / `true` (stamped by `harn init`) | Pin `harn run` to subscription billing: API-key vars are scrubbed from every child env, so children can only authenticate via the adapter CLI's stored login |
 
 `harn init` stamps `{ "subscriptionOnly": true }` into any project without a committed `workflow` key; an existing `workflow` key of any shape is never touched (set `false` for key-only CI hosts). Env override per process: `HARNERY_WORKFLOW_SUBSCRIPTION_ONLY=1|0`. See [run → billing safeguards](/cli/run/#billing-safeguards).
 

@@ -6,7 +6,7 @@ sidebar:
 ---
 
 :::caution[Pre-1.0]
-Still pre-1.0. Pin `harnery@^0.31.0` and skim the [CHANGELOG](https://github.com/ryanjkelly/harnery/blob/main/CHANGELOG.md) before upgrading; see [Install](/getting-started/install/).
+Still pre-1.0. Pin `harnery@^0.57.0` and skim the [CHANGELOG](https://github.com/ryanjkelly/harnery/blob/main/CHANGELOG.md) before upgrading; see [Install](/getting-started/install/).
 :::
 
 After `npm install -g harnery`, run a freshness check and a tour of the daily-driver commands.
@@ -39,8 +39,11 @@ harn agents status
 # Declare what you're working on so peers can see it
 harn agents set-task "rewriting the deploy command"
 
-# One-screen orientation snapshot (you, the repo, active peers)
-harn context
+# One-screen orientation snapshot (self, repo, submodules, peers)
+harn agents context
+
+# Declare task lifecycle when work is blocked or finished
+harn agents lifecycle done
 
 # Append a note to your own journal (survives in-session compaction)
 harn journal add note "looking at this from the email angle next"

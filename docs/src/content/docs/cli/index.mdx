@@ -6,31 +6,53 @@ sidebar:
 ---
 
 :::caution[Pre-1.0]
-Harnery is still pre-1.0; the surface below is documented but still settling. Pin a specific minor version (`harnery@^0.31.0`) and read the [CHANGELOG](https://github.com/ryanjkelly/harnery/blob/main/CHANGELOG.md) before each upgrade.
+Harnery is still pre-1.0; the surface below is documented but still settling. Pin a specific minor version (`harnery@^0.57.0`) and read the [CHANGELOG](https://github.com/ryanjkelly/harnery/blob/main/CHANGELOG.md) before each upgrade.
 :::
 
 Every command below links to its own page. Run `harn <command> --help` for the live flag list.
 
 ## Coord layer
 
-- [`harn agents`](./agents/): heartbeats, peers, claims, task focus
+- [`harn agents`](./agents/): live sessions, claims, task focus, lifecycle, handoffs, and pings
+- [`harn agents context`](./context/): one-screen orientation snapshot (self, repo, submodules, peers)
 - [`harn ledger-v3`](./ledger-v3/): inspect or initialize the canonical Event Ledger V3 epoch
-- [`harn events`](./events/): project latency and token economics from Event Ledger V3
+- [`harn events`](./events/): project latency, token economics, and queries from Event Ledger V3
+- [`harn semantic`](./semantic/): build and inspect evidence-cited semantic readings of active V3 generations
 - [`harn journal`](./journal/): per-agent markdown journal that survives compaction
-- [`harn decision`](./decision/): decision docket: file/resolve decisions instead of blocking on a human
+- [`harn decision`](./decision/): decision docket: file and resolve decisions with cited evidence instead of blocking on a human
 - [`harn checkpoint`](./checkpoint/): durable continuity capsules that survive context compaction
-- [`harn agents context`](./context/): one-screen orientation snapshot (self, repo, peers)
-- [`harn presence`](./presence/): read/set mobile vs office presence
+- [`harn presence`](./presence/): read/set mobile vs office presence and cross-machine session presence
+- [`harn relay`](./relay/): self-hosted end-to-end encrypted presence relay
+- [`harn artifacts`](./artifacts/): repository-local working artifacts under `.harnery/artifacts/`
+- [`harn review-pack`](./review-pack/): package a diff and context for review
 
-## Adapters + workflows
+## Adapters, workflows, and schedules
 
-- [`harn adapter`](./adapter/): registered Claude/Codex/Cursor capabilities and offline conformance bench
+- [`harn adapter`](./adapter/): registered Claude Code, Codex, Cursor, OpenCode, and Antigravity capabilities, conformance bench, and live attestation
+- [`harn instructions`](./instructions/): inspect and version the repo-authored instruction bundle per adapter
 - [`harn policy`](./policy/): validate host-enforced workflow policy documents
 - [`harn run`](./run/): bounded, schema-gated multi-adapter workflow scripts
-- [`harn approval`](./run/#durable-approval-parking): inspect and resolve durable run-policy approvals
+- [`harn approval`](./approval/): inspect and resolve durable run-policy approvals
 - [`harn schedule`](./schedule/): list every schedule on the machine, and run Harnery jobs on a timer with a read-only judge
 
-## Files + code navigation
+## Desktop, browser, and QA
+
+- [`harn computer`](./computer/): opt-in desktop and browser control with explicit approval modes
+- [`harn browse`](./browse/): Playwright-driven browser automation + visibility/layout checks
+- [`harn browse-ai`](./browse-ai/): accessibility-tree snapshots with element refs
+- [`harn browse-session`](./browse-session/): inspect and manage persistent browser profiles and sessions
+- [`harn fetch`](./fetch/): cookie-aware HTTP with a shared jar
+- [`harn webview`](./webview/): Bun.WebView page probe (experimental, Bun 1.4+)
+- [`harn read`](./read/): HTML → markdown via Readability + Turndown
+- [`harn cookies`](./cookies/): manage the shared cookie jar
+- [`harn qa-run`](./qa-run/): run deterministic multi-viewport browser page QA
+- [`harn qa-record`](./qa-record/): capture browser QA recordings and interaction artifacts
+- [`harn qa-status`](./qa-status/): inspect running and completed QA jobs
+- [`harn qa-verify`](./qa-verify/): verify recorded QA evidence and checks
+
+Every page loader above reads at human pace by default: 3 to 9 seconds between loads of one site, shared across processes, with `--no-pace` and `HARNERY_PACE=off` to opt out. See [Human pace](./browse/#human-pace).
+
+## Files and code navigation
 
 - [`harn grep`](./grep/): monorepo-aware code search with sensible default excludes
 - [`harn outline`](./outline/): code outline via the TS AST (PHP/Python by regex)
@@ -38,32 +60,32 @@ Every command below links to its own page. Run `harn <command> --help` for the l
 - [`harn toc`](./toc/): markdown header outline
 - [`harn section`](./section/): extract one markdown section by header
 - [`harn file-history`](./file-history/): concise per-file git log with line impact
+- [`harn files`](./files/): mint local or tunnel URLs to open repo files in the dashboard viewer
+- [`harn open`](./open/): open a local file or URL in the host viewer or browser
 - [`harn config-get`](./config-get/): read one value from a JSON/YAML config by dotted path
 - [`harn edit-batch`](./edit-batch/): one find/replace across many files in a single call
+- [`harn rm`](./rm/): preview and apply guarded removal of untracked local files
 
-## Web ops
+## Diagnostics, resources, and storage
 
-- [`harn browse`](./browse/): Playwright-driven browser automation + visibility/layout checks
-- [`harn browse-ai`](./browse-ai/): accessibility-tree snapshots with element refs
-- [`harn fetch`](./fetch/): cookie-aware HTTP with a shared jar
-- [`harn webview`](./webview/): Bun.WebView page probe (experimental, Bun 1.4+)
-- [`harn read`](./read/): HTML → markdown via Readability + Turndown
-- [`harn cookies`](./cookies/): manage the shared cookie jar
-
-Every page loader above reads at human pace by default: 3 to 9 seconds between loads of one site, shared across processes, with `--no-pace` and `HARNERY_PACE=off` to opt out. See [Human pace](./browse/#human-pace).
+- [`harn admission`](./admission/): machine-wide FIFO slot queues and durable detached jobs for heavy work
+- [`harn supervisor`](./supervisor/): run Harnery's optional local diagnostic supervisor
+- [`harn resources`](./resources/): read cached CPU, memory, disk capacity, and resource pressure
+- [`harn diagnostics`](./diagnostics/): inspect, capture, replay, and compare bounded local diagnostic bundles
+- [`harn machine`](./machine/): hardware and system specs (OS, CPU, memory, GPUs, disks, displays)
+- [`harn disk`](./disk/): inspect local disk usage and free space
+- [`harn logs`](./logs/): inspect effective log budgets, usage, pressure, and bounded records
+- [`harn storage`](./storage/): inventory storage and preview or confirm one exact maintenance transaction
 
 ## Utilities
 
-- [`harn tokens`](./tokens/): offline token counting (o200k_base)
-- [`harn eml`](./eml/): Gmail .eml → clean chronological markdown
+- [`harn tokens`](./tokens/): offline token counting (`o200k_base`)
+- [`harn eml`](./eml/): Gmail `.eml` → clean chronological markdown
 - [`harn env`](./env/): runtime + tooling environment report
 - [`harn docs`](./docs/): markdown freshness, frontmatter, lint, sweep, and index
-- [`harn devtools`](./devtools/): local Claude Code / Codex / Cursor status
-
-## Storage and logs
-
-- [`harn logs`](./logs/): inspect effective log budgets, usage, pressure, and bounded records
-- [`harn storage`](./storage/): inventory storage and preview or confirm one exact maintenance transaction
+- [`harn devtools`](./devtools/): signed-in Claude Code, Codex, Cursor, and Antigravity accounts, plan usage, and helper limits
+- [`harn permissions`](./permissions/): read-only summary of coding-agent permissions and live desktop approvals
+- [`harn claude-desktop`](./claude-desktop/): Claude desktop-app session index and cross-account mirroring
 
 ## Lifecycle
 
@@ -74,4 +96,5 @@ Every page loader above reads at human pace by default: 3 to 9 seconds between l
 - [`harn doctor`](./doctor/): runtime + dependency check
 - [`harn servers`](./servers/): list, stop, and clean up every local server started in the project
 - [`harn tunnel`](./tunnel/): IP-gated Cloudflare quick tunnel(s); run several at once with `--name`
+- [`harn autoupdate`](./autoupdate/): activity-fired project self-update
 - [`harn completion`](./completion/): shell tab completion (bash/zsh/fish)

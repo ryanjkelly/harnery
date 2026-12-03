@@ -1,12 +1,12 @@
 ---
 title: Harnery
-description: Multi-agent coordination, adapter integrations, and portable CLI utilities for Claude Code, Cursor, and Codex.
+description: Multi-agent coordination for Claude Code, Cursor, Codex, OpenCode, and Google Antigravity, with a local dashboard and portable CLI utilities.
 template: splash
 hero:
   image:
     file: ../../assets/harnery-emblem.svg
     alt: Harnery emblem
-  tagline: Multi-agent coordination, adapter integrations, and portable CLI utilities for Claude Code, Cursor, and Codex.
+  tagline: Multi-agent coordination for Claude Code, Cursor, Codex, OpenCode, and Google Antigravity, with a local dashboard and portable CLI utilities.
   actions:
     - text: Get started
       link: /getting-started/install/
@@ -24,23 +24,23 @@ hero:
 import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 
 :::caution[Pre-1.0]
-Harnery is still pre-1.0. Pin a specific minor version (`harnery@^0.32.0`) and read the [CHANGELOG](https://github.com/ryanjkelly/harnery/blob/main/CHANGELOG.md) before each upgrade. Details on [Install](/getting-started/install/).
+Harnery is still pre-1.0. Pin a specific minor version (`harnery@^0.57.0`) and read the [CHANGELOG](https://github.com/ryanjkelly/harnery/blob/main/CHANGELOG.md) before each upgrade. Details on [Install](/getting-started/install/).
 :::
 
 ## What's inside
 
 <CardGrid stagger>
   <Card title="Coord layer" icon="puzzle">
-    `.harnery/active/` heartbeats, claim-time guards, commit-time guards, the canonical event stream, and adapter integrations for Claude Code, Cursor, and Codex.
+    Event Ledger V3, claim-time and commit-time guards, cross-machine presence, and adapter hooks for Claude Code, Cursor, Codex, OpenCode, and Google Antigravity (plus the OpenClaw event plugin).
   </Card>
-  <Card title="Portable utilities" icon="laptop">
-    `tokens`, `eml`, `env`, `grep`, `docs`, `browse`, `fetch`, `read`, `devtools`. Cross-platform and dependency-light, with sensible defaults out of the box.
+  <Card title="Decisions, runs & schedules" icon="rocket">
+    `harn decision` files and resolves decisions with cited evidence instead of blocking on a human. `harn run` drives schema-gated multi-adapter scripts with approval parking. `harn schedule` runs recurring checks on a timer.
   </Card>
   <Card title="Standalone web UI" icon="open-book">
-    `harn web up` boots a local Next.js dashboard for coord state, workflows, and per-project introspection.
+    `harn web up` boots a local Next.js dashboard for live agents, file claims, feed, decisions, workflows, schedules, permissions, usage, diagnostics, and repository files.
   </Card>
-  <Card title="Backup" icon="rocket">
-    `harn backup` snapshots `.harnery/` via [restic](https://restic.net/).
+  <Card title="Desktop, browser & toolkit" icon="laptop">
+    Opt-in desktop and browser control (`computer`, `browse`, `fetch`, `read`), machine-wide job queues (`admission`), `devtools`, `backup`, and the `harnery/lib/*` toolkit for embedding hosts.
   </Card>
 </CardGrid>
 
@@ -53,7 +53,25 @@ Harnery is still pre-1.0. Pin a specific minor version (`harnery@^0.32.0`) and r
 />
 
 <LinkCard
+  title="Operate the V3 event ledger"
+  description="Initialize, inspect, back up, and replace Harnery's canonical event ledger."
+  href="/guides/event-ledger-v3/"
+/>
+
+<LinkCard
+  title="Run scheduled jobs"
+  description="See every schedule on a machine in one list and run project checks judged by a read-only agent."
+  href="/guides/scheduled-jobs/"
+/>
+
+<LinkCard
   title="Manage Claude Desktop sessions"
   description="Keep sessions visible across account switches and archive completed work from durable lifecycle evidence."
   href="/guides/manage-claude-desktop-sessions/"
+/>
+
+<LinkCard
+  title="Embed Harnery in your own CLI"
+  description="Compose Harnery's command tree under your own binary name and understand the product vs toolkit surface tiers."
+  href="/concepts/embedding/"
 />

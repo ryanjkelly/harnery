@@ -2,19 +2,31 @@
 title: Web UI
 description: The standalone Next.js dashboard for Harnery's coord state.
 sidebar:
-  order: 2
+  order: 3
 ---
 
 `harn web up` boots a Next.js dashboard that reads `.harnery/` directly from disk. There is no server-side database or API key to manage. Core coordination remains daemonless. The dashboard may start optional local services, including the resource observer, for features that need stable sampling between requests. The intended audience is the operator sitting in front of the monorepo.
 
 ## What you see
 
-- **Dashboard (`/`)**: every active and stale agent as a card with name, age, platform, last-tool, model, task, and turn summary. File claims table at the bottom.
-- **Per-agent page (`/agents/<id>`)**: full heartbeat detail, claimed files, parsed journal entries newest-first, last 60 events emitted by this agent.
-- **Workflows (`/workflows` + `/workflows/<run-id>`)**: live and terminal workflow runs, proof packets, policy decisions, and validated workspace allocation, verification, integration, conflict, and cleanup state.
-- **Events (`/events`)**: validated V3 rows with type-filter chips and per-instance drill-through.
+Routes are grouped in the navigation bar and searchable from the command palette (`Ctrl K` / `⌘K` or `/`):
+
+- **Dashboard (`/`)**: active and stale agents as cards with name, age, platform, last tool, model, task, activity, lifecycle, and turn summary, plus the file claims table at the bottom.
+- **Per-agent page (`/agents/<id>`)**: full heartbeat detail, claimed files, parsed journal entries newest-first, and recent events emitted by that agent.
+- **Live (`/live`)**: live command stream with declared tool intent across active sessions.
+- **Servers (`/servers`)**: local dev servers and tunnels registered in the project, with port status, logs, and stop controls.
+- **Schedules (`/schedules`)**: every schedule discovered on this machine alongside the project's Harnery jobs and their run history.
+- **Resources (`/resources`)**: host CPU, memory, disk pressure, and per-agent process-tree attribution fed by the optional local observer.
+- **Diagnostics (`/diagnostics`)**: local diagnostic findings, frozen evidence bundles, replay comparisons, and pressure advice.
 - **Logs (`/logs`)**: a moving two-minute view of every registered structured-log family, with severity filters, pause controls, and record details.
+- **Events (`/events`)**: validated V3 rows with type-filter chips and per-instance drill-through.
 - **Feed (`/feed`)**: the messages agents send each other and their journal entries in one time-ordered list, with filters for kind, category, machine, agent, and text. It includes other machines' items when the project sets [`feed.share`](/reference/config-schema/#feed) ([ADR 0274](/decisions/0274-one-feed-of-agent-messages-and-journals/)).
+- **Decisions (`/decisions` + `/decisions/<id>`)**: the decision docket, pending reviews, precedents, and resolution history.
+- **Workflows (`/workflows` + `/workflows/<run-id>`)**: live and terminal `harn run` executions, proof packets, policy decisions, and parked approvals.
+- **Files (`/browse`, `/files`), Images (`/images`), and Storage (`/storage`)**: repository file browser and rendered viewer, image gallery, and storage footprint inventory.
+- **Codec (`/codec`)**: live team-in-motion view of active sessions, roster, replay, and snapshot comparison tools.
+- **Permissions (`/permissions`)**: read-only summary of Claude Code, Codex, Cursor, and Antigravity permission settings, plus localhost-only controls for your computer-use mode.
+- **Usage (`/usage`) and Tools (`/devtools`)**: signed-in accounts, quota windows, reset timers, pace trends, and helper model limits across installed coding tools.
 
 ## Realtime
 
