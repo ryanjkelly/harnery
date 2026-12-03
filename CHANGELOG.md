@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.58.0
+
+### Minor Changes
+
+- 7799a69: Add first-class Google Antigravity (`antigravity`) adapter support across the adapter registry, Event Ledger V3, hook wiring and runtime translation, headless workflow spawning, CLI commands, and web dashboard (ADR 0074).
+- bb6745a: Add Google Antigravity usage and quota support to `harn devtools` (and the dashboard Usage and Tools pages). Discovers local Antigravity ACP account stores, reads 5-hour and weekly quotas for Gemini and third-party model pools plus plan tier from Google Cloud Code Assist (`retrieveUserQuotaSummary` and `loadCodeAssist`), and falls back to an in-memory Google OAuth2 refresh when a 1-hour access token has expired without writing back to disk.
+- 31f270c: Every schedule record can now carry `work`: what it runs. OS timers give each systemd `ExecStart=` line and crontab entries their command text; T3 Code tasks and Codex app automations give their prompt, model and effort. One shared secret redactor masks anything that looks like a password, key or token as `‹redacted›` before the text enters a record, and `work.redacted` says when it did. A Harnery job's commands and agent moved from `job` into `work`; `job` keeps enrollment, owner, limits and the newest run. Environment variable values, inbox text and webhook secrets are still never read.
+- c0d0485: Name the agent behind a commit in progress. The pre-commit hook records which session is committing until `post-commit` clears it, and the new `agents git-activity` command lists those commits with the repository, elapsed time and the build slots the session holds. Admission holders now record the queueing session (`instance_id`, `agent`), and `admission status` prints `label (agent-Name, pid N)`. Finalization refusals name peers whose commits are still running in an affected repository, and `agents status --end-turn` issues the box with a warning, instead of refusing, when the only findings are freshness findings that every affected repository's in-progress peer commit explains. Findings about the session's own work still refuse. See ADR 0279.
+- 10f142b: Keep a private, redacted excerpt of each failed tool call's input and error for 14 days, and show it in `harn events query` with the file or target each call named. The event ledger itself still stores no tool text.
+- df3cf94: A Harnery job's schedule record now carries `job`: its gather commands (argv as written, environment variable names only), its judge agent with the full prompt, its enrollment state here, owner, limits and newest run. `harn schedule show` prints them in plain words. The separate `harnery` object on `schedule show --json` is removed; read `record.job` instead.
+
+### Patch Changes
+
+- a41576c: `browse --login` under WSL clears the sign-in profile's saved tabs before it opens the window. The profile continues where it left off so browser-session cookies survive, and each headless run on it added a blank tab to the saved session, so the window opened with every tab from earlier sign-ins. Cookies are untouched.
+- 9711ccf: The Claude Code, Cursor, and generated Cursor rule turn-ritual text now tells agents to write their whole answer after the end-of-turn status call, in the same final reply as the status block. Surfaces that fold every message but the last no longer hide the answer behind a status-only final message.
+
 ## 0.57.0
 
 ### Minor Changes
