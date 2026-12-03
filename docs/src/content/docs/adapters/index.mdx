@@ -1,0 +1,76 @@
+---
+title: Adapters
+description: How Harnery wires Claude Code, Codex, Cursor, Google Antigravity, and OpenCode into one shared coordination layer.
+sidebar:
+  order: 0
+---
+
+import { LinkCard, CardGrid } from '@astrojs/starlight/components';
+
+Every supported coding agent joins the same `.harnery/` coordination root, Event Ledger V3, file-claim guards, commit guards, journals, decision docket, and web dashboard. A repository can run one harness or mix several at once: Claude Code, Codex, Cursor, Google Antigravity, and OpenCode all see each other as peers in the same checkout.
+
+## At a glance
+
+| Adapter | CLI binary | Project wiring | Events | Skills dir | Workflow effort |
+| --- | --- | --- | ---: | --- | --- |
+| [Claude Code](/adapters/claude-code/) | `claude` | `.claude/settings.json` | 13 | `.claude/skills/` | `--effort` |
+| [Codex](/adapters/codex/) | `codex` | `.codex/hooks.json` | 11 | `.agents/skills/` | `-c model_reasoning_effort` |
+| [Cursor](/adapters/cursor/) | `cursor-agent` | `.cursor/hooks.json` | 13 | `.agents/skills/` | Model ID only |
+| [Google Antigravity](/adapters/antigravity/) | `agy` | `.agents/hooks.json` (`"harnery"` bucket) | 5 | `.agents/skills/` | `--effort` |
+| [OpenCode](/adapters/opencode/) | `opencode` | `.opencode/plugins/harnery/` plugin | 12 | `.agents/skills/` | Model ID only |
+
+## Pick your adapter
+
+<CardGrid>
+  <LinkCard
+    title="Claude Code"
+    description="13 hooks in .claude/settings.json, CLAUDE.md shim, fork lineage detection, helper limits, and usage tracking."
+    href="/adapters/claude-code/"
+  />
+  <LinkCard
+    title="Codex"
+    description="11 native hooks with strict schema and timeouts, separate /hooks trust approval, WSL bridge, and sandbox projection."
+    href="/adapters/codex/"
+  />
+  <LinkCard
+    title="Cursor"
+    description="13 hooks across IDE and CLI modes, .cursorindexingignore exclusion, and optional Cloud Agents status."
+    href="/adapters/cursor/"
+  />
+  <LinkCard
+    title="Google Antigravity"
+    description="Named hook bucket in .agents/hooks.json, T3 Code transcript context fill, OAuth quota tracking, and Stop enforcement."
+    href="/adapters/antigravity/"
+  />
+  <LinkCard
+    title="OpenCode"
+    description="In-process plugin under .opencode/plugins/harnery/ bridging 12 lifecycle hooks with automatic tool PATH setup."
+    href="/adapters/opencode/"
+  />
+  <LinkCard
+    title="OpenClaw (event plugin)"
+    description="Hook-only Event Ledger V3 plugin for OpenClaw gateways. Not a harn run spawn target."
+    href="/guides/openclaw/"
+  />
+</CardGrid>
+
+## Common commands
+
+```bash
+# Wire every adapter installed on this machine plus any already wired in the project
+harn init
+
+# Wire a specific adapter or all five at once
+harn init --adapter codex
+harn init --adapter all
+
+# Verify hooks, runtimes, and adapter-specific setup
+harn doctor
+harn init --check
+
+# Inspect declared workflow capabilities and run the offline conformance bench
+harn adapter list
+harn adapter bench
+```
+
+See [`harn init`](/cli/init/) for cross-OS portable hook commands (`hooks.portableCommands`) and [`harn adapter`](/cli/adapter/) for the capability catalog and live attestation.

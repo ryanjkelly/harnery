@@ -75,6 +75,10 @@ export default defineConfig({
           items: [{ autogenerate: { directory: "getting-started" } }],
         },
         {
+          label: "Adapters",
+          items: [{ autogenerate: { directory: "adapters" } }],
+        },
+        {
           label: "Features",
           items: [{ autogenerate: { directory: "features" } }],
         },

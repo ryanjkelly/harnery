@@ -1,0 +1,77 @@
+---
+title: Google Antigravity
+description: Wire Google Antigravity into Harnery with named hook buckets, transcript context telemetry, OAuth quota tracking, and Stop enforcement.
+sidebar:
+  order: 4
+---
+
+Google Antigravity (`antigravity`) connects to Harnery through a named `"harnery"` bucket inside `.agents/hooks.json`, reads context fill and per-turn token usage from local transcripts, and runs headless workflow children through the `agy` CLI.
+
+## Quick setup
+
+```bash
+harn init --adapter antigravity
+harn doctor
+```
+
+## Hook wiring
+
+`harn init` writes 5 native events under the top-level `"harnery"` bucket in `.agents/hooks.json` with a 20-second timeout on each handler. Any sibling buckets you keep in `.agents/hooks.json` are preserved untouched.
+
+| Event | Shape | `agent-hook` subcommand |
+| --- | --- | --- |
+| `SessionStart` | Flat handler | `session-start` |
+| `PreInvocation` | Flat handler | `user-prompt-submit` |
+| `PreToolUse` | Grouped (`matcher: "*"`) | `pre-tool-use` |
+| `PostToolUse` | Grouped (`matcher: "*"`) | `post-tool-use` |
+| `Stop` | Flat handler | `stop` |
+
+Two Antigravity-specific details that `harn init` and `agent-hook` handle automatically:
+
+- **Hook working directory:** Antigravity runs hook commands from the directory holding `hooks.json` (`.agents/`), so repo-relative hook paths are resolved relative to `.agents/`.
+- **Tool failures:** `PostToolUse` includes an `error` field when a tool call fails, so Harnery records tool failures without needing a separate failure event.
+
+## Lifecycle, Stop enforcement, and T3 Code surfaces
+
+- **Mid-turn `PreInvocation` gating:** Antigravity fires `PreInvocation` on internal model steps inside a turn as well as on user prompts. Harnery gates non-zero mid-turn invocations so swept or unrecovered sessions cannot flood conversation history with repeated peer tables.
+- **Stop enforcement and self-healing:** `Stop` supports ADR 0266 end-turn self-healing, Antigravity's native `{ decision: "continue", reason }` continuation response with loop protection, and background-task deferral (`fullyIdle: false`).
+- **T3 Code integration:** Harnery recognizes Antigravity sessions running inside T3 Code, including its `mcp_t3-code_*` tool names for session-title renames and delegation linking.
+
+## Instructions and skills
+
+- **Instructions block:** spliced into `AGENTS.md`.
+- **Skills:** installed in `.agents/skills/` (`harn-decide`, `harn-end`, and `harn-computer` when enabled).
+
+## Context telemetry and compaction
+
+Harnery reads local `transcript.jsonl` `PLANNER_RESPONSE` rows to derive per-turn token usage and context fill (pairing `input_tokens + cache_read_tokens` against published model context limits), and discovers transcripts across `ANTIGRAVITY_APP_DATA_DIR`, `~/.gemini/antigravity-ide`, and T3 Code ACP stores (`~/.t3/userdata/providers/antigravity/*/antigravity-acp`). `harn agents status` reports the resulting context fill directly.
+
+Antigravity does not currently expose `PreCompact` or `PostCompact` hooks.
+
+## Workflows (`harn run`)
+
+| Field | Value |
+| --- | --- |
+| Binary | `agy` ([antigravity.google/docs/install](https://antigravity.google/docs/install)) |
+| Login | Run `agy` and complete sign-in |
+| Subscription guard | Scrubs `GEMINI_API_KEY` when `workflow.subscriptionOnly` is `true` |
+| Model & effort | Supported; effort maps to `--effort` (`low`, `medium`, `high`, `xhigh`, `max`) |
+| Turn ceiling | Unsupported (`agy -p` has no turn-ceiling flag; rely on `timeoutMs`) |
+| Session ID | Supported (read from `conversation_id` in `--output-format json`) |
+| Cost | Unsupported (JSON envelope reports token usage without a USD total) |
+| Sandbox projection | Not declared; full access uses `--dangerously-skip-permissions` |
+
+## Usage and permissions
+
+- **Accounts and quotas:** `harn devtools --tool antigravity` discovers local Antigravity ACP stores (`~/.gemini/antigravity-acp` and `~/.t3/userdata/providers/antigravity/*/antigravity-acp`) holding `antigravity-oauth-token` and queries Cloud Code Assist quota summaries. When a 1-hour Google access token expires, Harnery performs an in-memory exchange using Google's non-rotating OAuth2 refresh token without writing back to disk.
+- **Permissions:** `harn permissions` reads `~/.gemini/antigravity-cli/settings.json` for agent mode, tool permission policy, terminal sandbox, non-workspace access, project trust, and allow/ask/deny rules.
+
+## Diagnostics and removal
+
+```bash
+harn agents adapter-probe antigravity
+harn devtools doctor --tool antigravity
+harn deinit --adapter antigravity
+```
+
+`harn deinit --adapter antigravity` removes only the `"harnery"` bucket from `.agents/hooks.json` and leaves any sibling buckets intact.

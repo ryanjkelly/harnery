@@ -1,0 +1,87 @@
+---
+title: Codex
+description: Wire OpenAI Codex into Harnery, authorize hooks, bridge Windows-native Codex to WSL, and project workflow sandboxes.
+sidebar:
+  order: 2
+---
+
+Codex (`codex`) connects to Harnery through `.codex/hooks.json` for live coordination and `codex exec` for workflow runs. It is also the adapter with native filesystem sandbox projection in `harn run`.
+
+## Quick setup
+
+```bash
+harn init --adapter codex
+harn doctor
+```
+
+:::caution[Authorize hooks inside Codex]
+Writing `.codex/hooks.json` does not authorize its commands. Codex stores hook trust separately by path and command hash, so all 11 Harnery hooks stay inactive until you approve them:
+
+- **Terminal UI:** run `/hooks` and approve the project's Harnery commands.
+- **Codex Desktop:** open **Settings > Hooks** for the project and approve them.
+
+Start a fresh task after approval so `SessionStart` fires cleanly. Harnery never writes Codex's trust store or bypasses hook approval.
+:::
+
+## Hook wiring
+
+`harn init` merges 11 native events into `.codex/hooks.json` under Codex's strict top-level schema (`description` + `hooks`) with nested `{ hooks: [{ type, command, timeout }] }` entries. Any legacy `PostToolUseFailure` or `StopFailure` entries from earlier versions are automatically removed during `init` so Codex does not reject the file.
+
+| Event | `agent-hook` subcommand | Timeout |
+| --- | --- | ---: |
+| `SessionStart` | `session-start` | 20s |
+| `UserPromptSubmit` | `user-prompt-submit` | 20s |
+| `PreToolUse` | `pre-tool-use` | 20s |
+| `PermissionRequest` | `permission-request` | 20s |
+| `PostToolUse` | `post-tool-use` | 20s |
+| `SubagentStart` | `sub-agent-start` | 20s |
+| `SubagentStop` | `sub-agent-stop` | 20s |
+| `PreCompact` | `pre-compact` | 20s |
+| `PostCompact` | `post-compact` | 20s |
+| `Stop` | `stop` | 20s |
+| `SessionEnd` | `session-end` | 3s |
+
+Without an explicit `timeout`, Codex waits up to 600 seconds for a stalled hook and then fails open. `harn doctor` flags missing or modified timeouts as stale and reports any Codex hook runs from the last 24 hours that started without finishing.
+
+## Instructions and skills
+
+- **Instructions block:** Codex reads `AGENTS.md` natively, where `harn init` splices the managed coordination block.
+- **Skills:** installed in the vendor-neutral `.agents/skills/` directory (`harn-decide`, `harn-end`, and `harn-computer` when enabled).
+
+## Compaction recovery
+
+`PreCompact` writes a durable continuity checkpoint. `PostCompact` is observed and recorded, and Harnery injects the recovery briefing on the next submitted prompt.
+
+## Windows-native Codex with a WSL project
+
+When Codex runs on Windows against a repository inside WSL (`\\wsl.localhost` or `\\wsl$`):
+
+1. Task identity crosses the boundary via `CODEX_THREAD_ID`, which must be listed in `WSLENV` so child WSL commands inherit the same session identity.
+2. A project that sets `hooks.codexWindowsBridge.entryPoint` in `.harnery/config.jsonc` gets a `commandWindows` field on every Codex hook entry so Windows-native Codex hands WSL paths directly to that bridge.
+3. `harn doctor` runs three dedicated checks (`codex:WSL bridge`, `codex:Windows hook route`, and `codex:hook runs`) and flags recent `mid_flight_onboarding` identity drops.
+4. In this hybrid setup, the Linux Codex binary inside WSL may differ from the Windows Desktop process, so `doctor` reports hook authorization as unverified instead of reading the wrong trust store. See [`harn doctor`](/cli/doctor/#windows-native-codex-with-a-wsl-project).
+
+## Workflows (`harn run`)
+
+| Field | Value |
+| --- | --- |
+| Binary | `codex` (`npm install -g @openai/codex`) |
+| Login | `codex login` |
+| Subscription guard | Scrubs `OPENAI_API_KEY` when `workflow.subscriptionOnly` is `true` |
+| Model & effort | Supported; effort maps to `-c model_reasoning_effort="<level>"` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`) |
+| Turn ceiling | Unsupported (`codex exec` has no turn-ceiling flag; rely on `timeoutMs`) |
+| Session ID & cost | Unsupported on `--output-last-message` |
+| Sandbox projection | Supported: maps policy mode to `--sandbox read-only|workspace-write` and writable roots to `sandbox_workspace_write.writable_roots`; full access uses `--sandbox danger-full-access` |
+
+## Usage and permissions
+
+- **Accounts and quotas:** `harn devtools --tool codex` reads `$CODEX_HOME`, `~/.codex`, every `~/.codex*` directory with `auth.json`, and CLI Proxy API copies. For live quota and credit usage it tries direct `chatgpt.com/backend-api/wham/usage`, `codex app-server` (`account/rateLimits/read`), CLI Proxy, and finally the newest local rollout snapshot.
+- **Permissions:** `harn permissions` queries `codex app-server` (`config/read` and `hooks/list`) to report the effective approval policy, sandbox, project trust, and per-hook trust state. Pass `--no-codex` to skip the app-server query when you need a faster read.
+
+## Diagnostics and removal
+
+```bash
+harn doctor
+harn devtools doctor --tool codex
+harn deinit --adapter codex
+```

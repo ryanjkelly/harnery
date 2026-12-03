@@ -97,7 +97,7 @@ This verifies the runtime + dependencies Harnery expects (Node version, optional
 harn init
 ```
 
-Creates the `.harnery/` coord root, installs the managed Git hooks and instructions block, and wires every adapter installed on this machine plus any adapter the project already uses (falling back to `claude-code` when neither is present). Pass `--adapter` with one or more of `claude-code`, `cursor`, `codex`, `opencode`, `antigravity`, or `all` to target specific harnesses. It is idempotent and preserves non-Harnery hooks. OpenCode has no hook file, so `--adapter opencode` installs a Harnery plugin under `.opencode/plugins/harnery/` instead. See [`harn init`](/cli/init/) for `--dry-run`, `--check`, and per-adapter details.
+Creates the `.harnery/` coord root, installs the managed Git hooks and instructions block, and wires every adapter installed on this machine plus any adapter the project already uses (falling back to `claude-code` when neither is present). Pass `--adapter` with one or more of [`claude-code`](/adapters/claude-code/), [`cursor`](/adapters/cursor/), [`codex`](/adapters/codex/), [`opencode`](/adapters/opencode/), [`antigravity`](/adapters/antigravity/), or `all` to target specific harnesses. It is idempotent and preserves non-Harnery hooks. OpenCode has no hook file, so `--adapter opencode` installs a Harnery plugin under `.opencode/plugins/harnery/` instead. See [Adapters](/adapters/) for per-harness guides and [`harn init`](/cli/init/) for `--dry-run`, `--check`, and flag details.
 
 ## Uninstall
 

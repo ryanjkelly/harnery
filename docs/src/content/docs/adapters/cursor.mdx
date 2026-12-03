@@ -1,0 +1,78 @@
+---
+title: Cursor
+description: Wire Cursor IDE and Cursor Agent CLI into Harnery with hooks, editor exclusions, permissions, and usage tracking.
+sidebar:
+  order: 3
+---
+
+Cursor (`cursor`) integrates with Harnery through `.cursor/hooks.json` for both the Cursor IDE and the `cursor-agent` CLI, plus managed indexing exclusions so runtime coordination state never slows down the editor.
+
+## Quick setup
+
+```bash
+harn init --adapter cursor
+harn doctor
+```
+
+## Hook wiring
+
+`harn init` writes 13 camelCase events into `.cursor/hooks.json` using Cursor's flat `{ command }` entry shape and ensures `"version": 1` at the root.
+
+| Event | `agent-hook` subcommand |
+| --- | --- |
+| `sessionStart` | `session-start` |
+| `sessionEnd` | `session-end` |
+| `preToolUse` | `pre-tool-use` |
+| `postToolUse` | `post-tool-use` |
+| `postToolUseFailure` | `post-tool-use-failure` |
+| `beforeShellExecution` | `before-shell-execution` |
+| `afterShellExecution` | `after-shell-execution` |
+| `subagentStart` | `sub-agent-start` |
+| `subagentStop` | `sub-agent-stop` |
+| `beforeSubmitPrompt` | `user-prompt-submit` |
+| `afterAgentResponse` | `after-agent-response` |
+| `preCompact` | `pre-compact` |
+| `stop` | `stop` |
+
+Harnery wires both the generic tool hooks (`preToolUse` / `postToolUse`) and the shell-specific hooks (`beforeShellExecution` / `afterShellExecution`) because remote and CLI modes do not always dispatch generic tool hooks for shell commands. Event Ledger V3 deduplicates overlapping shell deliveries using a private command fingerprint.
+
+## Editor indexing and watcher exclusions
+
+Cursor's codebase indexer and file watcher do not obey `.harnery/.gitignore`. `harn init` adds a managed `.harnery/` entry to `.cursorindexingignore` and merges `"**/.harnery/**": true` under `files.watcherExclude` in `.vscode/settings.json` so high-volume ledger and artifact writes do not trigger indexing storms. `harn deinit` removes only the entries Harnery added.
+
+## Instructions and skills
+
+- **Instructions block:** spliced into `AGENTS.md`.
+- **Skills:** installed in `.agents/skills/` (`harn-decide`, `harn-end`, and `harn-computer` when enabled).
+
+## Compaction
+
+`preCompact` is wired to write a durable continuity checkpoint. Harnery does not wire an unverified Cursor post-compact hook yet.
+
+## Workflows (`harn run`)
+
+| Field | Value |
+| --- | --- |
+| Binary | `cursor-agent` (`curl https://cursor.com/install -fsS \| bash`) |
+| Login | `cursor-agent login` |
+| Subscription guard | Scrubs `CURSOR_API_KEY` when `workflow.subscriptionOnly` is `true` |
+| Model selection | Supported |
+| Effort selection | Unsupported as a separate flag: Cursor encodes effort inside parameterized model IDs, and Harnery does not rewrite model IDs (passing `effort` fails before launch) |
+| Turn ceiling | Unsupported (`cursor-agent` has no turn-ceiling flag; rely on `timeoutMs`) |
+| Session ID | Supported (read from the JSON result envelope) |
+| Cost | Unsupported (not reported in the JSON result envelope) |
+| Sandbox projection | Not declared; full access uses `--sandbox disabled` |
+
+## Usage and permissions
+
+- **Accounts and billing usage:** `harn devtools --tool cursor` reads both the CLI's `~/.config/cursor/auth.json` and the IDE's `state.vscdb`, querying Cursor's current-period usage endpoint for billing-cycle percentages and on-demand spend.
+- **Cursor Cloud Agents (optional):** store a Cursor API key with `harn devtools cursor-key set` (or set `CURSOR_API_KEY`) to add Cloud Agent run counts from the public `/v0` API.
+- **Permissions:** `harn permissions` reads the CLI's approval mode, sandbox, and allow/deny rules from `~/.cursor/cli-config.json` and `.cursor/cli.json`.
+
+## Diagnostics and removal
+
+```bash
+harn agents adapter-probe cursor
+harn devtools doctor --tool cursor
+harn deinit --adapter cursor
+```

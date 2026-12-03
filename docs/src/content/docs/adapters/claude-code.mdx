@@ -1,0 +1,80 @@
+---
+title: Claude Code
+description: Wire Claude Code into Harnery with hooks, skills, fork lineage detection, helper limits, and usage tracking.
+sidebar:
+  order: 1
+---
+
+Claude Code is Harnery's default adapter (`claude-code`) and has the widest surface across hooks, workflow runs, compaction recovery, usage tracking, and helper cost limits.
+
+## Quick setup
+
+```bash
+harn init --adapter claude-code
+harn doctor
+```
+
+Running `harn init` with no flags also wires Claude Code whenever the `claude` CLI is installed, when `.claude/settings.json` already has Harnery hooks, or as the fallback when no other adapter is detected.
+
+## Hook wiring
+
+`harn init` merges 13 command hooks into `.claude/settings.json` using Claude Code's nested `{ hooks: [{ type, command }] }` shape. Non-Harnery hooks and non-hook settings are left alone.
+
+| Event | `agent-hook` subcommand |
+| --- | --- |
+| `SessionStart` | `session-start` |
+| `UserPromptSubmit` | `user-prompt-submit` |
+| `PermissionRequest` | `permission-request` |
+| `Stop` | `stop` |
+| `StopFailure` | `stop-failure` |
+| `SessionEnd` | `session-end` |
+| `SubagentStart` | `sub-agent-start` |
+| `SubagentStop` | `sub-agent-stop` |
+| `PreToolUse` | `pre-tool-use` |
+| `PostToolUse` | `post-tool-use` |
+| `PostToolUseFailure` | `post-tool-use-failure` |
+| `PreCompact` | `pre-compact` |
+| `PostCompact` | `post-compact` |
+
+When a project contains Harnery directly, `init` anchors the hook path on `$CLAUDE_PROJECT_DIR` so commands still resolve even after a session's shell changes into a subdirectory or outside the repository.
+
+## Instructions and skills
+
+- **Instructions block:** `harn init` splices the managed coordination block into `AGENTS.md`. Because Claude Code reads `CLAUDE.md` rather than `AGENTS.md`, `init` creates a thin `CLAUDE.md` containing `@AGENTS.md` when `CLAUDE.md` does not yet exist. An existing `CLAUDE.md` that already imports `AGENTS.md` or carries the block is left alone.
+- **Skills:** installed under `.claude/skills/` (`harn-decide`, `harn-end`, and `harn-computer` when desktop control is enabled). Suppress any shipped skill with `skills.exclude` in `.harnery/config.jsonc`.
+
+## Session features
+
+- **Fork lineage:** When you branch a Claude Code conversation, Harnery detects the parent from the branch's transcript, stamps `forked_from` on the new agent, warns the branch not to end its live parent, and refuses `agents identity assume`, `agents end`, and `agents lifecycle --session-id` against a fork ancestor unless `--force-ancestor` is passed. See [Coord layer](/concepts/coord-layer/#resumed-sessions-keep-their-name-forked-ones-get-a-new-one).
+- **Compaction recovery:** `PreCompact` writes a durable continuity checkpoint; `SessionStart` with `source=compact` completes recovery and injects a verified briefing.
+- **Stop self-healing:** On tool-using turns where `agents.requireGitFinalization` is enabled, the `Stop` hook runs the end-turn status check itself if the agent skipped it and only refuses the turn when owned Git work is still dirty or unpushed ([ADR 0266](/decisions/0266-stop-heals-instead-of-refusing/)).
+- **Claude Desktop sessions:** To keep sessions visible across account switches and archive completed work from lifecycle evidence, see [Manage Claude Desktop sessions](/guides/manage-claude-desktop-sessions/) and [`harn claude-desktop`](/cli/claude-desktop/).
+
+## Workflows (`harn run`)
+
+| Field | Value |
+| --- | --- |
+| Binary | `claude` (`npm install -g @anthropic-ai/claude-code`) |
+| Login | Run `claude` and use `/login` |
+| Subscription guard | Scrubs `ANTHROPIC_API_KEY` when `workflow.subscriptionOnly` is `true` |
+| Model & effort | Supported; effort maps to `--effort` (`low`, `medium`, `high`, `xhigh`, `max`) |
+| Turn ceiling | Supported (`--max-turns`) |
+| Session ID & cost | Both read from the JSON result envelope (`total_cost_usd`) |
+| Sandbox projection | Not declared; full access uses `--permission-mode bypassPermissions --settings '{"sandbox":{"enabled":false}}'` |
+
+### Helper model and effort limits
+
+Claude Code is the adapter that enforces helper cost caps via `harn devtools helpers`. A small Claude Code plugin lowers any subagent or `harn run` worker whose requested model (`haiku`, `sonnet`, `opus`, `fable`) or effort (`low`, `medium`, `high`, `xhigh`, `max`) exceeds your personal or project ceiling. See [`harn devtools`](/cli/devtools/#helper-agents).
+
+## Usage and permissions
+
+- **Accounts and quotas:** `harn devtools --tool claude-code` reads `$CLAUDE_CONFIG_DIR`, `~/.claude`, every `~/.claude*` directory with `.credentials.json`, macOS Keychain items, and CLI Proxy API copies. It queries `api.anthropic.com/api/oauth/usage` (cached for 5 minutes per token) for 5-hour windows, weekly windows, extra usage, and available limit resets.
+- **Permissions:** `harn permissions` reads the permission mode and allow/ask/deny rules across user settings, `.claude/settings.json`, `.claude/settings.local.json`, and any managed policy file.
+
+## Diagnostics and removal
+
+```bash
+harn agents adapter-probe claude-code
+harn devtools doctor --tool claude-code
+harn deinit --adapter claude-code
+```

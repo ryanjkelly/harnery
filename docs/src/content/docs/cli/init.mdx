@@ -138,11 +138,11 @@ All five adapters are fully auto-wired. Pass `--adapter`:
 
 | `--adapter` | Settings file | Notes |
 |---|---|---|
-| `claude-code` (default) | `.claude/settings.json` | 13 events; nested `{ hooks: [{ type, command }] }` entries |
-| `cursor` | `.cursor/hooks.json` | 13 events; flat `{ command }` entries + `"version": 1` |
-| `codex` | `.codex/hooks.json` | 11 native events; nested `{ hooks: [{ type, command, timeout }] }` entries; strict `description` + `hooks` top-level schema |
-| `opencode` | `.opencode/plugins/harnery/index.ts` | 12 events delivered by an in-process plugin, not a hooks map; see below |
-| `antigravity` | `.agents/hooks.json` | 5 native events under the named `"harnery"` bucket (grouped `PreToolUse`/`PostToolUse` with `matcher: "*"`, flat `SessionStart`/`PreInvocation`/`Stop`, 20s timeout); sibling buckets are preserved |
+| [`claude-code`](/adapters/claude-code/) (default) | `.claude/settings.json` | 13 events; nested `{ hooks: [{ type, command }] }` entries |
+| [`cursor`](/adapters/cursor/) | `.cursor/hooks.json` | 13 events; flat `{ command }` entries + `"version": 1` |
+| [`codex`](/adapters/codex/) | `.codex/hooks.json` | 11 native events; nested `{ hooks: [{ type, command, timeout }] }` entries; strict `description` + `hooks` top-level schema |
+| [`opencode`](/adapters/opencode/) | `.opencode/plugins/harnery/index.ts` | 12 events delivered by an in-process plugin, not a hooks map; see below |
+| [`antigravity`](/adapters/antigravity/) | `.agents/hooks.json` | 5 native events under the named `"harnery"` bucket (grouped `PreToolUse`/`PostToolUse` with `matcher: "*"`, flat `SessionStart`/`PreInvocation`/`Stop`, 20s timeout); sibling buckets are preserved |
 
 Each writes only its own file, so several adapters can share one project: pass
 `--adapter` more than once (or `all`), or just run `init` with no flag to wire

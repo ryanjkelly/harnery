@@ -1,0 +1,76 @@
+---
+title: OpenCode
+description: Wire OpenCode V2 into Harnery through its auto-discovered in-process plugin.
+sidebar:
+  order: 5
+---
+
+OpenCode V2 (`opencode`) has no settings-file command hooks. Instead of editing `opencode.json`, Harnery installs an auto-discovered in-process plugin that bridges OpenCode's lifecycle hooks to `agent-hook`.
+
+## Quick setup
+
+```bash
+harn init --adapter opencode
+harn doctor
+```
+
+## Plugin wiring
+
+`harn init --adapter opencode` writes two files under `.opencode/plugins/harnery/`:
+
+- `index.ts`: Harnery's OpenCode plugin under a hash-stamped ownership header.
+- `harnery.json`: records the `agent-hook` launcher path for this checkout.
+
+OpenCode auto-discovers `.opencode/plugins/harnery/`, so `opencode.json` is never modified. The plugin bridges 12 lifecycle events to `agent-hook <subcommand> --adapter opencode` and feeds context or tool denials back through OpenCode's own channels:
+
+| OpenCode plugin hook | `agent-hook` subcommand |
+| --- | --- |
+| `event:session.created` | `session-start` |
+| `session.hook("prompt")` | `user-prompt-submit` |
+| `tool.hook("execute.before")` | `pre-tool-use` |
+| `tool.hook("execute.after")` | `post-tool-use` |
+| `tool.hook("execute.after")` (error) | `post-tool-use-failure` |
+| `permission.hook("evaluate")` | `permission-request` |
+| `event:session.created` (child) | `sub-agent-start` |
+| `event:session.execution.*` (child) | `sub-agent-stop` |
+| `event:session.execution.succeeded` | `stop` |
+| `event:session.execution.failed\|interrupted` | `stop-failure` |
+| `event:session.deleted` | `session-end` |
+| `session.hook("compaction")` | `pre-compact` |
+
+## Background service PATH and turn observation
+
+- **Standalone npm installs:** The plugin spawns `agent-hook` from inside OpenCode's shared background service, so `agent-hook` must be on the `PATH` that service started with. Restart the OpenCode service after installing Harnery. Projects that embed Harnery directly receive a repo-relative launcher and need nothing on `PATH`.
+- **Tool shell PATH:** Because GUI-launched OpenCode services often inherit a minimal `PATH`, the plugin prepends the project's `bin/` directory and whichever Bun install directory exists to every tool shell's `PATH`.
+- **After-the-fact turn completion:** The plugin observes turn completion after execution finishes, so the end-of-turn ritual is recorded rather than re-prompted on OpenCode.
+
+## Instructions and skills
+
+OpenCode reads `AGENTS.md` and `.agents/skills/` natively, so `harn init` writes no `CLAUDE.md` shim and places `harn-decide`, `harn-end`, and (when enabled) `harn-computer` in `.agents/skills/`.
+
+## Compaction
+
+`session.hook("compaction")` is bridged to a durable continuity checkpoint. Post-compaction recovery is not yet certified and no post-compact hook is wired.
+
+## Workflows (`harn run`)
+
+| Field | Value |
+| --- | --- |
+| Binary | `opencode` (`curl -fsSL https://opencode.ai/install \| bash`) |
+| Login | `opencode auth login` |
+| Subscription guard | Scrubs `OPENCODE_API_KEY` when `workflow.subscriptionOnly` is `true` |
+| Model selection | Supported |
+| Effort selection | Unsupported as a separate flag (OpenCode selects reasoning via model ID variant) |
+| Turn ceiling | Unsupported (`opencode run` exposes no turn-ceiling flag; rely on `timeoutMs`) |
+| Session ID | Supported (read from `sessionID` on `--format json` NDJSON lines) |
+| Cost | Unsupported during `opencode run --format json` (cost lives in `session export`) |
+| Sandbox projection | Not declared |
+
+## Drift checks and removal
+
+`harn init --check` flags a hand-edited plugin as drift and reports a foreign file at `.opencode/plugins/harnery/index.ts` as an error. `harn init` refuses to overwrite a file it does not own, and `harn deinit --adapter opencode` removes `.opencode/plugins/harnery/` only when Harnery owns it.
+
+```bash
+harn init --adapter opencode --check
+harn deinit --adapter opencode
+```
