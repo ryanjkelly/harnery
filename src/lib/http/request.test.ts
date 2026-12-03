@@ -110,8 +110,7 @@ describe("requestWithRetries", () => {
 
   test("a 302 with redirect manual is returned once, not retried", async () => {
     const calls = mockFetch([
-      () =>
-        new Response(null, { status: 302, headers: { location: "https://other.example/y" } }),
+      () => new Response(null, { status: 302, headers: { location: "https://other.example/y" } }),
     ]);
     const r = await requestWithRetries("https://api.example.com/x", {
       redirect: "manual",

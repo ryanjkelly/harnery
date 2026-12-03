@@ -148,7 +148,10 @@ const REFUSE_OPEN_PROFILE_LINES = [
  * every run. Until 2026-11-26 the cookie harvest added one blank tab per
  * headless browse, and the sign-in profile reached 357 tabs.
  */
-function headlessSessionLines(extraArgs: string[], options: { blankPage?: boolean } = {}): string[] {
+function headlessSessionLines(
+  extraArgs: string[],
+  options: { blankPage?: boolean } = {},
+): string[] {
   const quoted = extraArgs.map((arg) => `'${arg}'`).join(", ");
   const blankPage = options.blankPage ?? true;
   return [

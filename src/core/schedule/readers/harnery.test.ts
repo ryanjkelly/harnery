@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { enrollScheduleJob } from "../enrollment.ts";
 import type { ScheduleJob, ScheduleRunRecord } from "../job-types.ts";
 import { resolveScheduleJob } from "../jobs.ts";
@@ -302,7 +302,9 @@ describe("harneryScheduleReader", () => {
       report_path: relative(
         base,
         join(scheduleRunDir(base, j.id, scheduleRunStamp("2026-11-22T03:00:00.000Z")), "report.md"),
-      ),
+      )
+        .split(sep)
+        .join("/"),
     });
     expect(JSON.stringify(result)).not.toContain("SECRET-REPORT-TEXT");
   });
