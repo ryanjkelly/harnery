@@ -171,15 +171,21 @@ describe("emitStopBlock", () => {
     expect(errChunks.join("")).toBe("");
   });
 
-  test("antigravity suppresses the block without writing hook output", () => {
+  test("antigravity emits continue decision JSON on stdout, exit 0, nothing on stderr", () => {
     capture();
     const code = emitStopBlock("antigravity", verdict);
     process.stdout.write = realOut;
     process.stderr.write = realErr;
 
     expect(code).toBe(0);
-    expect(outChunks.join("")).toBe("");
     expect(errChunks.join("")).toBe("");
+    const payload = JSON.parse(outChunks.join("").trim()) as {
+      decision?: string;
+      reason?: string;
+    };
+    expect(payload.decision).toBe("continue");
+    expect(payload.reason).toContain("Run `harn agents status` as your last tool call.");
+    expect(payload.reason).toContain("[agent-hook stop]: rule=stop-hook.rule_1_3");
   });
 
   test("cursor message leads with the remediation marker so the Stop verdict can see its own turn", () => {

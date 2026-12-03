@@ -31,14 +31,19 @@ export const T3_DELEGATED_THREAD_PREFIX = "thread:delegated-task:";
 /** The environment variable T3 sets in the agent's shell. */
 export const T3_THREAD_ID_ENV = "T3CODE_THREAD_ID";
 
-/** Claude Code reports `mcp__t3-code__…`, Codex `mcp__t3_code__…`. */
-const T3_THREAD_UPDATE_TOOL = /^mcp__t3[-_]code__t3_thread_update$/;
-const T3_THREAD_READ_TOOL = /^mcp__t3[-_]code__t3_thread_read$/;
+/**
+ * Claude Code reports `mcp__t3-code__…`, Codex `mcp__t3_code__…`, and
+ * Antigravity `mcp_t3-code_…`.
+ */
+const T3_THREAD_UPDATE_TOOL = /^mcp_{1,2}t3[-_]code_{1,2}t3_thread_update$/;
+const T3_THREAD_READ_TOOL = /^mcp_{1,2}t3[-_]code_{1,2}t3_thread_read$/;
 
 const CLAUDE_CODE_TOOL_NAME = "mcp__t3-code__t3_thread_update";
 const CODEX_TOOL_NAME = "mcp__t3_code__t3_thread_update";
+const ANTIGRAVITY_TOOL_NAME = "mcp_t3-code_t3_thread_update";
 const CLAUDE_CODE_READ_TOOL_NAME = "mcp__t3-code__t3_thread_read";
 const CODEX_READ_TOOL_NAME = "mcp__t3_code__t3_thread_read";
+const ANTIGRAVITY_READ_TOOL_NAME = "mcp_t3-code_t3_thread_read";
 const TOOL_SEARCH_QUERY = `select:${CLAUDE_CODE_TOOL_NAME}`;
 const DONE_TOOL_SEARCH_QUERY = `select:${CLAUDE_CODE_READ_TOOL_NAME},${CLAUDE_CODE_TOOL_NAME}`;
 
@@ -55,17 +60,23 @@ function threadIdFor(ctx: TitleSurfaceContext): string | undefined {
 }
 
 function detect(ctx: TitleSurfaceContext): boolean {
-  if (ctx.adapter !== "claude-code" && ctx.adapter !== "codex") return false;
+  if (ctx.adapter !== "claude-code" && ctx.adapter !== "codex" && ctx.adapter !== "antigravity") {
+    return false;
+  }
   const id = threadIdFor(ctx);
   return id !== undefined && !id.startsWith(T3_DELEGATED_THREAD_PREFIX);
 }
 
 function toolNameFor(ctx: TitleSurfaceContext): string {
-  return ctx.adapter === "codex" ? CODEX_TOOL_NAME : CLAUDE_CODE_TOOL_NAME;
+  if (ctx.adapter === "codex") return CODEX_TOOL_NAME;
+  if (ctx.adapter === "antigravity") return ANTIGRAVITY_TOOL_NAME;
+  return CLAUDE_CODE_TOOL_NAME;
 }
 
 function readToolNameFor(ctx: TitleSurfaceContext): string {
-  return ctx.adapter === "codex" ? CODEX_READ_TOOL_NAME : CLAUDE_CODE_READ_TOOL_NAME;
+  if (ctx.adapter === "codex") return CODEX_READ_TOOL_NAME;
+  if (ctx.adapter === "antigravity") return ANTIGRAVITY_READ_TOOL_NAME;
+  return CLAUDE_CODE_READ_TOOL_NAME;
 }
 
 function isDoneTitle(title: string): boolean {
@@ -368,13 +379,17 @@ export const t3CodeSurface: SessionTitleSurface = {
         ? carriesAgentName(title, agentName)
         : isDoneRequest(accepted) && isWritableDoneTitle(title));
     if (!expected) return null;
+    // Antigravity's PostToolUse omits tool_response on success and reports
+    // failures via its `error` field (which arrives on PostToolUseFailure).
+    if (ctx.adapter === "antigravity" && done.toolResponse === undefined) return title;
     return renameSucceeded(done.toolResponse, title) ? title : null;
   },
-  failedAttempt(done: CompletedToolCall) {
+  failedAttempt(done: CompletedToolCall, ctx: TitleSurfaceContext) {
     if (!isT3ThreadUpdateTool(done.toolName)) return false;
     const input = asRecord(done.toolInput) ?? {};
     if (input.action !== "rename") return false;
     const title = typeof input.title === "string" ? input.title : "";
+    if (ctx.adapter === "antigravity" && done.toolResponse === undefined) return !title;
     return !title || !renameSucceeded(done.toolResponse, title);
   },
 };

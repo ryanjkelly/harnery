@@ -109,7 +109,7 @@ export function parsePayload(raw: string, adapter: Adapter): ParsedPayload | nul
     cwd: antigravity?.cwd ?? pickStr(json, "cwd"),
     pid: pickNum(json, "pid"),
     model: antigravity?.model ?? pickStr(json, "model"),
-    effort: pickEffortLevel(json),
+    effort: pickEffortLevel(json) ?? antigravity?.effort,
     source: pickStr(json, "source"),
     prompt: antigravity?.prompt ?? pickStr(json, "prompt"),
     agent_message: pickStr(json, "agent_message"),
@@ -151,6 +151,7 @@ function normalizeAntigravityPayload(json: Record<string, unknown>): {
   cwd?: string;
   transcriptPath?: string;
   model?: string;
+  effort?: string;
   prompt?: string;
   toolName?: string;
   toolInput?: unknown;
@@ -172,6 +173,7 @@ function normalizeAntigravityPayload(json: Record<string, unknown>): {
       ? join(homedir(), rawTranscriptPath.slice(2))
       : rawTranscriptPath;
   const model = pickStr(json, "modelName") ?? pickStr(json, "model");
+  const effort = pickAntigravityModelEffort(model);
   const prompt = pickStr(json, "lastUserInput") ?? pickStr(json, "prompt");
   const hookEventName = pickStr(json, "hookEventName") ?? pickStr(json, "hook_event_name");
   const stopHookActive = pickBool(json, "continuationActive") ?? pickBool(json, "stop_hook_active");
@@ -195,6 +197,7 @@ function normalizeAntigravityPayload(json: Record<string, unknown>): {
     cwd,
     transcriptPath,
     model,
+    effort,
     prompt,
     toolName,
     toolInput,
@@ -203,6 +206,17 @@ function normalizeAntigravityPayload(json: Record<string, unknown>): {
     stopHookActive,
     reason,
   };
+}
+
+/**
+ * Antigravity encodes effort in `modelName` suffixes such as
+ * `gemini-4-neon-high` or `gemini-4-neon-xhigh`. Extract a known effort dial
+ * only when the suffix matches Antigravity's declared effort values.
+ */
+function pickAntigravityModelEffort(model: string | undefined): string | undefined {
+  if (!model) return undefined;
+  const match = /-(low|medium|high|xhigh|max)$/i.exec(model);
+  return match ? match[1]!.toLowerCase() : undefined;
 }
 
 function normalizeAntigravityTool(

@@ -265,13 +265,21 @@ describe("healStopVerdict", () => {
     expect(calls).toHaveLength(0);
   });
 
-  test("codex, opencode, and antigravity pass through untouched", () => {
-    for (const adapter of ["codex", "opencode", "antigravity"] as const) {
+  test("codex and opencode pass through untouched while antigravity heals", () => {
+    for (const adapter of ["codex", "opencode"] as const) {
       const { d, calls } = deps();
       const out = healStopVerdict(blocked("stop-hook.rule_1_3"), { ...ctx, adapter }, d);
       expect(out.verdict.allow).toBe(false);
       expect(calls).toHaveLength(0);
     }
+    const { d, calls } = deps();
+    const out = healStopVerdict(
+      blocked("stop-hook.rule_1_3"),
+      { ...ctx, adapter: "antigravity" },
+      d,
+    );
+    expect(out.verdict.allow).toBe(true);
+    expect(calls).toHaveLength(1);
   });
 
   test("throwing dependencies never throw out of the healer", () => {

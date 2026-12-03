@@ -7,8 +7,11 @@ import type { DelegationSurface } from "../types.ts";
 
 export const T3_CODE_DELEGATION_SURFACE_ID = "t3-code";
 
-/** Claude Code reports `mcp__t3-code__…`, Codex `mcp__t3_code__…`. */
-const T3_DELEGATE_TOOL = /^mcp__t3[-_]code__delegate_task$/;
+/**
+ * Claude Code reports `mcp__t3-code__…`, Codex `mcp__t3_code__…`, and
+ * Antigravity `mcp_t3-code_…`.
+ */
+const T3_DELEGATE_TOOL = /^mcp_{1,2}t3[-_]code_{1,2}delegate_task$/;
 
 /** Field of the delegate tool's JSON result that equals the child's thread id. */
 const CHILD_THREAD_FIELD = "childThreadId";
@@ -75,7 +78,9 @@ export const t3CodeDelegationSurface: DelegationSurface = {
     }
   },
   childKeyFromEnv(env, adapter: Adapter | null) {
-    if (adapter !== "claude-code" && adapter !== "codex") return undefined;
+    if (adapter !== "claude-code" && adapter !== "codex" && adapter !== "antigravity") {
+      return undefined;
+    }
     const id = env[T3_THREAD_ID_ENV];
     if (typeof id !== "string" || !id.startsWith(T3_DELEGATED_THREAD_PREFIX)) return undefined;
     return validKey(id);

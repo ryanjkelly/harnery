@@ -10,15 +10,15 @@ describe("adapter behaviors", () => {
     expect(Object.keys(ADAPTER_BEHAVIORS).sort()).toEqual([...EVENT_ADAPTER_IDS_V3].sort());
   });
 
-  test("host-side effects are Claude Code only", () => {
+  test("host-side effects are enabled for Claude Code and Antigravity", () => {
     for (const id of EVENT_ADAPTER_IDS_V3) {
       const b = adapterBehavior(id);
-      const isClaude = id === "claude-code";
-      expect(b.soundEffects).toBe(isClaude);
-      expect(b.journalMaintenance).toBe(isClaude);
-      expect(b.sessionTelemetrySync).toBe(isClaude);
-      expect(b.promptPresenceDetection).toBe(isClaude);
-      expect(b.promptContextNudges.turnRitualNudge).toBe(isClaude ? "claude-code" : undefined);
+      const hasHostEffects = id === "claude-code" || id === "antigravity";
+      expect(b.soundEffects).toBe(hasHostEffects);
+      expect(b.journalMaintenance).toBe(hasHostEffects);
+      expect(b.sessionTelemetrySync).toBe(hasHostEffects);
+      expect(b.promptPresenceDetection).toBe(hasHostEffects);
+      expect(b.promptContextNudges.turnRitualNudge).toBe(hasHostEffects ? id : undefined);
     }
   });
 
@@ -43,9 +43,9 @@ describe("adapter behaviors", () => {
     });
     expect(adapterBehavior("antigravity").promptContextNudges).toEqual({
       taskNudge: false,
-      hostPromptReminder: false,
+      hostPromptReminder: true,
       statusFooterNudge: false,
-      turnRitualNudge: undefined,
+      turnRitualNudge: "antigravity",
     });
   });
 
@@ -88,7 +88,7 @@ describe("adapter behaviors", () => {
     expect(adapterBehavior("claude-code").effortAttestation).toBe("payload");
     expect(adapterBehavior("cursor").effortAttestation).toBe("payload");
     expect(adapterBehavior("opencode").effortAttestation).toBe("none");
-    expect(adapterBehavior("antigravity").effortAttestation).toBe("none");
+    expect(adapterBehavior("antigravity").effortAttestation).toBe("payload");
   });
 
   test("Cursor supplies inline assistant text on tool hooks", () => {
@@ -113,8 +113,8 @@ describe("adapter behaviors", () => {
       expect(b.runtimeContextRetry).toBe(id === "codex");
       expect(b.transcriptTuningRefresh).toBe(id === "claude-code");
       expect(b.nativeTelemetryOnly).toBe(id === "openclaw");
-      // Recovery stays off for OpenCode and Antigravity until onboarding is certified.
-      expect(b.turnRecovery).toBe(id !== "opencode" && id !== "antigravity");
+      // Recovery stays off for OpenCode until onboarding is certified.
+      expect(b.turnRecovery).toBe(id !== "opencode");
     }
   });
 

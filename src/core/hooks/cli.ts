@@ -102,7 +102,6 @@ import {
   resolveLiveEventLedgerRouteV3,
 } from "../events/v3/live-routing.ts";
 import type { TurnRitualEvidenceV3 } from "../events/v3/producers/hook-base.ts";
-import { readHookProducerStateV3 } from "../events/v3/producers/recorder.ts";
 import { captureSpanClockV3 } from "../events/v3/span-state.ts";
 import { ensureHelperPlugin } from "../helper-plugin.ts";
 import { ensureRelayDaemon, fetchPresence, publishPresence } from "../presence/index.ts";
@@ -968,9 +967,9 @@ async function main(): Promise<number> {
   // (not only once per user prompt), and injected systemMessage steps persist
   // permanently in conversation history. Its `invocationNum` is 0-based per
   // turn (`0`, typically omitted on the wire by proto3 JSON, on the first
-  // model call; `1` on the second; `2` on the third; ...). When a turn is
-  // already open and this is a continuation invocation inside that turn,
-  // treat it as a clean no-op so we never open duplicate turns or repeat
+  // model call; `1` on the second; `2` on the third; ...). Skip every
+  // non-zero continuation invocation unconditionally so a swept or unrecovered
+  // producer state never fails open and floods history with repeated
   // prompt-context injections.
   if (
     adapter === "antigravity" &&
@@ -984,13 +983,7 @@ async function main(): Promise<number> {
         : typeof rawInv === "string" && /^\d+$/.test(rawInv)
           ? Number(rawInv)
           : undefined;
-    const producerState = readHookProducerStateV3(coordRoot, adapter, sessionId);
-    if (
-      producerState?.current_turn_id !== undefined &&
-      producerState?.current_turn_span !== undefined &&
-      invNum !== undefined &&
-      invNum !== 0
-    ) {
+    if (invNum !== undefined && invNum !== 0) {
       appendDebug(coordRoot, {
         ...debugBase,
         skipped: "antigravity-mid-turn-pre-invocation",
@@ -1820,16 +1813,21 @@ async function handleStop(run: HookRun): Promise<number | undefined> {
   }
 
   // Claude Code may move a running foreground command (often the agent's own
-  // commit and push) into the background to deliver a user message. Until it
-  // reports back, finalization cannot pass, so the verdict defers the status
-  // demands instead of bouncing the agent in a loop.
+  // commit and push) into the background to deliver a user message, and
+  // Antigravity reports `fullyIdle: false` on Stop while background commands
+  // or subagents are still running. Until they report back, finalization
+  // cannot pass, so the verdict defers the status demands instead of bouncing
+  // the agent in a loop.
+  const antigravityBackgroundBusy = adapter === "antigravity" && payload?.raw?.fullyIdle === false;
   const pendingBackgroundHandoffs =
     adapter === "claude-code"
       ? scanPendingBackgroundHandoffs(
           payload?.transcript_path ??
             behavior.discoverTranscript?.(payload?.session_id ?? sessionId),
         )
-      : [];
+      : antigravityBackgroundBusy
+        ? ["antigravity:background_tasks_running"]
+        : [];
 
   const bypass = coordEnv("AGENT_COORD_BYPASS_STOP") === "1";
   const workflowChild = coordEnv("WORKFLOW_CHILD") === "1";

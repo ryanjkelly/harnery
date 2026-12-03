@@ -142,7 +142,9 @@ export function evaluateStopHookV3Events(
       event.scope.generation_id === generationId,
   );
   const fallbackStartMs = Math.max(0, endMs - 5 * 60 * 1000);
-  const claudeContinuation = req.adapter === "claude-code" && req.stop_hook_active === true;
+  const continuation =
+    (req.adapter === "claude-code" || req.adapter === "antigravity") &&
+    req.stop_hook_active === true;
   const range = resolveTurnRange(ownerEvents, owner, endMs);
   const reopened = range ? reopenedTurnOrigin(ownerEvents, range.start, endMs) : undefined;
   const resolvedStart = reopened?.start ?? range?.start;
@@ -168,9 +170,7 @@ export function evaluateStopHookV3Events(
   });
 
   const policyEvents =
-    claudeContinuation && resolvedStart
-      ? originalTurnEvents(ownerEvents, resolvedStart, endMs)
-      : inTurn;
+    continuation && resolvedStart ? originalTurnEvents(ownerEvents, resolvedStart, endMs) : inTurn;
   const usedTool = policyEvents.some((event) => event.event_type === "tool.requested");
   const cycleAnchor = remediationCycleAnchor(resolvedStart, startMs);
   const statusEvents = inTurn.filter(
@@ -199,14 +199,14 @@ export function evaluateStopHookV3Events(
   const strictBoxObservations = turnTerminals
     .map((event) => observedBoolean(event.payload.ritual?.status_box_present_strict))
     .filter((value): value is boolean => value !== undefined);
-  const currentStrictBox = claudeContinuation ? req.status_box_present_strict : undefined;
+  const currentStrictBox = continuation ? req.status_box_present_strict : undefined;
   if (latestBox === undefined && currentStrictBox === undefined) {
     return evidenceUnavailable(
       "turn.completed has no observed V3 assistant-text status-box result; Stop remains fail-open",
     );
   }
 
-  const ackPresent = claudeContinuation
+  const ackPresent = continuation
     ? strictBoxObservations.includes(true) || currentStrictBox === true
     : latestBox === true;
   const ackBlock = () => rule23Block(coordRoot, req.session_id);

@@ -300,15 +300,15 @@ function renderTurnRitualReminder(
 
   const bin = resolveBinName(coordRoot);
   const statusCommand = endOfTurnStatusCommand(coordRoot);
-  // Claude Code and Cursor can both enforce completed assistant reply text.
+  // Claude Code, Cursor, and Antigravity can enforce completed assistant reply text.
   const paste =
-    adapter === "claude-code" || adapter === "cursor"
+    adapter === "claude-code" || adapter === "cursor" || adapter === "antigravity"
       ? ". Write your whole answer after that call, as one final reply, and paste its output verbatim in a fenced code block at the end of that reply. Never put the answer before the status call and finish with the status block alone: some surfaces show only the last message and fold everything earlier away"
       : "";
   // The Stop hook heals a missing status, paste, or repeated task itself
   // (ADR 0266); only unfinished Git work and a never-declared task refuse.
   const enforcement =
-    adapter === "claude-code" || adapter === "cursor"
+    adapter === "claude-code" || adapter === "cursor" || adapter === "antigravity"
       ? " A status in your reply is the only display every surface shows. If you skip a step, the Stop hook runs the check or carries your task forward itself. It still refuses to end a turn while your work is not committed and pushed, or while this session has never declared a task."
       : "";
   return (

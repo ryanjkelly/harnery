@@ -83,6 +83,11 @@ export function emitDeny(adapter: Adapter, reason: string): void {
  *   "iterate until a goal is met" channel, capped by `loop_limit` (default 5).
  *   We exit 0 so Cursor treats the run as a success and honors the output.
  *   (Confirmed against cursor.com/docs/agent/hooks.)
+ * - **Antigravity** parses stdout JSON on exit 0 and blocks the stop when
+ *   `{ decision: "continue", reason }` is returned, injecting `reason` as a
+ *   system message and re-entering the execution loop (with
+ *   `continuationActive: true` on the next Stop so the remediation cap bounds
+ *   retries).
  */
 export function emitStopBlock(
   adapter: Adapter,
@@ -100,7 +105,7 @@ export function emitStopOutcome(
   options: StopOutputOptions,
   coordRoot?: string,
 ): 0 | 2 {
-  if (adapter === "codex" || adapter === "opencode" || adapter === "antigravity") return 0;
+  if (adapter === "codex" || adapter === "opencode") return 0;
 
   const verdict = options.verdict;
   if (!verdict) return 0;
@@ -114,6 +119,16 @@ export function emitStopOutcome(
 
   const reason =
     verdict.reason ?? "This turn cannot end yet because an end-of-turn step is missing.";
+  if (adapter === "antigravity") {
+    process.stdout.write(
+      `${JSON.stringify({
+        decision: "continue",
+        reason: `${reason}\n[agent-hook stop]: rule=${verdict.rule}`,
+      })}\n`,
+    );
+    return 0;
+  }
+
   // The reason already names every missing step and its exact command, so a
   // person who sees the block reads one plain message. The rule id stays on
   // its own trailing line, which bounce telemetry parses.

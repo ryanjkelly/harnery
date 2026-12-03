@@ -7,9 +7,14 @@ const THREAD = "946f87f7-79bf-437b-8651-cc7fb936ab41";
 const TITLE = "Agent Orion - T3 thread title API";
 const CC_TOOL = "mcp__t3-code__t3_thread_update";
 const CODEX_TOOL = "mcp__t3_code__t3_thread_update";
+const ANTIGRAVITY_TOOL = "mcp_t3-code_t3_thread_update";
 
 const claude: TitleSurfaceContext = { adapter: "claude-code", env: { T3CODE_THREAD_ID: THREAD } };
 const codex: TitleSurfaceContext = { adapter: "codex", env: { T3CODE_THREAD_ID: THREAD } };
+const antigravity: TitleSurfaceContext = {
+  adapter: "antigravity",
+  env: { T3CODE_THREAD_ID: THREAD },
+};
 
 const ccResultText = JSON.stringify({
   threadId: THREAD,
@@ -36,9 +41,10 @@ function done(toolName: string, input: unknown, response: unknown): CompletedToo
 }
 
 describe("detect", () => {
-  test("matches Claude Code and Codex with a T3 thread id", () => {
+  test("matches Claude Code, Codex, and Antigravity with a T3 thread id", () => {
     expect(t3CodeSurface.detect(claude)).toBe(true);
     expect(t3CodeSurface.detect(codex)).toBe(true);
+    expect(t3CodeSurface.detect(antigravity)).toBe(true);
   });
   test("prefers the stored client thread id", () => {
     expect(t3CodeSurface.detect({ adapter: "codex", env: {}, clientThreadId: THREAD })).toBe(true);
@@ -74,10 +80,12 @@ describe("detect", () => {
 });
 
 describe("tool name", () => {
-  test("matches both adapters' spellings only", () => {
+  test("matches Claude Code, Codex, and Antigravity spellings only", () => {
     expect(isT3ThreadUpdateTool(CC_TOOL)).toBe(true);
     expect(isT3ThreadUpdateTool(CODEX_TOOL)).toBe(true);
+    expect(isT3ThreadUpdateTool(ANTIGRAVITY_TOOL)).toBe(true);
     expect(isT3ThreadUpdateTool("mcp__t3-code__t3_thread_read")).toBe(false);
+    expect(isT3ThreadUpdateTool("mcp_t3-code_t3_thread_read")).toBe(false);
     expect(isT3ThreadUpdateTool("t3_thread_update")).toBe(false);
     expect(isT3ThreadUpdateTool(undefined)).toBe(false);
   });
@@ -100,6 +108,30 @@ describe("wording", () => {
     expect(text).toContain(CODEX_TOOL);
     expect(text).not.toContain("ToolSearch");
     expect(text).toContain(sessionNameDisplayBlock(TITLE));
+  });
+  test("Antigravity instruction uses its tool name and confirms response-less PostToolUse", () => {
+    const text = t3CodeSurface.instruction(TITLE, antigravity);
+    expect(text).toContain(ANTIGRAVITY_TOOL);
+    expect(text).not.toContain("ToolSearch");
+    expect(
+      t3CodeSurface.confirmFromTool?.(
+        done(ANTIGRAVITY_TOOL, { action: "rename", title: TITLE }, undefined),
+        [TITLE],
+        antigravity,
+      ),
+    ).toBe(TITLE);
+    expect(
+      t3CodeSurface.failedAttempt?.(
+        done(ANTIGRAVITY_TOOL, { action: "rename", title: TITLE }, undefined),
+        antigravity,
+      ),
+    ).toBe(false);
+    expect(
+      t3CodeSurface.failedAttempt?.(
+        done(ANTIGRAVITY_TOOL, { action: "rename", title: TITLE }, "rpc failed"),
+        antigravity,
+      ),
+    ).toBe(true);
   });
   test("reminder is idempotent and carries the title", () => {
     const text = t3CodeSurface.reminder(TITLE, claude);

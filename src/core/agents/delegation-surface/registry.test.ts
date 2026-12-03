@@ -32,8 +32,9 @@ describe("T3 Code delegation surface", () => {
     }
   });
 
-  test("accepts the Codex tool spelling", () => {
+  test("accepts the Codex and Antigravity tool spellings", () => {
     expect(delegationKeyFromToolResult("mcp__t3_code__delegate_task", result())?.key).toBe(KEY);
+    expect(delegationKeyFromToolResult("mcp_t3-code_delegate_task", result())?.key).toBe(KEY);
   });
 
   test("ignores other tools, malformed results and foreign ids", () => {
@@ -59,6 +60,7 @@ describe("T3 Code delegation surface", () => {
   test("reads the child key from a delegated child's environment only", () => {
     expect(delegationKeyFromEnv({ T3CODE_THREAD_ID: KEY }, "claude-code")?.key).toBe(KEY);
     expect(delegationKeyFromEnv({ T3CODE_THREAD_ID: KEY }, "codex")?.key).toBe(KEY);
+    expect(delegationKeyFromEnv({ T3CODE_THREAD_ID: KEY }, "antigravity")?.key).toBe(KEY);
     expect(delegationKeyFromEnv({ T3CODE_THREAD_ID: KEY }, "cursor")).toBeUndefined();
     expect(
       delegationKeyFromEnv(

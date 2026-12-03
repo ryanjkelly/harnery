@@ -108,8 +108,7 @@ export function healStopVerdict(
   deps: StopHealDependencies = {},
 ): StopHealOutcome {
   const untouched = { verdict: stripStopFields(verdict), debug: {} };
-  if (ctx.adapter === "codex" || ctx.adapter === "opencode" || ctx.adapter === "antigravity")
-    return untouched;
+  if (ctx.adapter === "codex" || ctx.adapter === "opencode") return untouched;
   if (PASS_THROUGH_RULES.has(verdict.rule)) return untouched;
 
   const pending = verdict.allow ? [] : (verdict.pending_blocks ?? [verdict]);

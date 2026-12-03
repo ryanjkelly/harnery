@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import { resolveOwnerBySessionEnvDetailed } from "../agents/coord-client.ts";
+import { recordLiveTaskChangeV3 } from "../agents/live-authority-v3.ts";
 import { sha256V3 } from "../events/v3/canonical.ts";
 import { eventV3Paths, initializeEventLedgerV3 } from "../events/v3/index.ts";
 import { readHookProducerStateV3 } from "../events/v3/producers/recorder.ts";
@@ -188,7 +189,8 @@ describe("agent-hook --adapter antigravity end-to-end", () => {
     expect(postToolFail.status).toBe(0);
     expect(postToolFail.json).toEqual({});
 
-    // Observe-only Stop closes the turn and allows stop cleanly.
+    // Without a declared task, Stop enforces rule_3_3 via Antigravity's native
+    // `{ decision: "continue", reason }` channel.
     const stop = runAntigravityHook(
       "stop",
       {
@@ -202,7 +204,33 @@ describe("agent-hook --adapter antigravity end-to-end", () => {
       agentsDir,
     );
     expect(stop.status).toBe(0);
-    expect(stop.json).toEqual({ decision: "allow" });
+    expect(stop.json.decision).toBe("continue");
+    expect(String(stop.json.reason ?? "")).toContain("rule=stop-hook.rule_3_3");
+
+    // Once a task is declared, a Stop while background tasks are still running
+    // (fullyIdle: false) defers status/box/Git checks so the agent can yield
+    // and wait for completion notifications instead of bouncing.
+    recordLiveTaskChangeV3({
+      coordRoot: root,
+      owner: convId,
+      nativeSessionId: convId,
+      adapter: "antigravity",
+      task: "Run the unit tests",
+    });
+    const stopDeferred = runAntigravityHook(
+      "stop",
+      {
+        ...common,
+        hookEventName: "Stop",
+        executionNum: 1,
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: false,
+        continuationActive: true,
+      },
+      agentsDir,
+    );
+    expect(stopDeferred.status).toBe(0);
+    expect(stopDeferred.json).toEqual({ decision: "allow" });
 
     // Next turn's PreInvocation (omitted/0 invocationNum) opens Turn 2 after Stop closed Turn 1.
     const secondTurnPreInv = runAntigravityHook(
@@ -363,5 +391,55 @@ describe("agent-hook --adapter antigravity end-to-end", () => {
     expect(ledgerText).not.toContain("PRIVATE_PROMPT_BODY");
     expect(ledgerText).not.toContain("PRIVATE_THINKING_BODY");
     expect(ledgerText).not.toContain("PRIVATE_REPLY_BODY");
+  });
+
+  test("recovers mid-flight when SessionStart was missed and still skips non-zero mid-turn PreInvocation", () => {
+    const root = fixtureRoot();
+    const agentsDir = join(root, ".agents");
+    const convId = "ag-conv-recovery-1";
+    const common = {
+      conversationId: convId,
+      workspacePaths: [root],
+      cwd: root,
+      modelName: "gemini-4-neon-high",
+    };
+
+    // Even with no prior SessionStart or open turn state, a mid-turn
+    // PreInvocation (invocationNum > 0) must be skipped cleanly without
+    // injecting context.
+    const skippedMidTurn = runAntigravityHook(
+      "user-prompt-submit",
+      {
+        ...common,
+        hookEventName: "PreInvocation",
+        invocationNum: 1,
+        lastUserInput: "Mid-turn continuation",
+      },
+      agentsDir,
+    );
+    expect(skippedMidTurn.status).toBe(0);
+    expect(skippedMidTurn.json).toEqual({});
+
+    // A fresh turn-start PreInvocation (invocationNum omitted / 0) recovers
+    // the session mid-flight via turnRecovery without dropping into
+    // missing_session_start.
+    const recovered = runAntigravityHook(
+      "user-prompt-submit",
+      {
+        ...common,
+        hookEventName: "PreInvocation",
+        lastUserInput: "Recover this session",
+      },
+      agentsDir,
+    );
+    expect(recovered.status).toBe(0);
+
+    const producerState = readHookProducerStateV3(root, "antigravity", convId);
+    expect(producerState?.adapter).toBe("antigravity");
+    expect(producerState?.current_turn_id).toBeDefined();
+
+    const events = readLedgerV3(root).events.map((row) => row.event);
+    expect(events.filter((e) => e.event_type === "session.started")).toHaveLength(1);
+    expect(events.filter((e) => e.event_type === "turn.started")).toHaveLength(1);
   });
 });

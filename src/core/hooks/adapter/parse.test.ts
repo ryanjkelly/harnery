@@ -287,4 +287,36 @@ describe("parsePayload antigravity", () => {
     expect(stop?.stop_hook_active).toBe(true);
     expect(stop?.reason).toBe("NO_TOOL_CALL");
   });
+
+  test("derives effort from Antigravity modelName suffixes when effort is absent", () => {
+    const high = parsePayload(
+      JSON.stringify({
+        hookEventName: "PreToolUse",
+        conversationId: "conv-1",
+        modelName: "gemini-4-neon-high",
+      }),
+      "antigravity",
+    );
+    expect(high?.effort).toBe("high");
+
+    const xhigh = parsePayload(
+      JSON.stringify({
+        hookEventName: "PreToolUse",
+        conversationId: "conv-1",
+        modelName: "gemini-4-neon-xhigh",
+      }),
+      "antigravity",
+    );
+    expect(xhigh?.effort).toBe("xhigh");
+
+    const plain = parsePayload(
+      JSON.stringify({
+        hookEventName: "PreToolUse",
+        conversationId: "conv-1",
+        modelName: "gemini-4-neon",
+      }),
+      "antigravity",
+    );
+    expect(plain?.effort).toBeUndefined();
+  });
 });
