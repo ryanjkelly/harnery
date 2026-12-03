@@ -22,7 +22,14 @@ afterEach(async () => {
 });
 
 function privateDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  // Keep long TMPDIR values (e.g. macOS /var/folders or harness-scoped temp dirs)
+  // plus the random socket suffix below the 77-byte control-file ceiling.
+  const base =
+    process.platform !== "win32" &&
+    Buffer.byteLength(join(tmpdir(), `${prefix}XXXXXX`, "control.json")) > 77
+      ? "/tmp"
+      : tmpdir();
+  const dir = mkdtempSync(join(base, prefix));
   chmodSync(dir, 0o700);
   return dir;
 }

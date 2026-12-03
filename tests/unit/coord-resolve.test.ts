@@ -42,6 +42,8 @@ const SESSION_ID_ENV_KEYS = [
   "CURSOR_CONVERSATION_ID",
   "CODEX_SESSION_ID",
   "CODEX_THREAD_ID",
+  "OPENCODE_SESSION_ID",
+  "ANTIGRAVITY_CONVERSATION_ID",
 ] as const;
 
 describe("findCoordRoot (path-only)", () => {

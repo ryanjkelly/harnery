@@ -246,9 +246,16 @@ describe("init --adapter opencode", () => {
         exitCode = value;
       },
     } as unknown as EmitContext;
-    await createHarneryProgram({ emit }).parseAsync(["deinit", "--project-root", root, ...args], {
-      from: "user",
-    });
+    const stdinIsTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+    try {
+      await createHarneryProgram({ emit }).parseAsync(["deinit", "--project-root", root, ...args], {
+        from: "user",
+      });
+    } finally {
+      if (stdinIsTty) Object.defineProperty(process.stdin, "isTTY", stdinIsTty);
+      else Reflect.deleteProperty(process.stdin, "isTTY");
+    }
     return { text: lines.join("\n"), exitCode };
   }
 
@@ -347,9 +354,16 @@ describe("init --adapter antigravity", () => {
         exitCode = value;
       },
     } as unknown as EmitContext;
-    await createHarneryProgram({ emit }).parseAsync(["deinit", "--project-root", root, ...args], {
-      from: "user",
-    });
+    const stdinIsTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+    try {
+      await createHarneryProgram({ emit }).parseAsync(["deinit", "--project-root", root, ...args], {
+        from: "user",
+      });
+    } finally {
+      if (stdinIsTty) Object.defineProperty(process.stdin, "isTTY", stdinIsTty);
+      else Reflect.deleteProperty(process.stdin, "isTTY");
+    }
     return { text: lines.join("\n"), exitCode };
   }
 

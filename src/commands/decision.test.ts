@@ -31,6 +31,8 @@ const coordinationEnvKeys = [
   "CURSOR_CONVERSATION_ID",
   "CODEX_SESSION_ID",
   "CODEX_THREAD_ID",
+  "OPENCODE_SESSION_ID",
+  "ANTIGRAVITY_CONVERSATION_ID",
 ] as const;
 const originalCoordinationEnv = new Map(
   coordinationEnvKeys.map((key) => [key, process.env[key]] as const),

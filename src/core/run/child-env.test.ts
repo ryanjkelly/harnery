@@ -11,6 +11,7 @@ const PARENT_VARS: Record<string, string> = {
   HARNERY_CHILD_ENV_TEST_PLAIN: "plain",
   CLAUDE_CHILD_ENV_TEST: "session",
   CODEX_CHILD_ENV_TEST: "session",
+  ANTIGRAVITY_CHILD_ENV_TEST: "session",
   CODEX_HOME: "/codex-home",
   OPENAI_API_KEY: "sk-test",
   ANTHROPIC_API_KEY: "sk-ant-test",
@@ -46,7 +47,7 @@ function previousRules(
     if (v === undefined) continue;
     if (opts.subscriptionOnly && keyVars.has(k)) continue;
     if (
-      ["CLAUDE", "CODEX", "CURSOR"].some((p) => k.startsWith(p)) &&
+      ["CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY"].some((p) => k.startsWith(p)) &&
       !keyVars.has(k) &&
       k !== "CODEX_HOME"
     )

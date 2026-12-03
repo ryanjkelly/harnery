@@ -154,9 +154,14 @@ afterEach(async () => {
 });
 
 function privateDir(): string {
-  // Keep the macOS /var/folders prefix plus the random socket suffix below
-  // the Unix-domain socket path limit enforced by session-control.
-  const dir = mkdtempSync(join(tmpdir(), "hbs-"));
+  // Keep long TMPDIR values (e.g. macOS /var/folders or harness-scoped temp dirs)
+  // plus the random socket suffix below the 77-byte control-file ceiling.
+  const base =
+    process.platform !== "win32" &&
+    Buffer.byteLength(join(tmpdir(), "hbs-XXXXXX", "control.json")) > 77
+      ? "/tmp"
+      : tmpdir();
+  const dir = mkdtempSync(join(base, "hbs-"));
   chmodSync(dir, 0o700);
   return dir;
 }

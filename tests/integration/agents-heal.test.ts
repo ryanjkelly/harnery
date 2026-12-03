@@ -73,6 +73,8 @@ function harn(root: string, args: string[], extraEnv: Record<string, string> = {
       HARNERY_AGENT_COORD_BRIDGE: BRIDGE ?? "",
       HARNERY_AGENT_COORD_SESSION_ID: OWNER,
       CODEX_THREAD_ID: OWNER,
+      OPENCODE_SESSION_ID: "",
+      ANTIGRAVITY_CONVERSATION_ID: "",
       ...extraEnv,
     },
   });
@@ -386,6 +388,8 @@ describe("harn agents heal", () => {
       CURSOR_SESSION_ID: "",
       CURSOR_CONVERSATION_ID: "",
       CLAUDE_CODE_SESSION_ID: "",
+      OPENCODE_SESSION_ID: "",
+      ANTIGRAVITY_CONVERSATION_ID: "",
     });
 
     expect(result.status).toBe(1);
