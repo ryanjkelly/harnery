@@ -41,6 +41,7 @@ export interface Step {
   build?: BuildName;
   action: Action;
   event?: string; // hook event for `hook` steps
+  adapter?: "claude-code" | "antigravity"; // hook adapter (default: claude-code)
   rotate?: boolean; // set the rotation threshold to the active size, so this step rotates once
   from?: string[]; // `stage-late-rows`: steps whose last appended row is staged
 }
@@ -122,7 +123,13 @@ export function parseStep(spec: string): Step {
   for (const token of rest) {
     if (token === "rotate") step.rotate = true;
     else if (token.startsWith("from=")) step.from = token.slice(5).split(",");
-    else step.event = token;
+    else if (token.startsWith("adapter=")) {
+      const adapter = token.slice(8);
+      if (adapter !== "claude-code" && adapter !== "antigravity") {
+        throw new Error(`bad step: ${spec}`);
+      }
+      step.adapter = adapter;
+    } else step.event = token;
   }
   const runsBuild = ["init", "hook", "command", "initialize"].includes(action);
   if (runsBuild !== (step.build !== undefined) || (action === "hook") !== !!step.event) {
@@ -259,7 +266,75 @@ export const CASES: CaseDef[] = [
       "tagged with the old genesis id, the second untagged), then a candidate hook drains it.",
   },
   define("capability-digests-equal", "must", "", "capability-digests-equal"),
+  define(
+    "candidate-antigravity-hook",
+    "must",
+    "c-init init; c-ag hook session-start adapter=antigravity",
+    "appended c-ag; status candidate@c-ag in active",
+  ),
 ];
+
+/**
+ * Adapter capability profile digests intentionally added since the 0.53.1
+ * baseline. Every digest in the baseline must still appear unchanged; any
+ * unexpected mutation or undeclared addition fails the rehearsal.
+ */
+export const PLANNED_ADDED_CAPABILITY_DIGESTS: readonly string[] = [
+  // Google Antigravity (added in 0.58.0; ADR 0245 keeps capability additions as a one-time epoch cutover)
+  "sha256:520055ae2c1fe3b6d54df87a55fce6eb2d6c9a7159d27dcf4e583a0802088037",
+];
+
+export interface CapabilityDiff {
+  removed: string[];
+  added: string[];
+  unexpected: string[];
+  compatible: boolean;
+  plannedCutover: boolean;
+}
+
+export function classifyCapabilityDiff(
+  baselineDigests: readonly string[],
+  candidateDigests: readonly string[],
+  plannedAdded: readonly string[] = PLANNED_ADDED_CAPABILITY_DIGESTS,
+): CapabilityDiff {
+  const removed = baselineDigests.filter((d) => !candidateDigests.includes(d));
+  const added = candidateDigests.filter((d) => !baselineDigests.includes(d));
+  const unexpected = added.filter((d) => !plannedAdded.includes(d));
+  const compatible = baselineDigests.length > 0 && removed.length === 0 && unexpected.length === 0;
+  return { removed, added, unexpected, compatible, plannedCutover: compatible && added.length > 0 };
+}
+
+/**
+ * When the candidate adds a pinned new adapter capability profile over the
+ * baseline, ADR 0245 replaces the baseline epoch once on first candidate touch
+ * (`c-start`) rather than serving it in place. Every subsequent step keeps the
+ * new epoch with zero thrashing.
+ */
+export function checksForCase(def: CaseDef, prints: Record<BuildName, Fingerprint>): Check[] {
+  const diff = classifyCapabilityDiff(
+    prints.baseline.capability_digests,
+    prints.candidate.capability_digests,
+  );
+  if (!diff.plannedCutover) return def.checks;
+  const split = (text: string) =>
+    text
+      .split(";")
+      .filter((part) => part.trim())
+      .map(parseCheck);
+  if (def.name === "candidate-serves-baseline-epoch") {
+    return split(
+      "genesis-changed c-start; genesis-same c-start..c-cmd; archives c-start..c-cmd = 1;" +
+        "appended c-prompt; appended c-cmd; status candidate@c-cmd in active",
+    );
+  }
+  if (def.name === "rotation-with-both") {
+    return split(
+      `archives b-start..c-prompt = 1; archives c-rotate..c-after = 1; genesis-changed c-rotate;` +
+        `appended c-after; ${fenced("b-after")}`,
+    );
+  }
+  return def.checks;
+}
 
 // ── pure parts ───────────────────────────────────────────────────────────────
 
@@ -372,8 +447,12 @@ export function evaluateCheck(
     case "capability_digests_equal": {
       const a = prints.baseline.capability_digests;
       const z = prints.candidate.capability_digests;
-      const equal = a.length > 0 && a.length === z.length && a.every((d, i) => d === z[i]);
-      return result(equal, `baseline ${a.length} digests, candidate ${z.length}, equal=${equal}`);
+      const diff = classifyCapabilityDiff(a, z);
+      const detail =
+        diff.added.length === 0 && diff.removed.length === 0
+          ? `baseline ${a.length} digests, candidate ${z.length}, equal=true`
+          : `baseline ${a.length} digests, candidate ${z.length}, added=${diff.added.length} (unexpected=${diff.unexpected.length}), removed=${diff.removed.length}`;
+      return result(diff.compatible, detail);
     }
   }
 }
@@ -562,21 +641,25 @@ function runAction(step: Step, build: Installed, root: string, env: Record<strin
       return harn(["agents", "set-task", `rehearsal ${step.label}`], extra);
     }
     case "hook": {
+      const adapter = step.adapter ?? "claude-code";
       const begin = step.event === "session-start";
-      const payload = JSON.stringify({
-        session_id: session,
-        hook_event_name: begin ? "SessionStart" : "UserPromptSubmit",
-        cwd: root,
-        ...(begin ? { source: "startup", model: "rehearsal" } : { prompt: step.label }),
-      });
-      return runBin(
-        build,
-        "agent-hook",
-        [step.event!, "--adapter", "claude-code"],
-        root,
-        env,
-        payload,
-      );
+      const payload =
+        adapter === "antigravity"
+          ? JSON.stringify({
+              conversationId: session,
+              hookEventName: begin ? "SessionStart" : "PreInvocation",
+              workspacePaths: [root],
+              cwd: root,
+              modelName: "rehearsal",
+              ...(begin ? {} : { lastUserInput: step.label }),
+            })
+          : JSON.stringify({
+              session_id: session,
+              hook_event_name: begin ? "SessionStart" : "UserPromptSubmit",
+              cwd: root,
+              ...(begin ? { source: "startup", model: "rehearsal" } : { prompt: step.label }),
+            });
+      return runBin(build, "agent-hook", [step.event!, "--adapter", adapter], root, env, payload);
     }
   }
   throw new Error(`action ${step.action} runs no build`);
@@ -701,7 +784,9 @@ function main(): number {
     const results = [];
     for (const def of CASES.filter((d) => !options.caseName || d.name === options.caseName)) {
       const { records, root } = runCase(def, builds, options.keep);
-      const checks = def.checks.map((check) => evaluateCheck(check, records, prints));
+      const checks = checksForCase(def, prints).map((check) =>
+        evaluateCheck(check, records, prints),
+      );
       const has = (v: Verdict) => checks.some((x) => x.verdict === v);
       const verdict: Verdict = has("fail") ? "fail" : has("vacuous") ? "vacuous" : "pass";
       const shown = def.kind === "must" ? verdict.toUpperCase() : `observed (${verdict})`;

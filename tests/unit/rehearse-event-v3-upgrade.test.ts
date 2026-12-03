@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CASES,
+  checksForCase,
+  classifyCapabilityDiff,
   evaluateCheck,
   type FileFacts,
   type Fingerprint,
   measureRoot,
+  PLANNED_ADDED_CAPABILITY_DIGESTS,
   parseArgs,
   parseCheck,
   parseStatus,
@@ -94,6 +97,7 @@ describe("case data", () => {
       "baseline-explicit-initialize",
       "baseline-late-writer",
       "capability-digests-equal",
+      "candidate-antigravity-hook",
     ]);
     for (const entry of CASES) {
       const labels = new Set(entry.steps.map((step) => step.label));
@@ -109,6 +113,7 @@ describe("case data", () => {
     expect(kinds["baseline-explicit-init"]).toBe("record");
     expect(kinds["baseline-late-writer"]).toBe("record");
     expect(kinds["capability-digests-equal"]).toBe("must");
+    expect(kinds["candidate-antigravity-hook"]).toBe("must");
   });
 
   test("step specs", () => {
@@ -119,6 +124,14 @@ describe("case data", () => {
       event: "user-prompt-submit",
       rotate: true,
     });
+    expect(parseStep("c-ag hook session-start adapter=antigravity")).toEqual({
+      label: "c-ag",
+      build: "candidate",
+      action: "hook",
+      event: "session-start",
+      adapter: "antigravity",
+    });
+    expect(() => parseStep("c-ag hook session-start adapter=unknown")).toThrow("bad step");
     expect(parseStep("stage stage-late-rows from=b-a,b-b")).toEqual({
       label: "stage",
       action: "stage-late-rows",
@@ -206,6 +219,32 @@ describe("expectation evaluator", () => {
     expect(evaluateCheck(caps, [], same).verdict).toBe("pass");
     const drift = { baseline: print(), candidate: print({ capability_digests: ["sha256:c1"] }) };
     expect(evaluateCheck(caps, [], drift).verdict).toBe("fail");
+    const unexpectedAdd = {
+      baseline: print(),
+      candidate: print({ capability_digests: ["sha256:c1", "sha256:c2", "sha256:surprise"] }),
+    };
+    expect(evaluateCheck(caps, [], unexpectedAdd).verdict).toBe("fail");
+    const plannedAdd = {
+      baseline: print(),
+      candidate: print({
+        capability_digests: ["sha256:c1", "sha256:c2", ...PLANNED_ADDED_CAPABILITY_DIGESTS],
+      }),
+    };
+    expect(evaluateCheck(caps, [], plannedAdd).verdict).toBe("pass");
+    expect(
+      classifyCapabilityDiff(
+        plannedAdd.baseline.capability_digests,
+        plannedAdd.candidate.capability_digests,
+      ).plannedCutover,
+    ).toBe(true);
+    const serveCase = CASES.find((entry) => entry.name === "candidate-serves-baseline-epoch")!;
+    expect(checksForCase(serveCase, same)).toBe(serveCase.checks);
+    expect(checksForCase(serveCase, plannedAdd)).toContainEqual({
+      type: "archives",
+      from: "c-start",
+      to: "c-cmd",
+      equals: 1,
+    });
     expect(() => evaluateCheck(parseCheck("appended missing"), [], same)).toThrow("unknown step");
   });
 });
