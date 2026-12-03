@@ -23,7 +23,10 @@ export type RuntimeContextTelemetry =
       used_tokens: number;
       limit_tokens: number;
       measured_at: string;
-      method: "codex_transcript_token_count" | "claude_transcript_usage_model_capability";
+      method:
+        | "codex_transcript_token_count"
+        | "claude_transcript_usage_model_capability"
+        | "antigravity_transcript_usage_model_capability";
       source_event: string;
       source_witness: string;
       attestation: "derived" | "inferred";
@@ -75,6 +78,10 @@ export type RuntimeContextMissingReason =
   | "claude_transcript_session_mismatch"
   | "claude_transcript_turn_not_found"
   | "claude_transcript_unreadable"
+  | "antigravity_context_limit_tokens_not_reported"
+  | "antigravity_transcript_sample_stale"
+  | "antigravity_transcript_turn_not_found"
+  | "antigravity_transcript_unreadable"
   | "cursor_context_database_unavailable"
   | "cursor_context_database_unreadable"
   | "cursor_context_session_not_found"
@@ -107,6 +114,7 @@ export interface RuntimeContextRequest {
 export interface RuntimeTelemetryOptions {
   codexRoots?: string[];
   cursorRoots?: string[];
+  antigravityRoots?: string[];
   maxCursorDatabases?: number;
   maxTailBytes?: number;
   maxSampleAgeMs?: number;
@@ -114,9 +122,56 @@ export interface RuntimeTelemetryOptions {
   activeContextProbeIntervalMs?: number;
 }
 
+export type RuntimeUsageMissingReason =
+  | "antigravity_transcript_unreadable"
+  | "antigravity_transcript_turn_not_found"
+  | "antigravity_transcript_usage_missing";
+
+export type RuntimeUsageTelemetry =
+  | {
+      state: "observed";
+      input_tokens: number;
+      output_tokens: number;
+      cache_read_tokens?: number;
+      cache_write_tokens?: number;
+      request_count: number;
+      method: "antigravity_transcript_planner_response";
+      attestation: "derived";
+      confidence: "exact";
+      bytes_read: number;
+      io_duration_ms: number;
+    }
+  | {
+      state: "partial";
+      reason: RuntimeUsageMissingReason;
+      bytes_read: number;
+      io_duration_ms: number;
+    }
+  | {
+      state: "unsupported";
+      reason: RuntimeContextUnsupportedReason;
+      bytes_read: 0;
+      io_duration_ms: number;
+    };
+
+export interface RuntimeUsageRequest {
+  adapter: Adapter;
+  session_id?: string;
+  turn_started_at?: string;
+  transcript_path?: string;
+}
+
 interface TailRead {
   text: string;
   bytes: number;
+}
+
+interface AntigravityPlannerMetrics {
+  model?: string;
+  input_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  output_tokens?: number;
 }
 
 interface ParsedRuntimeRow {
@@ -130,6 +185,8 @@ interface ParsedRuntimeRow {
   /** CC stamps the effective effort level at the row's top level. */
   effort?: string;
   payload?: Record<string, unknown>;
+  /** Antigravity PLANNER_RESPONSE rows carry model and token counts at the top level. */
+  antigravity?: AntigravityPlannerMetrics;
 }
 
 interface CodexTokenSample {
@@ -155,12 +212,34 @@ export function readRuntimeContextTelemetry(
 ): RuntimeContextTelemetry {
   const startedAt = performance.now();
   if (!request.session_id) return unsupported("runtime_session_id_not_reported", startedAt);
-  if (request.mode !== "status" && !request.turn_id && request.adapter !== "cursor") {
+  if (
+    request.mode !== "status" &&
+    !request.turn_id &&
+    request.adapter !== "cursor" &&
+    request.adapter !== "antigravity"
+  ) {
     return unsupported("runtime_turn_id_not_reported", startedAt);
   }
   if (request.adapter === "codex") return readCodexContext(request, options, startedAt);
   if (request.adapter === "claude-code") return readClaudeContext(request, options, startedAt);
   if (request.adapter === "cursor") return readCursorContext(request, options, startedAt);
+  if (request.adapter === "antigravity") return readAntigravityContext(request, options, startedAt);
+  return unsupported("runtime_adapter_not_supported", startedAt);
+}
+
+/**
+ * Read privacy-safe per-turn token usage aggregated from local runtime
+ * transcript steps (currently Antigravity `PLANNER_RESPONSE` rows).
+ */
+export function readRuntimeTurnUsage(
+  request: RuntimeUsageRequest,
+  options: RuntimeTelemetryOptions = {},
+): RuntimeUsageTelemetry {
+  const startedAt = performance.now();
+  if (!request.session_id) return unsupported("runtime_session_id_not_reported", startedAt);
+  if (request.adapter === "antigravity") {
+    return readAntigravityTurnUsage(request, options, startedAt);
+  }
   return unsupported("runtime_adapter_not_supported", startedAt);
 }
 
@@ -689,6 +768,267 @@ function claudeModelContextCapability(model: string): ClaudeModelContextCapabili
   return undefined;
 }
 
+/**
+ * Versioned exact-name families from Google's published model capability docs
+ * (and Anthropic's published table for Claude models hosted inside Antigravity).
+ * Unknown aliases stay missing rather than guessing a limit.
+ */
+function antigravityModelContextCapability(
+  model: string,
+): ClaudeModelContextCapability | undefined {
+  const normalized = model.toLowerCase();
+  const oneMibGoogleModels = new Set([
+    "gemini-4-neon",
+    "gemini-4-neon-low",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
+    "gemini-4-neon-max",
+    "gemini-3.1-pro",
+    "gemini-3.1-pro-preview",
+    "gemini-3.1-pro-low",
+    "gemini-3.1-pro-high",
+    "gemini-3-pro",
+    "gemini-3-pro-low",
+    "gemini-3-pro-high",
+    "gemini-3-flash",
+    "gemini-3-flash-preview",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash",
+  ]);
+  if (oneMibGoogleModels.has(normalized)) {
+    return { limit_tokens: 1_048_576, authority: "google_model_capabilities_2026_11" };
+  }
+  const claudeBase = normalized.endsWith("-thinking")
+    ? normalized.slice(0, -"-thinking".length)
+    : normalized;
+  return claudeModelContextCapability(claudeBase);
+}
+
+function resolveAntigravityTranscriptPath(
+  request: { session_id?: string; transcript_path?: string },
+  options: RuntimeTelemetryOptions,
+): string | undefined {
+  const direct = transcriptPathCandidates(request.transcript_path).find((candidate) =>
+    existsSync(candidate),
+  );
+  if (direct) return direct;
+  if (request.transcript_path) return undefined;
+  const sessionId = request.session_id;
+  if (!sessionId || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(sessionId)) return undefined;
+  const roots =
+    options.antigravityRoots ??
+    [
+      process.env.ANTIGRAVITY_APP_DATA_DIR?.trim(),
+      resolve(homedir(), ".gemini", "antigravity"),
+    ].filter((root): root is string => Boolean(root));
+  for (const root of roots) {
+    const candidate = join(
+      root,
+      "brain",
+      sessionId,
+      ".system_generated",
+      "logs",
+      "transcript.jsonl",
+    );
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+function readAntigravityContext(
+  request: RuntimeContextRequest,
+  options: RuntimeTelemetryOptions,
+  startedAt: number,
+): RuntimeContextTelemetry {
+  const readablePath = resolveAntigravityTranscriptPath(request, options);
+  if (!readablePath) return unsupported("runtime_context_telemetry_unavailable", startedAt);
+  const tail = readTail(
+    readablePath,
+    options.maxTailBytes ??
+      (request.mode === "active_turn" ? ACTIVE_TURN_TAIL_BYTES : DEFAULT_TAIL_BYTES),
+  );
+  if (!tail) return partial("antigravity_transcript_unreadable", 0, startedAt);
+  const rows = parseRuntimeRows(tail.text);
+  const turnAttributed = request.mode === "turn" || request.mode === "active_turn";
+  const candidateRows = antigravityPlannerRowsForTurn(rows, request);
+  if (turnAttributed && candidateRows.length === 0) {
+    return partial("antigravity_transcript_turn_not_found", tail.bytes, startedAt);
+  }
+  for (let index = candidateRows.length - 1; index >= 0; index -= 1) {
+    const row = candidateRows[index]!;
+    const metrics = row.antigravity;
+    if (!metrics) continue;
+    const used = sumNumbers(
+      metrics.input_tokens,
+      metrics.cache_read_tokens,
+      metrics.cache_write_tokens,
+    );
+    if (used === undefined) continue;
+    const model = metrics.model;
+    const capability = model ? antigravityModelContextCapability(model) : undefined;
+    if (capability && row.timestamp) {
+      if (request.mode === "active_turn" && request.observed_at) {
+        const age = Date.parse(request.observed_at) - Date.parse(row.timestamp);
+        if (
+          !Number.isFinite(age) ||
+          age < -5_000 ||
+          age > (options.maxSampleAgeMs ?? DEFAULT_MAX_SAMPLE_AGE_MS)
+        ) {
+          return partial("antigravity_transcript_sample_stale", tail.bytes, startedAt, {
+            used_tokens: used,
+            measured_at: row.timestamp,
+          });
+        }
+      }
+      const witness = [
+        request.session_id,
+        request.turn_id ?? request.turn_started_at ?? "status",
+        row.ordinal ?? "unknown",
+        row.timestamp,
+        used,
+        model,
+        capability.limit_tokens,
+        capability.authority,
+      ].join("\0");
+      return {
+        state: "observed",
+        used_tokens: used,
+        limit_tokens: capability.limit_tokens,
+        measured_at: row.timestamp,
+        method: "antigravity_transcript_usage_model_capability",
+        source_event: "antigravity.transcript_usage_model_capability",
+        source_witness: createHash("sha256").update(witness).digest("hex"),
+        attestation: "inferred",
+        confidence: "high",
+        bytes_read: tail.bytes,
+        io_duration_ms: elapsed(startedAt),
+      };
+    }
+    return partial("antigravity_context_limit_tokens_not_reported", tail.bytes, startedAt, {
+      used_tokens: used,
+      measured_at: row.timestamp,
+    });
+  }
+  return partial("context_used_tokens_not_reported", tail.bytes, startedAt);
+}
+
+function readAntigravityTurnUsage(
+  request: RuntimeUsageRequest,
+  options: RuntimeTelemetryOptions,
+  startedAt: number,
+): RuntimeUsageTelemetry {
+  const readablePath = resolveAntigravityTranscriptPath(request, options);
+  if (!readablePath) return unsupported("runtime_context_telemetry_unavailable", startedAt);
+  const tail = readTail(readablePath, options.maxTailBytes ?? ACTIVE_TURN_TAIL_BYTES);
+  if (!tail) return usagePartial("antigravity_transcript_unreadable", 0, startedAt);
+  const rows = parseRuntimeRows(tail.text);
+  const candidateRows = antigravityPlannerRowsForTurn(rows, {
+    mode: "turn",
+    turn_started_at: request.turn_started_at,
+  });
+  if (candidateRows.length === 0) {
+    return usagePartial("antigravity_transcript_turn_not_found", tail.bytes, startedAt);
+  }
+  let totalInput = 0;
+  let totalOutput = 0;
+  let totalCacheRead = 0;
+  let totalCacheWrite = 0;
+  let hasCacheRead = false;
+  let hasCacheWrite = false;
+  let requestCount = 0;
+  for (const row of candidateRows) {
+    const metrics = row.antigravity;
+    if (!metrics) continue;
+    if (metrics.input_tokens === undefined || metrics.output_tokens === undefined) continue;
+    totalInput += metrics.input_tokens;
+    totalOutput += metrics.output_tokens;
+    if (metrics.cache_read_tokens !== undefined) {
+      totalCacheRead += metrics.cache_read_tokens;
+      hasCacheRead = true;
+    }
+    if (metrics.cache_write_tokens !== undefined) {
+      totalCacheWrite += metrics.cache_write_tokens;
+      hasCacheWrite = true;
+    }
+    requestCount += 1;
+  }
+  if (requestCount === 0) {
+    return usagePartial("antigravity_transcript_usage_missing", tail.bytes, startedAt);
+  }
+  return {
+    state: "observed",
+    input_tokens: totalInput,
+    output_tokens: totalOutput,
+    ...(hasCacheRead ? { cache_read_tokens: totalCacheRead } : {}),
+    ...(hasCacheWrite ? { cache_write_tokens: totalCacheWrite } : {}),
+    request_count: requestCount,
+    method: "antigravity_transcript_planner_response",
+    attestation: "derived",
+    confidence: "exact",
+    bytes_read: tail.bytes,
+    io_duration_ms: elapsed(startedAt),
+  };
+}
+
+function usagePartial(
+  reason: RuntimeUsageMissingReason,
+  bytesRead: number,
+  startedAt: number,
+): RuntimeUsageTelemetry {
+  return {
+    state: "partial",
+    reason,
+    bytes_read: bytesRead,
+    io_duration_ms: elapsed(startedAt),
+  };
+}
+
+function antigravityPlannerRowsForTurn(
+  rows: ParsedRuntimeRow[],
+  request: Pick<RuntimeContextRequest, "mode" | "turn_started_at">,
+): ParsedRuntimeRow[] {
+  if (request.mode === "status") {
+    return rows.filter((row) => row.type === "PLANNER_RESPONSE");
+  }
+  const startMs =
+    request.turn_started_at && Number.isFinite(Date.parse(request.turn_started_at))
+      ? Math.floor(Date.parse(request.turn_started_at) / 1_000) * 1_000
+      : undefined;
+
+  if (startMs !== undefined) {
+    // Antigravity writes whole-second `created_at` timestamps while producer
+    // `turn_started_at` has millisecond precision. Flooring to the second keeps
+    // the first PLANNER_RESPONSE written in the same second, while starting
+    // strictly after any USER_INPUT at or after that floor isolates turns that
+    // begin inside the same second.
+    let startIndex = 0;
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      const row = rows[index]!;
+      if (row.type !== "USER_INPUT") continue;
+      const rowMs = row.timestamp ? Date.parse(row.timestamp) : Number.NaN;
+      if (Number.isFinite(rowMs) && rowMs >= startMs) {
+        startIndex = index + 1;
+        break;
+      }
+    }
+    return rows.slice(startIndex).filter((row) => {
+      if (row.type !== "PLANNER_RESPONSE") return false;
+      const rowMs = row.timestamp ? Date.parse(row.timestamp) : Number.NaN;
+      return Number.isFinite(rowMs) && rowMs >= startMs;
+    });
+  }
+
+  let startIndex = 0;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    if (rows[index]!.type === "USER_INPUT") {
+      startIndex = index + 1;
+      break;
+    }
+  }
+  return rows.slice(startIndex).filter((row) => row.type === "PLANNER_RESPONSE");
+}
+
 interface CursorContextSample {
   used_percent: number;
   measured_at: string;
@@ -1014,16 +1354,29 @@ function parseRuntimeRows(text: string): ParsedRuntimeRow[] {
       const value = JSON.parse(line) as unknown;
       const row = objectValue(value);
       if (!row) continue;
+      const type = typeof row.type === "string" ? row.type : undefined;
+      const antigravity =
+        type === "PLANNER_RESPONSE"
+          ? {
+              model: stringValue(row.model),
+              input_tokens: safeInteger(row.input_tokens),
+              cache_read_tokens: safeInteger(row.cache_read_tokens),
+              cache_write_tokens:
+                safeInteger(row.cache_write_tokens) ?? safeInteger(row.cache_creation_tokens),
+              output_tokens: safeInteger(row.output_tokens),
+            }
+          : undefined;
       rows.push({
-        timestamp: timestamp(row.timestamp),
-        ordinal: safeInteger(row.ordinal),
-        type: typeof row.type === "string" ? row.type : undefined,
+        timestamp: timestamp(row.timestamp) ?? timestamp(row.created_at),
+        ordinal: safeInteger(row.ordinal) ?? safeInteger(row.step_index),
+        type,
         uuid: stringValue(row.uuid),
         parent_uuid: stringValue(row.parentUuid),
         prompt_id: stringValue(row.promptId) ?? stringValue(row.prompt_id),
         session_id: stringValue(row.sessionId) ?? stringValue(row.session_id),
         ...(typeof row.effort === "string" && row.effort.length > 0 ? { effort: row.effort } : {}),
         payload: objectValue(row.payload) ?? objectValue(row.message) ?? undefined,
+        ...(antigravity ? { antigravity } : {}),
       });
     } catch {
       // The first line may be cut by the bounded tail or a writer may be mid-flush.

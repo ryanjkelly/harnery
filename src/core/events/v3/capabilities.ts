@@ -139,7 +139,7 @@ const BASE_SIGNAL_SUPPORT: Record<
     subagent: "unsupported",
     pre_compaction: "unsupported",
     post_compaction: "unsupported",
-    context_usage: "unsupported",
+    context_usage: "conditional",
   },
   openclaw: {
     session_start: "conditional",

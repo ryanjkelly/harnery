@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import { resolveOwnerBySessionEnvDetailed } from "../agents/coord-client.ts";
 import { sha256V3 } from "../events/v3/canonical.ts";
-import { initializeEventLedgerV3 } from "../events/v3/index.ts";
+import { eventV3Paths, initializeEventLedgerV3 } from "../events/v3/index.ts";
 import { readHookProducerStateV3 } from "../events/v3/producers/recorder.ts";
 import { readLedgerV3 } from "../events/v3/reader.ts";
 
@@ -244,5 +244,124 @@ describe("agent-hook --adapter antigravity end-to-end", () => {
     const toolDone = events.find((e) => e.event_type === "tool.completed");
     expect(toolDone).toBeDefined();
     expect((toolDone?.payload as { outcome?: string })?.outcome).toBe("failed");
+  });
+
+  test("records per-turn usage and context fill from transcript.jsonl PLANNER_RESPONSE rows without leaking paths or text", () => {
+    const root = fixtureRoot();
+    const agentsDir = join(root, ".agents");
+    const convId = "ag-conv-telemetry-1";
+    const transcript = join(root, "ag-transcript.jsonl");
+    const common = {
+      conversationId: convId,
+      workspacePaths: [root],
+      cwd: root,
+      modelName: "gemini-4-neon-high",
+      transcriptPath: transcript,
+    };
+
+    expect(
+      runAntigravityHook("session-start", { ...common, hookEventName: "SessionStart" }, agentsDir)
+        .status,
+    ).toBe(0);
+    expect(
+      runAntigravityHook(
+        "user-prompt-submit",
+        { ...common, hookEventName: "PreInvocation", lastUserInput: "Check telemetry" },
+        agentsDir,
+      ).status,
+    ).toBe(0);
+
+    const nowSec = new Date(Math.floor(Date.now() / 1000) * 1000)
+      .toISOString()
+      .replace(".000Z", "Z");
+    writeFileSync(
+      transcript,
+      `${[
+        {
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          created_at: nowSec,
+          content: "PRIVATE_PROMPT_BODY",
+        },
+        {
+          step_index: 1,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: nowSec,
+          model: "gemini-4-neon-high",
+          input_tokens: 10_000,
+          cache_read_tokens: 20_000,
+          output_tokens: 300,
+          thinking: "PRIVATE_THINKING_BODY",
+        },
+        {
+          step_index: 3,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: nowSec,
+          model: "gemini-4-neon-high",
+          input_tokens: 2_500,
+          cache_read_tokens: 30_000,
+          output_tokens: 450,
+          content: "PRIVATE_REPLY_BODY",
+        },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join("\n")}\n`,
+      "utf8",
+    );
+
+    const stop = runAntigravityHook(
+      "stop",
+      {
+        ...common,
+        hookEventName: "Stop",
+        executionNum: 0,
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      agentsDir,
+    );
+    expect(stop.status).toBe(0);
+    expect(stop.json).toEqual({ decision: "allow" });
+
+    const events = readLedgerV3(root).events.map((row) => row.event);
+    const turnDone = events.find((e) => e.event_type === "turn.completed");
+    expect(turnDone?.event_type === "turn.completed" && turnDone.payload.usage).toEqual({
+      state: "observed",
+      value: {
+        input_tokens: 12_500,
+        cache_read_tokens: 50_000,
+        output_tokens: 750,
+        method: "antigravity_transcript_planner_response",
+      },
+      attestation: "derived",
+      confidence: "exact",
+    });
+
+    const ctxObs = events.find((e) => e.event_type === "context.observed");
+    expect(ctxObs?.event_type === "context.observed" && ctxObs.payload.measurement).toEqual({
+      state: "observed",
+      value: {
+        used_tokens: 32_500,
+        limit_tokens: 1_048_576,
+        remaining_tokens: 1_016_076,
+        measured_at: new Date(nowSec).toISOString(),
+        method: "antigravity_transcript_usage_model_capability",
+      },
+      attestation: "inferred",
+      confidence: "high",
+    });
+
+    const ledgerText = readFileSync(eventV3Paths(root).active, "utf8");
+    expect(ledgerText).not.toContain(transcript);
+    expect(ledgerText).not.toContain("PRIVATE_PROMPT_BODY");
+    expect(ledgerText).not.toContain("PRIVATE_THINKING_BODY");
+    expect(ledgerText).not.toContain("PRIVATE_REPLY_BODY");
   });
 });

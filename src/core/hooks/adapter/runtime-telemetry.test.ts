@@ -10,6 +10,7 @@ import {
   readRuntimeContextTelemetry,
   readRuntimeContextUsage,
   readRuntimeTuning,
+  readRuntimeTurnUsage,
 } from "./runtime-telemetry.ts";
 
 const SESSION = "01a025fb-2214-7943-be54-30f5ba66c9e0";
@@ -1171,5 +1172,251 @@ describe("runtime tuning telemetry", () => {
     ]);
     const result = readRuntimeTuning({ adapter: "claude-code", transcript_path: transcript });
     expect(JSON.stringify(result)).not.toContain("PRIVATE_BODY_SENTINEL");
+  });
+});
+
+describe("Antigravity PLANNER_RESPONSE runtime telemetry", () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "harn-antigravity-telemetry-"));
+    clearRuntimeTelemetryCachesForTest();
+  });
+
+  afterEach(() => {
+    clearRuntimeTelemetryCachesForTest();
+    removeDir(root);
+  });
+
+  function writeAntigravityTranscript(rows: unknown[], name = "transcript.jsonl"): string {
+    const file = join(root, name);
+    writeFileSync(file, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`, "utf8");
+    return file;
+  }
+
+  test("derives context fill and summed per-turn usage from PLANNER_RESPONSE rows", () => {
+    const transcript = writeAntigravityTranscript([
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: "2026-12-03T12:21:40Z",
+        content: "PRIVATE_USER_PROMPT",
+      },
+      {
+        step_index: 3,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-03T12:21:42Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 47_573,
+        cache_read_tokens: 0,
+        output_tokens: 546,
+        thinking: "PRIVATE_THINKING",
+      },
+      {
+        step_index: 5,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-03T12:21:53Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 2_846,
+        cache_read_tokens: 45_524,
+        output_tokens: 825,
+        content: "PRIVATE_ASSISTANT_BODY",
+      },
+    ]);
+
+    // Millisecond turn_started_at in the same second as step 3 must still retain step 3.
+    const ctx = readRuntimeContextTelemetry({
+      adapter: "antigravity",
+      session_id: SESSION,
+      turn_started_at: "2026-12-03T12:21:42.284Z",
+      transcript_path: transcript,
+      mode: "turn",
+    });
+    expect(ctx).toMatchObject({
+      state: "observed",
+      used_tokens: 48_370,
+      limit_tokens: 1_048_576,
+      measured_at: "2026-12-03T12:21:53.000Z",
+      method: "antigravity_transcript_usage_model_capability",
+      source_event: "antigravity.transcript_usage_model_capability",
+      attestation: "inferred",
+      confidence: "high",
+    });
+    expect(JSON.stringify(ctx)).not.toContain("PRIVATE_");
+
+    const usage = readRuntimeTurnUsage({
+      adapter: "antigravity",
+      session_id: SESSION,
+      turn_started_at: "2026-12-03T12:21:42.284Z",
+      transcript_path: transcript,
+    });
+    expect(usage).toMatchObject({
+      state: "observed",
+      input_tokens: 50_419,
+      cache_read_tokens: 45_524,
+      output_tokens: 1_371,
+      request_count: 2,
+      method: "antigravity_transcript_planner_response",
+      attestation: "derived",
+      confidence: "exact",
+    });
+    expect(JSON.stringify(usage)).not.toContain("PRIVATE_");
+  });
+
+  test("isolates wakeup sub-turns via turn_started_at without double-counting prior turns", () => {
+    const transcript = writeAntigravityTranscript([
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        created_at: "2026-12-03T12:21:40Z",
+      },
+      {
+        step_index: 73,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-03T12:28:38Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 3_693,
+        cache_read_tokens: 130_101,
+        output_tokens: 579,
+      },
+      {
+        step_index: 74,
+        type: "SYSTEM_MESSAGE",
+        created_at: "2026-12-03T12:34:02Z",
+      },
+      {
+        step_index: 76,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-03T12:34:02Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 3_126,
+        cache_read_tokens: 131_745,
+        output_tokens: 339,
+      },
+      {
+        step_index: 88,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-03T12:34:51Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 3_227,
+        cache_read_tokens: 142_427,
+        output_tokens: 151,
+      },
+    ]);
+
+    const usage = readRuntimeTurnUsage({
+      adapter: "antigravity",
+      session_id: SESSION,
+      turn_started_at: "2026-12-03T12:34:01.750Z",
+      transcript_path: transcript,
+    });
+    expect(usage).toMatchObject({
+      state: "observed",
+      input_tokens: 6_353,
+      cache_read_tokens: 274_172,
+      output_tokens: 490,
+      request_count: 2,
+    });
+  });
+
+  test("resolves hosted Claude -thinking aliases and stays partial on unknown models", () => {
+    const claudeHosted = writeAntigravityTranscript(
+      [
+        {
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          created_at: "2026-12-03T12:21:42Z",
+          model: "claude-opus-4-6-thinking",
+          input_tokens: 1_200,
+          cache_read_tokens: 40_000,
+          output_tokens: 250,
+        },
+      ],
+      "claude-hosted.jsonl",
+    );
+    expect(
+      readRuntimeContextTelemetry({
+        adapter: "antigravity",
+        session_id: SESSION,
+        transcript_path: claudeHosted,
+        mode: "turn",
+      }),
+    ).toMatchObject({
+      state: "observed",
+      used_tokens: 41_200,
+      limit_tokens: 1_000_000,
+    });
+
+    const unknownModel = writeAntigravityTranscript(
+      [
+        {
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          created_at: "2026-12-03T12:21:42Z",
+          model: "mystery-model-99",
+          input_tokens: 500,
+          cache_read_tokens: 1_000,
+          output_tokens: 100,
+        },
+      ],
+      "unknown.jsonl",
+    );
+    expect(
+      readRuntimeContextTelemetry({
+        adapter: "antigravity",
+        session_id: SESSION,
+        transcript_path: unknownModel,
+        mode: "turn",
+      }),
+    ).toMatchObject({
+      state: "partial",
+      reason: "antigravity_context_limit_tokens_not_reported",
+      used_tokens: 1_500,
+    });
+  });
+
+  test("rejects stale active_turn samples and discovers status transcripts via antigravityRoots", () => {
+    const brainLogs = join(root, "brain", SESSION, ".system_generated", "logs");
+    mkdirSync(brainLogs, { recursive: true });
+    const transcript = join(brainLogs, "transcript.jsonl");
+    writeFileSync(
+      transcript,
+      `${JSON.stringify({
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-03T12:21:42Z",
+        model: "gemini-4-neon-xhigh",
+        input_tokens: 5_000,
+        cache_read_tokens: 95_000,
+        output_tokens: 400,
+      })}\n`,
+      "utf8",
+    );
+
+    expect(
+      readRuntimeContextTelemetry({
+        adapter: "antigravity",
+        session_id: SESSION,
+        turn_started_at: "2026-12-03T12:21:42.000Z",
+        observed_at: "2026-12-03T12:23:00.000Z",
+        transcript_path: transcript,
+        mode: "active_turn",
+      }),
+    ).toMatchObject({
+      state: "partial",
+      reason: "antigravity_transcript_sample_stale",
+      used_tokens: 100_000,
+    });
+
+    expect(readRuntimeContextUsage("antigravity", SESSION, { antigravityRoots: [root] })).toEqual({
+      used: 100_000,
+      window: 1_048_576,
+    });
   });
 });

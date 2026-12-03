@@ -41,6 +41,7 @@ describe("event ledger V3 adapter capabilities", () => {
     expect(adapterSignalSupportV3("claude-code", "context_usage")).toBe("conditional");
     expect(adapterSignalSupportV3("codex", "context_usage")).toBe("derived");
     expect(adapterSignalSupportV3("cursor", "context_usage")).toBe("conditional");
+    expect(adapterSignalSupportV3("antigravity", "context_usage")).toBe("conditional");
   });
 
   test("admits the current native lifecycle hooks", () => {

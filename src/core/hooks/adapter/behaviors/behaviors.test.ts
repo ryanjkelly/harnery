@@ -75,7 +75,7 @@ describe("adapter behaviors", () => {
     expect(adapterBehavior("cursor").runtimeContextAvailable("local")).toBe(true);
     expect(adapterBehavior("cursor").runtimeContextAvailable(undefined)).toBe(true);
     expect(adapterBehavior("openclaw").runtimeContextAvailable(undefined)).toBe(false);
-    expect(adapterBehavior("antigravity").runtimeContextAvailable(undefined)).toBe(false);
+    expect(adapterBehavior("antigravity").runtimeContextAvailable(undefined)).toBe(true);
     expect(adapterBehavior("codex").runtimeContextAvailable(undefined)).toBe(true);
   });
 

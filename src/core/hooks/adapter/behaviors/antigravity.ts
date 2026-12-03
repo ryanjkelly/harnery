@@ -34,6 +34,6 @@ export const antigravityBehavior: AdapterBehavior = {
   effortAttestation: "none",
   transcriptTuningRefresh: false,
   modelProvider: "antigravity",
-  runtimeContextAvailable: () => false,
+  runtimeContextAvailable: () => true,
   bridgeFor: () => undefined,
 };

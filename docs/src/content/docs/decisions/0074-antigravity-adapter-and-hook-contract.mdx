@@ -36,7 +36,7 @@ Add first-class `"antigravity"` adapter support across Harnery:
 
 ### 1. Core Identity, Capabilities, and Event Ledger V3 (`core/adapter.ts`, `core/events/v3/`, `core/adapters/`)
 - Add `"antigravity"` to `ADAPTERS`, `EVENT_ADAPTER_IDS_V3`, `ADAPTER_CAPABILITY_PROFILES_V3`, and the pinned capability digest fixture.
-- Mark unsupported native signals honestly (`session_end`, `permission`, `subagent`, `pre_compaction`, `post_compaction`, `context_usage` as `unsupported`; `turn_id` and `model_usage` as `conditional`).
+- Mark unsupported native signals honestly (`session_end`, `permission`, `subagent`, `pre_compaction`, `post_compaction` as `unsupported`; `turn_id`, `model_usage`, and `context_usage` as `conditional`, with per-turn token usage and context fill derived from `transcript.jsonl` `PLANNER_RESPONSE` rows).
 - Register `BUILTIN_ADAPTER_PROFILES.antigravity` (`binary: "agy"`, `apiKeyEnv: "GEMINI_API_KEY"`, `effortValues: ["low", "medium", "high", "xhigh", "max"]`, `fullAccess: { argv: ["--dangerously-skip-permissions"] }`).
 - Recognize `ANTIGRAVITY_CONVERSATION_ID` in session environment resolution (`coord-client.ts`, `agents.ts` heal bootstrap) and scrub `ANTIGRAVITY*` from spawned workflow child environments (`child-env.ts`).
 

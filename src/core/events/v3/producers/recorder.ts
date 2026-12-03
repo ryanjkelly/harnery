@@ -22,8 +22,10 @@ import { extractBashCommand, type ParsedPayload } from "../../../hooks/adapter/p
 import {
   type RuntimeContextTelemetry,
   type RuntimeTelemetryOptions,
+  type RuntimeUsageTelemetry,
   readRuntimeContextTelemetry,
   readRuntimeTuning,
+  readRuntimeTurnUsage,
 } from "../../../hooks/adapter/runtime-telemetry.ts";
 import { fsyncParentDirectory } from "../../../storage/durable-record.ts";
 import { stateDirMode, stateFileMode, stateModeTooOpen } from "../../../storage/modes.ts";
@@ -2647,21 +2649,47 @@ function turnTelemetryForTerminal(
 ): TurnTelemetryV3 {
   const native = extractTurnTelemetryV3(input.adapter, input.payload.raw, observedAt);
   const behavior = adapterBehavior(input.adapter);
-  if (native.context.state === "observed") return native;
   const runtimeAdapter = normalizeAdapter(input.adapter);
   if (!runtimeAdapter || behavior.nativeTelemetryOnly) return native;
+
+  const transcriptPath = runtimeTranscriptPath(input, state);
+  const sessionId = input.payload.session_id ?? input.payload.conversation_id;
+  const turnStartedAt = state.current_turn_span?.opened_at;
+
+  let usage = native.usage;
+  if (usage.state !== "observed" && runtimeAdapter === "antigravity") {
+    const runtimeUsage = readRuntimeTurnUsage(
+      {
+        adapter: runtimeAdapter,
+        session_id: sessionId,
+        ...(turnStartedAt ? { turn_started_at: turnStartedAt } : {}),
+        transcript_path: transcriptPath,
+      },
+      input.runtimeTelemetryOptions,
+    );
+    if (runtimeUsage.bytes_read > 0) {
+      recordRuntimeTelemetryTiming(state, runtimeUsage.io_duration_ms);
+    }
+    if (runtimeUsage.state !== "unsupported") {
+      usage = runtimeUsageObservation(runtimeUsage);
+    }
+  }
+
+  if (native.context.state === "observed") return { ...native, usage };
   if (!behavior.runtimeContextAvailable(state.cursor_mode)) {
     return {
       ...native,
+      usage,
       context: { state: "unsupported", capability: "context_usage" },
     };
   }
 
   const request = {
     adapter: runtimeAdapter,
-    session_id: input.payload.session_id ?? input.payload.conversation_id,
+    session_id: sessionId,
     turn_id: input.payload.turn_id ?? state.current_native_turn_id,
-    transcript_path: runtimeTranscriptPath(input, state),
+    ...(turnStartedAt ? { turn_started_at: turnStartedAt } : {}),
+    transcript_path: transcriptPath,
     observed_at: observedAt,
     mode: "turn" as const,
   };
@@ -2679,9 +2707,10 @@ function turnTelemetryForTerminal(
       if (runtime.state !== "partial" || !retryableRuntimeContextReason(runtime.reason)) break;
     }
   }
-  if (runtime.state === "unsupported") return native;
+  if (runtime.state === "unsupported") return { ...native, usage };
   return {
     ...native,
+    usage,
     context: runtimeContextObservation(runtime),
     context_provenance: {
       source_event:
@@ -2691,6 +2720,34 @@ function turnTelemetryForTerminal(
       attestation: runtime.state === "observed" ? runtime.attestation : "derived",
       confidence: runtime.state === "observed" ? runtime.confidence : "high",
     },
+  };
+}
+
+function runtimeUsageObservation(
+  runtime: Exclude<RuntimeUsageTelemetry, { state: "unsupported" }>,
+): TurnTelemetryV3["usage"] {
+  if (runtime.state === "observed") {
+    return {
+      state: "observed",
+      value: {
+        input_tokens: runtime.input_tokens,
+        output_tokens: runtime.output_tokens,
+        ...(runtime.cache_read_tokens !== undefined
+          ? { cache_read_tokens: runtime.cache_read_tokens }
+          : {}),
+        ...(runtime.cache_write_tokens !== undefined
+          ? { cache_write_tokens: runtime.cache_write_tokens }
+          : {}),
+        method: runtime.method,
+      },
+      attestation: runtime.attestation,
+      confidence: runtime.confidence,
+    };
+  }
+  return {
+    state: "expected_but_missing",
+    capability: "model_usage",
+    reason: runtime.reason,
   };
 }
 

@@ -207,8 +207,8 @@ export const BUILTIN_ADAPTER_PROFILES = {
       cost: unsupported(
         "The `--output-format json` envelope reports token usage without a USD cost.",
       ),
-      contextTelemetry: unknown(
-        "No stable Antigravity live context-window payload has been certified.",
+      contextTelemetry: partial(
+        "Derived from local transcript.jsonl PLANNER_RESPONSE token usage paired with published model context limits.",
       ),
       preCompactionSignal: unsupported("Antigravity exposes no PreCompact hook."),
       postCompactionSignal: unsupported("Antigravity exposes no PostCompact hook."),
