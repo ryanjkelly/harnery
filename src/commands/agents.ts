@@ -558,7 +558,7 @@ export function registerAgentsCommand(
     .description(
       "Record an adapter archive or unarchive observation and reconcile it through the canonical V3 finalizer.",
     )
-    .requiredOption("--adapter <id>", "claude-code | codex | cursor")
+    .requiredOption("--adapter <id>", EVENT_ADAPTER_IDS_V3.join(" | "))
     .requiredOption("--session-id <id>", "Native adapter session id")
     .option("--unarchived", "Cancel a pending archive finalization")
     .option("--observed-at <iso>", "Observation time (defaults to now)")
@@ -985,7 +985,7 @@ function runObserveArchive(opts: {
   if (!(EVENT_ADAPTER_IDS_V3 as readonly string[]).includes(opts.adapter)) {
     return failCommand(
       "invalid_adapter",
-      "adapter must be claude-code, codex, cursor, or openclaw",
+      `adapter must be one of: ${EVENT_ADAPTER_IDS_V3.join(", ")}`,
     );
   }
   const adapter = opts.adapter as EventAdapterIdV3;
@@ -3395,6 +3395,7 @@ function readContextUsage(
   // Cursor stores a first-party percentage in workspaceStorage. The shared
   // runtime reader returns it without fabricating a token denominator.
   if (platform === "codex") return readRuntimeContextUsage("codex", sessionId);
+  if (platform === "antigravity") return readRuntimeContextUsage("antigravity", sessionId);
   if (platform === "cursor") {
     const telemetry = readRuntimeContextTelemetry({
       adapter: "cursor",

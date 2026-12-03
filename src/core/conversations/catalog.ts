@@ -36,7 +36,7 @@ export class HarneryConversationCatalog {
 }
 
 export function unavailableAdapterProviders(): readonly HarneryConversationProvider[] {
-  return ["claude-code", "codex", "cursor"].map((providerId) => ({
+  return ["claude-code", "codex", "cursor", "antigravity"].map((providerId) => ({
     capabilities: {
       provider_id: providerId,
       roles: ["user", "assistant"] as const,

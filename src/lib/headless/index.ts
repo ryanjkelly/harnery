@@ -8,6 +8,7 @@
  *   1. claude-code   `claude -p`         JSON envelope on stdout
  *   2. codex         `codex exec`        last message written to a file
  *   3. cursor        `cursor-agent -p`   plain text on stdout
+ *   4. antigravity   `agy -p`            JSON envelope on stdout
  *
  * Design rules, each learned from a live failure:
  *
@@ -52,7 +53,7 @@ const execFileAsync = promisify(execFile);
 
 /** Names accepted by `runHeadlessOn`, `runHeadless({backends})`, and the
  * HARNERY_HEADLESS_BACKEND env knob. */
-export type HeadlessBackendName = "claude-code" | "codex" | "cursor";
+export type HeadlessBackendName = "claude-code" | "codex" | "cursor" | "antigravity";
 
 /** An image to stage into the call's neutral cwd. `data` is the PNG bytes
  * (Buffer) or their base64 encoding (string). */
@@ -241,6 +242,31 @@ async function runCursor(bin: string, call: StagedCall): Promise<HeadlessResult>
   return assertReply(stdout, "cursor");
 }
 
+async function runAntigravity(bin: string, call: StagedCall): Promise<HeadlessResult> {
+  const args = ["-p", call.prompt, "--output-format", "json"];
+  if (call.model) args.push("--model", call.model);
+  const { stdout } = await execHarness(bin, args, call);
+  const envelope = JSON.parse(stdout) as {
+    status?: unknown;
+    response?: unknown;
+    error?: unknown;
+  };
+  const failedStatus =
+    typeof envelope.status === "string" &&
+    envelope.status.length > 0 &&
+    envelope.status !== "SUCCESS";
+  if (failedStatus || (typeof envelope.error === "string" && envelope.error.length > 0)) {
+    const errMsg =
+      typeof envelope.error === "string" && envelope.error.length > 0
+        ? envelope.error
+        : typeof envelope.status === "string"
+          ? envelope.status
+          : "antigravity: headless error";
+    throw new Error(errMsg);
+  }
+  return assertReply(typeof envelope.response === "string" ? envelope.response : "", "antigravity");
+}
+
 type BackendRunner = (bin: string, call: StagedCall) => Promise<HeadlessResult>;
 
 /** The backend registry in default preference order. */
@@ -248,12 +274,14 @@ export const HEADLESS_BACKENDS: ReadonlyArray<{ name: HeadlessBackendName; bin: 
   { name: "claude-code", bin: "claude" },
   { name: "codex", bin: "codex" },
   { name: "cursor", bin: "cursor-agent" },
+  { name: "antigravity", bin: "agy" },
 ];
 
 const RUNNERS: Record<HeadlessBackendName, BackendRunner> = {
   "claude-code": runClaudeCode,
   codex: runCodex,
   cursor: runCursor,
+  antigravity: runAntigravity,
 };
 
 function backendBin(name: HeadlessBackendName): string | undefined {

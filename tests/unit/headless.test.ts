@@ -70,6 +70,18 @@ function fakeCursor(reply: string) {
   fakeBin("cursor-agent", `process.stdout.write(${JSON.stringify(reply)});`);
 }
 
+function fakeAntigravity(response: string, opts: { status?: string; error?: string } = {}) {
+  const envelope = JSON.stringify({
+    status: opts.status ?? "SUCCESS",
+    response,
+    ...(opts.error ? { error: opts.error } : {}),
+  });
+  fakeBin(
+    "agy",
+    [...recordArgv("agy.argv"), `process.stdout.write(${JSON.stringify(envelope)});`].join("\n"),
+  );
+}
+
 beforeEach(() => {
   binDir = mkdtempSync(join(tmpdir(), "headless-test-"));
   savedPath = process.env.PATH;
@@ -166,6 +178,20 @@ describe("runHeadlessOn", () => {
     fakeCursor("cursor says");
     const res = await runHeadlessOn("cursor", { prompt: "hi" });
     expect(res).toEqual({ text: "cursor says", backend: "cursor" });
+  });
+
+  test("antigravity: parses the JSON envelope, passes model, and surfaces error status", async () => {
+    fakeAntigravity("agy says");
+    const res = await runHeadlessOn("antigravity", { prompt: "hi", model: "gemini-4-neon" });
+    expect(res).toEqual({ text: "agy says", backend: "antigravity" });
+    const argv = readFileSync(join(binDir, "agy.argv"), "utf-8").split("\n");
+    expect(argv).toContain("--output-format");
+    expect(argv).toContain("json");
+    expect(argv).toContain("--model");
+    expect(argv).toContain("gemini-4-neon");
+
+    fakeAntigravity("", { status: "ERROR", error: "quota exceeded" });
+    expect(runHeadlessOn("antigravity", { prompt: "hi" })).rejects.toThrow("quota exceeded");
   });
 
   test("an empty reply fails closed", async () => {

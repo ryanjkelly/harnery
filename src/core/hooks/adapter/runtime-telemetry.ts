@@ -816,12 +816,7 @@ function resolveAntigravityTranscriptPath(
   if (request.transcript_path) return undefined;
   const sessionId = request.session_id;
   if (!sessionId || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(sessionId)) return undefined;
-  const roots =
-    options.antigravityRoots ??
-    [
-      process.env.ANTIGRAVITY_APP_DATA_DIR?.trim(),
-      resolve(homedir(), ".gemini", "antigravity"),
-    ].filter((root): root is string => Boolean(root));
+  const roots = options.antigravityRoots ?? defaultAntigravityRoots();
   for (const root of roots) {
     const candidate = join(
       root,
@@ -834,6 +829,30 @@ function resolveAntigravityTranscriptPath(
     if (existsSync(candidate)) return candidate;
   }
   return undefined;
+}
+
+function defaultAntigravityRoots(): string[] {
+  const roots: string[] = [];
+  const envDir = process.env.ANTIGRAVITY_APP_DATA_DIR?.trim();
+  if (envDir) roots.push(envDir);
+  const t3Providers = resolve(homedir(), ".t3", "userdata", "providers", "antigravity");
+  try {
+    if (existsSync(t3Providers)) {
+      for (const entry of readdirSync(t3Providers).sort()) {
+        const candidate = join(t3Providers, entry, "antigravity-acp");
+        if (!roots.includes(candidate)) roots.push(candidate);
+      }
+    }
+  } catch {
+    // Unreadable or absent T3 userdata store.
+  }
+  for (const fallback of [
+    resolve(homedir(), ".gemini", "antigravity"),
+    resolve(homedir(), ".gemini", "antigravity-ide"),
+  ]) {
+    if (!roots.includes(fallback)) roots.push(fallback);
+  }
+  return roots;
 }
 
 function readAntigravityContext(
