@@ -32,12 +32,12 @@ describe("shared adapter normalizer", () => {
     }
   });
 
-  test("opencode is a first-class adapter, never folded into the default", () => {
-    expect(normalizeAdapter("opencode")).toBe("opencode");
-    expect(adapterFromPlatform("opencode", { onFallback: failOnFallback })).toBe("opencode");
-    expect(eventAdapterIdV3FromPlatform("opencode", { onFallback: failOnFallback })).toBe(
-      "opencode",
-    );
+  test("opencode and antigravity are first-class adapters, never folded into the default", () => {
+    for (const id of ["opencode", "antigravity"] as const) {
+      expect(normalizeAdapter(id)).toBe(id);
+      expect(adapterFromPlatform(id, { onFallback: failOnFallback })).toBe(id);
+      expect(eventAdapterIdV3FromPlatform(id, { onFallback: failOnFallback })).toBe(id);
+    }
   });
 
   test("the event-only openclaw id is not a workflow adapter", () => {
@@ -54,16 +54,21 @@ describe("shared adapter normalizer", () => {
 
   test("an unknown string reports an explicit fallback with its context", () => {
     const seen: AdapterFallback[] = [];
-    const result = adapterFromPlatform("antigravity", {
+    const result = adapterFromPlatform("unknown-harness", {
       context: "unit-test",
       onFallback: (f) => seen.push(f),
     });
     expect(result).toBe(DEFAULT_ADAPTER);
     expect(seen).toEqual([
-      { value: "antigravity", reason: "unknown", fallback: DEFAULT_ADAPTER, context: "unit-test" },
+      {
+        value: "unknown-harness",
+        reason: "unknown",
+        fallback: DEFAULT_ADAPTER,
+        context: "unit-test",
+      },
     ]);
-    expect(normalizeAdapter("antigravity")).toBeNull();
-    expect(normalizeEventAdapterIdV3("antigravity")).toBeNull();
+    expect(normalizeAdapter("unknown-harness")).toBeNull();
+    expect(normalizeEventAdapterIdV3("unknown-harness")).toBeNull();
   });
 
   test("missing or non-string values fall back with reason=missing or unknown", () => {

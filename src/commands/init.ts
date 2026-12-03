@@ -61,12 +61,14 @@ import {
   groupCommands,
   type HookGroup,
   hookCommand,
+  hooksBucketKey,
   hookTimeoutFor,
   isAgentHookCommand,
   makeEntry,
   orderHandlerKeys,
   projectWiringOptions,
   type SettingsFile,
+  settingsHooksMap,
   summarizeAdapterWiring,
   type WiringOptions,
 } from "../core/hooks/adapter/wiring.ts";
@@ -234,7 +236,7 @@ export function registerInitCommand(program: Command, emit: EmitContext, binName
     )
     .option(
       "--adapter <id>",
-      "claude-code | cursor | codex | opencode | all; repeatable or comma-separated. " +
+      "claude-code | cursor | codex | opencode | antigravity | all; repeatable or comma-separated. " +
         "Default: every adapter installed on this machine plus every adapter already wired, else claude-code",
       (value: string, previous: string[]) =>
         previous.concat(
@@ -677,19 +679,24 @@ export function wireHooks(
   if (spec.rootVersion !== undefined && settings.version === undefined) {
     settings.version = spec.rootVersion;
   }
-  if (!settings.hooks) settings.hooks = {};
+  const bucketKey = hooksBucketKey(spec);
+  let hooksMap = settingsHooksMap(settings, spec);
+  if (!hooksMap) {
+    hooksMap = {};
+    settings[bucketKey] = hooksMap;
+  }
   let wired = 0;
   let already = 0;
   let removed = 0;
   let upgraded = 0;
   for (const { subcommand } of spec.legacyEvents ?? []) {
-    for (const settingsKey of Object.keys(settings.hooks)) {
-      removed += removeCommandsFromKey(settings, settingsKey, (command) =>
+    for (const settingsKey of Object.keys(hooksMap)) {
+      removed += removeCommandsFromKey(hooksMap, settingsKey, (command) =>
         commandWiresSubcommand(command, subcommand),
       );
     }
   }
-  for (const { settingsKey, subcommand } of spec.events) {
+  for (const { settingsKey, subcommand, grouped } of spec.events) {
     const command = hookCommand(spec, agentHookPath, subcommand, adapter, options);
     const timeout = hookTimeoutFor(spec, subcommand);
     const commandWindows = expectedCommandWindows(
@@ -703,15 +710,18 @@ export function wireHooks(
       timeout,
       commandWindows,
       windowsBridge: spec.windowsBridgeHooks === true,
+      antigravity: spec.entryShape === "antigravity",
+      grouped: grouped === true,
     };
     let present = false;
-    for (const key of Object.keys(settings.hooks)) {
+    for (const key of Object.keys(hooksMap)) {
       if (key === settingsKey) continue;
-      removed += removeCommandsFromKey(settings, key, (candidate) =>
+      removed += removeCommandsFromKey(hooksMap, key, (candidate) =>
         commandWiresSubcommand(candidate, subcommand),
       );
     }
-    const groups = settings.hooks[settingsKey] ?? [];
+    const rawGroups = hooksMap[settingsKey];
+    const groups = Array.isArray(rawGroups) ? rawGroups : [];
     const nextGroups: HookGroup[] = [];
     for (const group of groups) {
       const normalized = normalizeEventGroup(group, subcommand, command, handlerFields, present);
@@ -720,23 +730,23 @@ export function wireHooks(
       removed += normalized.removed;
       if (normalized.group) nextGroups.push(normalized.group);
     }
-    if (nextGroups.length > 0) settings.hooks[settingsKey] = nextGroups;
-    else delete settings.hooks[settingsKey];
+    if (nextGroups.length > 0) hooksMap[settingsKey] = nextGroups;
+    else delete hooksMap[settingsKey];
     if (present) {
       already++;
       continue;
     }
-    const current = settings.hooks[settingsKey] ?? [];
+    const current = Array.isArray(hooksMap[settingsKey]) ? hooksMap[settingsKey] : [];
     current.push(
       makeEntry(
         spec.entryShape,
         command,
         spec.entryShape === "cursor" && subcommand === "stop"
           ? { loop_limit: CURSOR_STOP_FOLLOWUP_LOOP_LIMIT }
-          : { timeout, commandWindows },
+          : { timeout, commandWindows, grouped },
       ),
     );
-    settings.hooks[settingsKey] = current;
+    hooksMap[settingsKey] = current;
     wired++;
   }
   return { wired, already, removed, upgraded };
@@ -756,7 +766,13 @@ function normalizeEventGroup(
   group: HookGroup,
   subcommand: string,
   canonical: string,
-  fields: { timeout?: number; commandWindows?: string; windowsBridge: boolean },
+  fields: {
+    timeout?: number;
+    commandWindows?: string;
+    windowsBridge: boolean;
+    antigravity?: boolean;
+    grouped?: boolean;
+  },
   alreadyFound: boolean,
 ): { group: HookGroup | null; found: boolean; upgraded: number; removed: number } {
   let found = false;
@@ -765,12 +781,32 @@ function normalizeEventGroup(
   if ("command" in group && typeof group.command === "string") {
     if (commandWiresSubcommand(group.command, subcommand)) {
       if (alreadyFound) return { group: null, found: true, upgraded: 0, removed: 1 };
+      // Antigravity tool events require a `{ matcher: "*", hooks: [...] }`
+      // wrapper; upgrade a flat handler if one drifted in.
+      if (fields.antigravity && fields.grouped) {
+        return {
+          group: makeEntry("antigravity", canonical, { timeout: fields.timeout, grouped: true }),
+          found: true,
+          upgraded: 1,
+          removed: 0,
+        };
+      }
       found = true;
       if (group.command !== canonical) {
         group.command = canonical;
         upgraded++;
       }
-      if (applyCursorStopLoopLimit(group, subcommand)) upgraded++;
+      if (fields.antigravity) {
+        if (group.type !== "command") {
+          group.type = "command";
+          upgraded++;
+        }
+        if (fields.timeout !== undefined && group.timeout !== fields.timeout) {
+          group.timeout = fields.timeout;
+          upgraded++;
+        }
+      }
+      if (!fields.antigravity && applyCursorStopLoopLimit(group, subcommand)) upgraded++;
     }
   }
   if ("hooks" in group && Array.isArray(group.hooks)) {
@@ -795,6 +831,10 @@ function normalizeEventGroup(
         hook.timeout = fields.timeout;
         changed = true;
       }
+      if (fields.antigravity && fields.grouped && group.matcher !== "*") {
+        group.matcher = "*";
+        changed = true;
+      }
       // Harnery owns commandWindows on its own handlers for adapters that run
       // it: write the opted-in command, or remove one a project opted out of.
       if (fields.windowsBridge && hook.commandWindows !== fields.commandWindows) {
@@ -816,11 +856,11 @@ function normalizeEventGroup(
 
 /** Remove matching command handlers while preserving unrelated handlers in a mixed group. */
 function removeCommandsFromKey(
-  settings: SettingsFile,
+  hooksMap: Record<string, HookGroup[]>,
   settingsKey: string,
   predicate: (command: string) => boolean,
 ): number {
-  const groups = settings.hooks?.[settingsKey];
+  const groups = hooksMap[settingsKey];
   if (!Array.isArray(groups)) return 0;
   let removed = 0;
   const kept: HookGroup[] = [];
@@ -842,8 +882,8 @@ function removeCommandsFromKey(
     }
     kept.push(group);
   }
-  if (kept.length === 0) delete settings.hooks?.[settingsKey];
-  else settings.hooks![settingsKey] = kept;
+  if (kept.length === 0) delete hooksMap[settingsKey];
+  else hooksMap[settingsKey] = kept;
   return removed;
 }
 
@@ -852,23 +892,28 @@ function removeCommandsFromKey(
  * settings object in place, idempotently. A hook is "harnery's" when its command
  * contains `agent-hook ` (the trailing space matches `agent-hook <subcommand>`),
  * so any non-harnery hook the consumer added is preserved. Emptied
- * `hooks[settingsKey]` arrays are dropped; an emptied `hooks` object is dropped
- * entirely. Adapter-agnostic (scans every key) so it removes entries left by any
- * adapter. Pure (no fs) so it's unit-testable. Returns the count removed and the
- * count of non-harnery hooks left behind.
+ * `hooks[settingsKey]` arrays are dropped; an emptied bucket object is dropped
+ * entirely. Pure (no fs) so it's unit-testable. Returns the count removed and
+ * the count of non-harnery hooks left behind.
  */
-export function unwireHooks(settings: SettingsFile): { removed: number; remaining: number } {
-  if (!settings.hooks || typeof settings.hooks !== "object") return { removed: 0, remaining: 0 };
+export function unwireHooks(
+  settings: SettingsFile,
+  spec?: Pick<AdapterSpec, "hooksBucketKey">,
+): { removed: number; remaining: number } {
+  const bucketKey = hooksBucketKey(spec);
+  const hooksMap = settingsHooksMap(settings, spec);
+  if (!hooksMap) return { removed: 0, remaining: 0 };
   let removed = 0;
-  for (const key of Object.keys(settings.hooks)) {
-    removed += removeCommandsFromKey(settings, key, isAgentHookCommand);
+  for (const key of Object.keys(hooksMap)) {
+    removed += removeCommandsFromKey(hooksMap, key, isAgentHookCommand);
   }
   let remaining = 0;
-  for (const groups of Object.values(settings.hooks)) {
+  for (const groups of Object.values(hooksMap)) {
     if (Array.isArray(groups)) remaining += groups.flatMap(groupCommands).length;
   }
-  // drop the now-empty hooks object so callers see a clean shape
-  if (Object.keys(settings.hooks).length === 0) delete settings.hooks;
+  // drop the now-empty hooks bucket so callers see a clean shape
+  const nonEmptyKeys = Object.keys(hooksMap).filter((k) => k !== "enabled");
+  if (nonEmptyKeys.length === 0) delete settings[bucketKey];
   return { removed, remaining };
 }
 

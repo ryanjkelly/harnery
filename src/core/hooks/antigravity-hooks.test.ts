@@ -1,0 +1,201 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { removeDir } from "../../../tests/helpers/remove-dir.ts";
+import { sha256V3 } from "../events/v3/canonical.ts";
+import { initializeEventLedgerV3 } from "../events/v3/index.ts";
+import { readHookProducerStateV3 } from "../events/v3/producers/recorder.ts";
+import { readLedgerV3 } from "../events/v3/reader.ts";
+
+const HARNERY_DIR = resolve(import.meta.dir, "../../..");
+const AGENT_HOOK = join(HARNERY_DIR, "bin", "agent-hook");
+const AGENT_HOOK_TS = join(HARNERY_DIR, "src", "core", "hooks", "cli.ts");
+const roots: string[] = [];
+
+setDefaultTimeout(process.platform === "win32" ? 90_000 : 20_000);
+
+afterEach(() => {
+  for (const root of roots.splice(0)) removeDir(root, 30_000);
+});
+
+function fixtureRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), "harnery-antigravity-hooks-"));
+  roots.push(root);
+  mkdirSync(join(root, ".harnery"), { recursive: true });
+  mkdirSync(join(root, ".agents"), { recursive: true });
+  writeFileSync(join(root, ".harnery", "config.jsonc"), '{ "binName": "acme" }\n', "utf8");
+  initializeEventLedgerV3({
+    coordRoot: root,
+    harneryBuild: "test-harnery",
+    hostBuild: "test-host",
+    configDigest: sha256V3("{}"),
+    approvalRecordId: "test-approval",
+  });
+  return root;
+}
+
+function runAntigravityHook(
+  subcommand: string,
+  payload: Record<string, unknown>,
+  cwd: string,
+  extraEnv: Record<string, string> = {},
+): { stdout: string; stderr: string; status: number | null; json: Record<string, unknown> } {
+  const env = { ...process.env };
+  for (const key of [
+    "HARNERY_AGENT_COORD_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ID",
+    "CURSOR_SESSION_ID",
+    "CURSOR_CONVERSATION_ID",
+    "CODEX_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "HARNERY_AGENT_COORD_OWNER",
+    "HARNERY_AGENT_COORD_BRIDGE",
+    "HARNERY_ADMISSION_SKIP",
+    "HARNERY_ADMISSION_HELD",
+    "HARNERY_COORD_ROOT_OVERRIDE",
+    "T3CODE_THREAD_ID",
+  ]) {
+    delete env[key];
+  }
+  const native = process.platform === "win32";
+  const result = spawnSync(
+    native ? process.execPath : "bash",
+    [native ? AGENT_HOOK_TS : AGENT_HOOK, subcommand, "--adapter", "antigravity"],
+    {
+      input: JSON.stringify(payload),
+      cwd,
+      encoding: "utf8",
+      env: { ...env, HARNERY_PRESENCE: "0", ...extraEnv },
+    },
+  );
+  const stdout = result.stdout ?? "";
+  const parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+  return { stdout, stderr: result.stderr ?? "", status: result.status, json: parsed };
+}
+
+describe("agent-hook --adapter antigravity end-to-end", () => {
+  test("resolves project root from .agents/, gates mid-turn PreInvocation, records tool failures, and emits valid JSON on every hook", () => {
+    const root = fixtureRoot();
+    const agentsDir = join(root, ".agents");
+    const convId = "ag-conv-lifecycle-1";
+    const common = {
+      conversationId: convId,
+      workspacePaths: [root],
+      cwd: root,
+      modelName: "gemini-4-neon",
+    };
+
+    const start = runAntigravityHook(
+      "session-start",
+      { ...common, hookEventName: "SessionStart" },
+      agentsDir,
+    );
+    expect(start.status).toBe(0);
+    // SessionStart either injects systemMessage steps or returns `{}`.
+    if ("injectSteps" in start.json) {
+      expect(Array.isArray(start.json.injectSteps)).toBe(true);
+    } else {
+      expect(start.json).toEqual({});
+    }
+
+    const firstPreInv = runAntigravityHook(
+      "user-prompt-submit",
+      {
+        ...common,
+        hookEventName: "PreInvocation",
+        invocationNum: 1,
+        lastUserInput: "Run the unit tests",
+      },
+      agentsDir,
+    );
+    expect(firstPreInv.status).toBe(0);
+
+    // Mid-turn PreInvocation (invocationNum 2 while turn 1 is open) must be skipped cleanly.
+    const midTurnPreInv = runAntigravityHook(
+      "user-prompt-submit",
+      {
+        ...common,
+        hookEventName: "PreInvocation",
+        invocationNum: 2,
+        lastUserInput: "Run the unit tests",
+      },
+      agentsDir,
+    );
+    expect(midTurnPreInv.status).toBe(0);
+    expect(midTurnPreInv.json).toEqual({});
+
+    const preTool = runAntigravityHook(
+      "pre-tool-use",
+      {
+        ...common,
+        hookEventName: "PreToolUse",
+        stepIdx: 2,
+        toolCall: { id: "tc-1", name: "run_command", args: { CommandLine: "echo ok" } },
+      },
+      agentsDir,
+    );
+    expect(preTool.status).toBe(0);
+    expect(preTool.json).toEqual({ decision: "allow" });
+
+    const postToolFail = runAntigravityHook(
+      "post-tool-use",
+      {
+        ...common,
+        hookEventName: "PostToolUse",
+        stepIdx: 2,
+        toolCall: { id: "tc-1", name: "run_command", args: { CommandLine: "echo ok" } },
+        error: "exit status 1",
+      },
+      agentsDir,
+    );
+    expect(postToolFail.status).toBe(0);
+    expect(postToolFail.json).toEqual({});
+
+    // Observe-only Stop closes the turn and allows stop cleanly.
+    const stop = runAntigravityHook(
+      "stop",
+      {
+        ...common,
+        hookEventName: "Stop",
+        executionNum: 0,
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      agentsDir,
+    );
+    expect(stop.status).toBe(0);
+    expect(stop.json).toEqual({ decision: "allow" });
+
+    // Next turn's PreInvocation (even with invocationNum 3) opens Turn 2 now that Turn 1 closed.
+    const secondTurnPreInv = runAntigravityHook(
+      "user-prompt-submit",
+      {
+        ...common,
+        hookEventName: "PreInvocation",
+        invocationNum: 3,
+        lastUserInput: "Now check status",
+      },
+      agentsDir,
+    );
+    expect(secondTurnPreInv.status).toBe(0);
+
+    const producerState = readHookProducerStateV3(root, "antigravity", convId);
+    expect(producerState?.adapter).toBe("antigravity");
+    expect(producerState?.current_turn_id).toBeDefined();
+
+    const events = readLedgerV3(root).events.map((row) => row.event);
+    const types = events.map((e) => e.event_type);
+    expect(types.filter((t) => t === "session.started")).toHaveLength(1);
+    // Exactly two turns started (mid-turn PreInvocation #2 did not start a duplicate turn).
+    expect(types.filter((t) => t === "turn.started")).toHaveLength(2);
+    expect(types.filter((t) => t === "turn.completed")).toHaveLength(1);
+    expect(types.filter((t) => t === "tool.requested")).toHaveLength(1);
+    const toolDone = events.find((e) => e.event_type === "tool.completed");
+    expect(toolDone).toBeDefined();
+    expect((toolDone?.payload as { outcome?: string })?.outcome).toBe("failed");
+  });
+});

@@ -293,7 +293,7 @@ export interface CodecIntentSignal {
 export interface CodecSourceEvidence {
   schema_version: 2;
   /** Adapter family inferred from the canonical producer source token. */
-  adapter?: "claude-code" | "codex" | "cursor" | "unknown";
+  adapter?: "claude-code" | "codex" | "cursor" | "opencode" | "antigravity" | "unknown";
   event_id: string;
   event_type: EventTypeV3;
   ts: string;

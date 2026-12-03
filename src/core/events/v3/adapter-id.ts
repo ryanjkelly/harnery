@@ -15,6 +15,7 @@ export const EVENT_ADAPTER_IDS_V3 = [
   "codex",
   "cursor",
   "opencode",
+  "antigravity",
   "openclaw",
 ] as const satisfies readonly EventAdapterIdV3[];
 

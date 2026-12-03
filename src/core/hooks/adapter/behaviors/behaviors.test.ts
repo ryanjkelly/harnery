@@ -41,6 +41,12 @@ describe("adapter behaviors", () => {
       statusFooterNudge: false,
       turnRitualNudge: undefined,
     });
+    expect(adapterBehavior("antigravity").promptContextNudges).toEqual({
+      taskNudge: false,
+      hostPromptReminder: false,
+      statusFooterNudge: false,
+      turnRitualNudge: undefined,
+    });
   });
 
   test("session-start labels: host default for Claude Code, named otherwise", () => {
@@ -48,6 +54,7 @@ describe("adapter behaviors", () => {
     expect(adapterBehavior("cursor").sessionStartPlatformLabel).toBe("Cursor");
     expect(adapterBehavior("codex").sessionStartPlatformLabel).toBe("Codex");
     expect(adapterBehavior("opencode").sessionStartPlatformLabel).toBe("OpenCode");
+    expect(adapterBehavior("antigravity").sessionStartPlatformLabel).toBe("Antigravity");
   });
 
   test("only Codex reports a bridge, and only for a WSL UNC cwd", () => {
@@ -68,6 +75,7 @@ describe("adapter behaviors", () => {
     expect(adapterBehavior("cursor").runtimeContextAvailable("local")).toBe(true);
     expect(adapterBehavior("cursor").runtimeContextAvailable(undefined)).toBe(true);
     expect(adapterBehavior("openclaw").runtimeContextAvailable(undefined)).toBe(false);
+    expect(adapterBehavior("antigravity").runtimeContextAvailable(undefined)).toBe(false);
     expect(adapterBehavior("codex").runtimeContextAvailable(undefined)).toBe(true);
   });
 
@@ -75,10 +83,12 @@ describe("adapter behaviors", () => {
     expect(adapterBehavior("claude-code").modelProvider).toBe("anthropic");
     expect(adapterBehavior("codex").modelProvider).toBe("openai");
     expect(adapterBehavior("cursor").modelProvider).toBe("cursor");
+    expect(adapterBehavior("antigravity").modelProvider).toBe("antigravity");
     expect(adapterBehavior("codex").effortAttestation).toBe("rollout-probe");
     expect(adapterBehavior("claude-code").effortAttestation).toBe("payload");
     expect(adapterBehavior("cursor").effortAttestation).toBe("payload");
     expect(adapterBehavior("opencode").effortAttestation).toBe("none");
+    expect(adapterBehavior("antigravity").effortAttestation).toBe("none");
   });
 
   test("Cursor supplies inline assistant text on tool hooks", () => {
@@ -93,7 +103,7 @@ describe("adapter behaviors", () => {
       const b = adapterBehavior(id);
       const isCursor = id === "cursor";
       expect(b.sessionIdentityOnStartOnly).toBe(isCursor);
-      expect(b.nativeTurnIdOptional).toBe(isCursor);
+      expect(b.nativeTurnIdOptional).toBe(isCursor || id === "antigravity");
       expect(b.tracksExecutionMode).toBe(isCursor);
       expect(b.shellOperationDedup).toBe(isCursor);
       expect(b.promptMayPrecedeSessionStart).toBe(isCursor);
@@ -103,8 +113,8 @@ describe("adapter behaviors", () => {
       expect(b.runtimeContextRetry).toBe(id === "codex");
       expect(b.transcriptTuningRefresh).toBe(id === "claude-code");
       expect(b.nativeTelemetryOnly).toBe(id === "openclaw");
-      // Recovery stays off for OpenCode until its onboarding is certified.
-      expect(b.turnRecovery).toBe(id !== "opencode");
+      // Recovery stays off for OpenCode and Antigravity until onboarding is certified.
+      expect(b.turnRecovery).toBe(id !== "opencode" && id !== "antigravity");
     }
   });
 

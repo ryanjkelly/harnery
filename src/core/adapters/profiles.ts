@@ -184,6 +184,36 @@ export const BUILTIN_ADAPTER_PROFILES = {
       ),
     }),
   },
+  antigravity: {
+    id: "antigravity",
+    displayName: "Google Antigravity",
+    binary: "agy",
+    installHint: "https://antigravity.google/docs/install",
+    loginHint: "run `agy` and complete sign-in",
+    apiKeyEnv: "GEMINI_API_KEY",
+    integrationMode: "cli-subprocess",
+    authModel: "own-auth",
+    modelFamily: "multi",
+    effortValues: ["low", "medium", "high", "xhigh", "max"],
+    // Checked against live Antigravity CLI docs on 2026-12-03:
+    // `--dangerously-skip-permissions` auto-approves all tool requests without
+    // prompts or sandbox containment; ordinary spawns omit it so Antigravity's
+    // own settings stay in charge (ADR 0192).
+    fullAccess: { argv: ["--dangerously-skip-permissions"] },
+    capabilities: capabilities({
+      effortSelection: supported("Mapped to `--effort <level>`."),
+      maxTurns: unsupported("`agy -p` exposes no turn-ceiling flag."),
+      sessionId: supported("Read from `conversation_id` in the `--output-format json` envelope."),
+      cost: unsupported(
+        "The `--output-format json` envelope reports token usage without a USD cost.",
+      ),
+      contextTelemetry: unknown(
+        "No stable Antigravity live context-window payload has been certified.",
+      ),
+      preCompactionSignal: unsupported("Antigravity exposes no PreCompact hook."),
+      postCompactionSignal: unsupported("Antigravity exposes no PostCompact hook."),
+    }),
+  },
 } as const satisfies Record<string, AdapterProfile>;
 
 export type BuiltinAdapterId = keyof typeof BUILTIN_ADAPTER_PROFILES;

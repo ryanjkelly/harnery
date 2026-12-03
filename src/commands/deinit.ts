@@ -63,7 +63,11 @@ export function registerDeinitCommand(program: Command, emit: EmitContext, binNa
         ".harnery/ coord root (on a terminal it asks first). Idempotent; use " +
         "--dry-run to preview.",
     )
-    .option("--adapter <id>", "claude-code | cursor | codex | opencode", "claude-code")
+    .option(
+      "--adapter <id>",
+      "claude-code | cursor | codex | opencode | antigravity",
+      "claude-code",
+    )
     .option("--dry-run", "Show what would change without writing")
     .option("--project-root <path>", "Project root (default: git toplevel, else cwd)")
     .option("--purge-state", "Also delete the .harnery/ coord root (runtime state, destructive)")
@@ -72,7 +76,7 @@ export function registerDeinitCommand(program: Command, emit: EmitContext, binNa
       const spec = ADAPTER_SPECS[adapter];
       if (!spec) {
         emit.text(
-          `Unknown adapter '${opts.adapter}'. Expected: claude-code | cursor | codex | opencode.`,
+          `Unknown adapter '${opts.adapter}'. Expected: claude-code | cursor | codex | opencode | antigravity.`,
         );
         emit.setExitCode(1);
         return;
@@ -116,7 +120,7 @@ export function registerDeinitCommand(program: Command, emit: EmitContext, binNa
           emit.setExitCode(1);
           return;
         }
-        const { removed, remaining } = unwireHooks(settings);
+        const { removed, remaining } = unwireHooks(settings, spec);
         if (removed === 0) {
           actions.push(`· no harnery hooks found in ${rel(projectRoot, settingsPath)}`);
         } else if (adapterOnly(settings)) {

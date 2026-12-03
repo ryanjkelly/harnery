@@ -51,6 +51,7 @@ const POSIX = { platform: "linux" } as const;
 const CLAUDE = ADAPTER_SPECS["claude-code"];
 const CURSOR = ADAPTER_SPECS.cursor;
 const CODEX = ADAPTER_SPECS.codex;
+const ANTIGRAVITY = ADAPTER_SPECS.antigravity;
 
 test.skipIf(process.platform !== "win32")(
   "native source launcher initializes and checks a Windows project with spaces",
@@ -313,11 +314,140 @@ describe("init --adapter opencode", () => {
     expect(existsSync(join(root, ".opencode", "plugins", "harnery"))).toBe(false);
   });
 
-  test("rejects an unknown adapter and names opencode among the accepted ones", async () => {
+  test("rejects an unknown adapter and names every accepted one", async () => {
     const root = fixture();
-    const result = await runInit(root, ["--adapter", "antigravity"]);
+    const result = await runInit(root, ["--adapter", "unknown-harness"]);
     expect(result.exitCode).toBe(1);
-    expect(result.text).toContain("claude-code | cursor | codex | opencode");
+    expect(result.text).toContain("claude-code | cursor | codex | opencode | antigravity");
+  });
+});
+
+describe("init --adapter antigravity", () => {
+  const roots: string[] = [];
+
+  afterEach(() => {
+    for (const root of roots.splice(0)) removeDir(root);
+  });
+
+  const fixture = () => {
+    const root = mkdtempSync(join(tmpdir(), "harnery-init-antigravity-"));
+    roots.push(root);
+    return root;
+  };
+
+  async function runDeinit(
+    root: string,
+    args: string[],
+  ): Promise<{ text: string; exitCode: number }> {
+    const lines: string[] = [];
+    let exitCode = 0;
+    const emit = {
+      text: (value: string) => lines.push(value),
+      setExitCode: (value: number) => {
+        exitCode = value;
+      },
+    } as unknown as EmitContext;
+    await createHarneryProgram({ emit }).parseAsync(["deinit", "--project-root", root, ...args], {
+      from: "user",
+    });
+    return { text: lines.join("\n"), exitCode };
+  }
+
+  test("wires .agents/hooks.json under the harnery bucket and preserves sibling buckets on init/deinit", async () => {
+    const root = fixture();
+    const hooksPath = join(root, ".agents", "hooks.json");
+    mkdirSync(join(root, ".agents"), { recursive: true });
+    writeFileSync(
+      hooksPath,
+      `${JSON.stringify(
+        {
+          "lint-checker": {
+            PostToolUse: [
+              {
+                matcher: "run_command",
+                hooks: [{ type: "command", command: "./scripts/lint.sh", timeout: 10 }],
+              },
+            ],
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+
+    const result = await runInit(root, ["--adapter", "antigravity"]);
+    expect(result.exitCode).toBe(0);
+    const settings = JSON.parse(readFileSync(hooksPath, "utf8")) as Record<string, unknown>;
+    expect(settings["lint-checker"]).toBeDefined();
+    const bucket = settings.harnery as Record<string, unknown[]>;
+    expect(Object.keys(bucket).sort()).toEqual([
+      "PostToolUse",
+      "PreInvocation",
+      "PreToolUse",
+      "SessionStart",
+      "Stop",
+    ]);
+    expect(bucket.SessionStart[0]).toEqual({
+      type: "command",
+      command: "agent-hook session-start --adapter antigravity",
+      timeout: 20,
+    });
+    expect(bucket.PreToolUse[0]).toEqual({
+      matcher: "*",
+      hooks: [
+        {
+          type: "command",
+          command: "agent-hook pre-tool-use --adapter antigravity",
+          timeout: 20,
+        },
+      ],
+    });
+    expect(existsSync(join(root, "CLAUDE.md"))).toBe(false);
+    expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("harnery:begin instructions");
+    expect(existsSync(join(root, ".agents", "skills", "harn-end", "SKILL.md"))).toBe(true);
+
+    const check = await runInit(root, ["--adapter", "antigravity", "--check"]);
+    expect(check.exitCode).toBe(0);
+    expect(check.text).toContain("are current");
+
+    const deinit = await runDeinit(root, ["--adapter", "antigravity"]);
+    expect(deinit.exitCode).toBe(0);
+    const after = JSON.parse(readFileSync(hooksPath, "utf8")) as Record<string, unknown>;
+    expect(after["lint-checker"]).toBeDefined();
+    expect(after.harnery).toBeUndefined();
+  });
+
+  test("wireHooks resolves repo-relative hook paths from .agents/ for Antigravity", () => {
+    const settings: Record<string, unknown> = {};
+    const { wired, already } = wireHooks(
+      settings as never,
+      ANTIGRAVITY,
+      HOOK,
+      "antigravity",
+      POSIX,
+    );
+    expect(wired).toBe(ANTIGRAVITY.events.length);
+    expect(already).toBe(0);
+    const bucket = (settings as { harnery: Record<string, unknown[]> }).harnery;
+    expect(bucket.SessionStart[0]).toEqual({
+      type: "command",
+      command: "bash ../harnery/bin/agent-hook session-start --adapter antigravity",
+      timeout: 20,
+    });
+    expect(bucket.PreToolUse[0]).toEqual({
+      matcher: "*",
+      hooks: [
+        {
+          type: "command",
+          command: "bash ../harnery/bin/agent-hook pre-tool-use --adapter antigravity",
+          timeout: 20,
+        },
+      ],
+    });
+    const second = wireHooks(settings as never, ANTIGRAVITY, HOOK, "antigravity", POSIX);
+    expect(second.wired).toBe(0);
+    expect(second.upgraded).toBe(0);
+    expect(second.already).toBe(ANTIGRAVITY.events.length);
   });
 });
 
@@ -989,6 +1119,7 @@ describe("init adapter set", () => {
       "cursor",
       "codex",
       "opencode",
+      "antigravity",
     ]);
     const bad = resolveInitAdapters("/nonexistent", ["bogus"]);
     expect(bad.error).toContain("Unknown adapter 'bogus'");
@@ -1029,6 +1160,7 @@ describe("init adapter set", () => {
     expect(existsSync(join(root, ".cursor", "hooks.json"))).toBe(true);
     expect(existsSync(join(root, ".codex", "hooks.json"))).toBe(true);
     expect(existsSync(join(root, ".opencode", "plugins", "harnery", "index.ts"))).toBe(true);
+    expect(existsSync(join(root, ".agents", "hooks.json"))).toBe(true);
 
     const check = await runInit(root, ["--adapter", "all", "--check"]);
     expect(check.exitCode).toBe(0);

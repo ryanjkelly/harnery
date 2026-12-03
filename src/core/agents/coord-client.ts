@@ -634,6 +634,8 @@ const SESSION_ID_ENV_VARS = [
   // plugin stamps this via shell.hook("create.before") so a coord CLI run as a
   // Bash tool recovers its identity.
   "OPENCODE_SESSION_ID",
+  // Antigravity exports the active conversation id into every run_command shell.
+  "ANTIGRAVITY_CONVERSATION_ID",
 ] as const;
 
 /** Read normalized candidates from the first non-empty adapter session-id env var. */

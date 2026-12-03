@@ -1,103 +1,67 @@
 ---
 title: "0074: Google Antigravity adapter and hook lifecycle contract"
-description: "ADR: add first-class Google Antigravity (AGY) support across the adapter registry, workflow spawner, lifecycle hook translation, and instructions management."
+description: "ADR: add first-class Google Antigravity (AGY) support across the adapter registry, workflow spawner, lifecycle hook translation, Event Ledger V3, and instructions management."
 ---
 
-**Status:** deferred (2026-09-20; accepted 2026-08-15, never implemented) · **Scope:** product tier (`core/adapters`, `core/hooks`, `core/workflow`, `commands/init`, `commands/doctor`)
-
-> **Deferred.** No Antigravity code exists in Harnery as of 2026-09-20; the four
-> shipped adapters are Claude Code, Codex, Cursor, and OpenCode. The integration
-> recipe below (registry profile, spawner with offline fixture, payload
-> normalization, `init`/`doctor` wiring) was reused by
-> [ADR 0189](/decisions/0189-opencode-adapter/) and is the template to follow if this
-> decision is picked up. Reactivate it with a dated status change and a plan;
-> supersede it if Antigravity support is dropped for good.
+**Status:** accepted (2026-12-03; originally drafted 2026-08-15, deferred 2026-09-20) · **Scope:** product tier (`core/adapters`, `core/events/v3`, `core/hooks`, `core/run`, `commands/init`, `commands/deinit`, `commands/doctor`, `web/`)
 
 ## Context
 
-Harnery previously provided first-class support for three execution harnesses: Claude Code, Codex, and Cursor. Each harness has distinct invocation semantics, hook configuration schemas, event payload structures, and response protocols:
+Harnery supported four workflow adapters: Claude Code, Codex, Cursor, and OpenCode. Each adapter defines its own hook wiring format, stdin payload schema, stdout decision protocol, and headless subprocess invocation:
 
-- **Claude Code** wires `.claude/settings.json`, uses nested `hooks: [{ type: "command", command }]` arrays, reads `CLAUDE.md` / `@AGENTS.md` imports, and handles same-turn `Stop` continuation natively.
-- **Codex** wires `.codex/hooks.json`, uses strict top-level schema validation, enforces sandboxed workspace policies, and communicates authoritative results out-of-band via result files.
-- **Cursor** wires `.cursor/hooks.json` (root version 1), uses flat `{ command }` entries with camelCase event names, and delivers JSON result envelopes.
+- **Claude Code** wires `.claude/settings.json` with nested `{ hooks: [{ type, command }] }` entries, reads `CLAUDE.md` / `@AGENTS.md`, and enforces `Stop` blocks with exit code 2.
+- **Codex** wires `.codex/hooks.json` under a strict top-level schema, enforces workspace sandbox policies, and keeps `Stop` observe-only.
+- **Cursor** wires `.cursor/hooks.json` with `"version": 1` and flat `{ command }` entries, and delivers JSON envelopes.
+- **OpenCode** installs an in-process plugin directory under `.opencode/plugins/harnery/` and bridges lifecycle hooks to `agent-hook`.
 
-Google Antigravity (`agy` CLI, Antigravity IDE, and Antigravity 2.0) has emerged as a major development environment. Antigravity establishes clear, standardized conventions:
+Google Antigravity (`agy` CLI, Antigravity IDE, and Antigravity 2.0) uses a distinct customization and hook contract:
 
-1. **Customization Root**: Discovers project-level configuration under `.agents/` (`.agents/skills/`, `.agents/rules/`, `.agents/hooks.json`, `AGENTS.md`, and `GEMINI.md`) and user-level configuration under `~/.gemini/config/`.
-2. **Lifecycle Hooks (`.agents/hooks.json`)**: Configured with named hook bundles (e.g. `"harnery": { ... }`). Supports `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, and `Stop`. Tool hooks require a regex `matcher` (e.g. `"matcher": "*"`).
-3. **Payload Encoding**: Payloads sent to `stdin` use **camelCase protojson** (`conversationId`, `workspacePaths`, `transcriptPath`, `artifactDirectoryPath`, `toolCall: { name, args }`, `stepIdx`, `terminationReason`, `executionNum`, `modelName`).
-4. **Stdout Contracts**:
-   - `PreToolUse`: Returns `{ "decision": "allow" | "deny" | "ask" | "force_ask", "reason": "...", "overwrite": { ... } }`.
-   - `Stop`: Returns `{ "decision": "continue", "reason": "..." }` to enforce turn policies and continue loops.
-   - `PreInvocation`: Returns `{ "injectSteps": [...] }`.
-5. **Skills and Rules**: Uses progressive disclosure on `.agents/skills/<name>/SKILL.md` and hierarchical rule loading on `AGENTS.md`.
-
-Without a native adapter in Harnery, Antigravity users cannot take advantage of `harn init`, `harn doctor`, workflow child spawning, automated tool-use auditing, turn-stop governance, or offline adapter bench verification.
+1. **Customization root**: Project configuration lives under `.agents/` (`.agents/skills/`, `.agents/rules/`, `.agents/hooks.json`), alongside `AGENTS.md` and `GEMINI.md`.
+2. **Named hook buckets (`.agents/hooks.json`)**: Each top-level key is a hook bucket name (such as `"harnery"`). Antigravity natively fires six events: `SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, and `Stop`. Tool events (`PreToolUse`, `PostToolUse`) require a `{ "matcher": "*", "hooks": [...] }` wrapper; session and loop events take flat `{ "type": "command", "command": "...", "timeout": 20 }` handler entries directly.
+3. **Hook working directory**: Antigravity executes hook commands with the working directory set to the folder containing `hooks.json` (`.agents/`), not the project root.
+4. **Payload encoding**: Payloads arrive on `stdin` as camelCase protojson (`conversationId`, `workspacePaths`, `transcriptPath`, `modelName`, `lastUserInput`, `hookEventName`, `invocationNum`, `continuationActive`, `terminationReason`, `toolCall: { id, name, args }`, `error`). Tool failures arrive on `PostToolUse` with a non-empty `error` field rather than a separate failure event.
+5. **Stdout contracts**: Every hook returns JSON on stdout. `SessionStart` and `PreInvocation` accept `{ "injectSteps": [{ "systemMessage": { "systemMessage": "..." } }] }`; `PreToolUse` returns `{ "decision": "allow" | "deny" | "ask" | "force_ask", "reason"?, "overwrite"? }`; `PostToolUse` expects `{}`; `Stop` returns `{ "decision": "continue" | "allow", "reason"? }`.
+6. **Per-invocation firing and persistent step injection**: `PreInvocation` fires before every model call inside a turn, and injected `systemMessage` steps stay in conversation history permanently. Naive forwarding would open duplicate turns and repeatedly bloat context on every tool loop step.
+7. **Headless CLI (`agy -p`)**: Supports `--output-format json`, `--model <id>`, `--effort <low|medium|high|xhigh|max>`, and `--dangerously-skip-permissions`.
 
 ## Alternatives Considered
 
-- **External plugin or bridge wrapper**: Build an external wrapper script translating Antigravity payloads before invoking Harnery. Rejected because Harnery's core design (ADR 0018) mandates that supported adapters are first-class, verified citizens in the adapter registry rather than unmonitored external shims.
-- **Separate adapters for CLI (`agy`) vs IDE (`antigravity-ide`)**: Rejected because both surfaces share identical `.agents/` discovery roots, identical `.agents/hooks.json` schemas, and identical protojson payloads. A single adapter identifier (`antigravity`) cleanly covers both.
-- **Coercing protojson upstream via jq/wrapper**: Rejected because adding external shell dependencies breaks cross-platform portability. Tolerant normalization inside Harnery's `parsePayload` is fast, zero-dependency, and type-safe.
+- **External bridge wrapper script**: Translate Antigravity payloads outside Harnery before calling `agent-hook`. Rejected because ADR 0018 requires supported adapters to live directly in the adapter registry and hook parser so `harn init`, `harn doctor`, and `harn adapter bench` verify them uniformly.
+- **Separate adapters for `agy` CLI and Antigravity IDE / 2.0**: Rejected because all Antigravity surfaces share `.agents/hooks.json`, `.agents/skills/`, `ANTIGRAVITY_CONVERSATION_ID`, and the same camelCase protojson schema.
+- **Enforcing `Stop` continuation immediately**: Rejected for initial rollout. Until `Stop` continuation behavior is tested end-to-end across Antigravity CLI, IDE, and ACP surfaces, keeping `Stop` observe-only (matching Codex and OpenCode) prevents unintended continuation loops while still recording turn-ritual compliance in Event Ledger V3.
 
 ## Decision
 
-Add first-class `"antigravity"` adapter support across all Harnery subsystems:
+Add first-class `"antigravity"` adapter support across Harnery:
 
-### 1. Adapter Registry & Capabilities (`core/adapters/`)
-Register `BUILTIN_ADAPTER_PROFILES["antigravity"]`:
-- `id: "antigravity"`
-- `displayName: "Google Antigravity"`
-- `binary: "agy"`
-- `installHint: "https://antigravity.google/docs"`
-- `loginHint: "run \`agy\` and complete authentication"`
-- `apiKeyEnv: "GEMINI_API_KEY"`
-- `modelFamily: "multi"`
-- `effortValues: []` (Gemini model selection manages reasoning modes directly)
-- Declare explicit capabilities:
-  - `invocation: supported("Headless CLI subprocess via agy.")`
-  - `toolEvidence: supported("PreToolUse and PostToolUse capture full tool calls and execution state.")`
-  - `policyMapping: supported("PreToolUse maps ALLOW/DENY/ASK and tool-input overwrite directly.")`
-  - `sessionId: supported("Read from conversationId in protojson payloads.")`
-  - `preCompactionSignal: unknown()`
-  - `postCompactionSignal: unknown()`
+### 1. Core Identity, Capabilities, and Event Ledger V3 (`core/adapter.ts`, `core/events/v3/`, `core/adapters/`)
+- Add `"antigravity"` to `ADAPTERS`, `EVENT_ADAPTER_IDS_V3`, `ADAPTER_CAPABILITY_PROFILES_V3`, and the pinned capability digest fixture.
+- Mark unsupported native signals honestly (`session_end`, `permission`, `subagent`, `pre_compaction`, `post_compaction`, `context_usage` as `unsupported`; `turn_id` and `model_usage` as `conditional`).
+- Register `BUILTIN_ADAPTER_PROFILES.antigravity` (`binary: "agy"`, `apiKeyEnv: "GEMINI_API_KEY"`, `effortValues: ["low", "medium", "high", "xhigh", "max"]`, `fullAccess: { argv: ["--dangerously-skip-permissions"] }`).
+- Recognize `ANTIGRAVITY_CONVERSATION_ID` in session environment resolution (`coord-client.ts`, `agents.ts` heal bootstrap) and scrub `ANTIGRAVITY*` from spawned workflow child environments (`child-env.ts`).
 
-### 2. Event Schema & Hook Adapter (`core/hooks/`)
-- Add `"antigravity"` to the canonical `Adapter` union in `core/hooks/events/schema.ts`.
-- Define `ANTIGRAVITY_EVENTS` and `ADAPTER_SPECS["antigravity"]` in `core/hooks/adapter/events.ts`:
-  - `settingsFile: ".agents/hooks.json"`
-  - `entryShape: "antigravity"` (named bucket wrapper with `matcher` fields on tool events)
-  - Map `PreToolUse` → `pre-tool-use`, `PostToolUse` → `post-tool-use`, `PreInvocation` → `session-start` / `user-prompt-submit`, `Stop` → `stop`.
-- Update `core/hooks/adapter/parse.ts` to normalize camelCase protojson fields:
-  - `conversationId` → `session_id` / `conversation_id`
-  - `toolCall.name` → `tool_name`
-  - `toolCall.args` → `tool_input`
-  - `stepIdx` → `turn_id`
-  - `transcriptPath` → `transcript_path`
-- Update `core/hooks/adapter/output.ts` to format stdout decisions adhering to Antigravity's schema (`{ decision: "allow" | "deny" | "ask" }` for `PreToolUse`, `{ decision: "continue", reason: "..." }` for `Stop`).
-- Update `core/hooks/adapter/detect.ts` to recognize `--adapter antigravity` and `AGENT_COORD_ADAPTER=antigravity`.
+### 2. Hook Wiring, Payload Normalization, and Output Contracts (`core/hooks/`)
+- Add `ANTIGRAVITY_EVENTS` and `ADAPTER_SPECS.antigravity` (`settingsFile: ".agents/hooks.json"`, `hooksBucketKey: "harnery"`, `hookCwd: "settings-dir"`, `hookTimeouts: { default: 20 }`).
+- Resolve repo-relative hook paths against `dirname(settingsFile)` (producing `../harnery/bin/agent-hook` from `.agents/`), while keeping global `agent-hook` commands bare.
+- Preserve sibling named hook buckets on both `init` and `deinit`.
+- Normalize camelCase protojson fields in `parse.ts` (including expanding leading `~/` in `transcriptPath`) and map Antigravity tools (`run_command` -> `Bash`, `write_file` / `write_to_file` -> `Write`, `edit_file` / `replace_file_content` / `multi_replace_file_content` -> `Edit`, `read_file` / `view_file` -> `Read`) into canonical Harnery tool inputs so file-claim guards, commit guards, and shell admission work unchanged.
+- Gate `PreInvocation` in `hooks/cli.ts`: skip mid-turn model calls when the V3 producer state already has an open turn (`current_turn_id` and `current_turn_span` present) and `invocationNum !== 1`, preventing duplicate turns and repeated `injectSteps` injections.
+- Route `PostToolUse` calls with non-empty `error` to V3 `post-tool-use-failure` recording and stale-claim cleanup while always returning `{}` on stdout.
+- Emit Antigravity stdout contracts: `injectSteps` on `SessionStart` and turn-start `PreInvocation`, `{ "decision": "deny", "reason" }` on tool denials, `{ "decision": "allow", "overwrite": { "CommandLine": ... } }` for shell admission rewrites, observe-only `Stop`, and a guaranteed JSON fallback (`{"decision":"allow"}` for `PreToolUse`/`Stop`, `{}` for other hooks) whenever no handler emits output.
+- Scan Antigravity `transcript.jsonl` rows (`PLANNER_RESPONSE` for assistant text/tool calls and `USER_INPUT` for turn boundaries) in `hooks/resolve/transcript.ts`.
 
-### 3. Workflow Subprocess Spawner (`core/workflow/spawn-antigravity.ts`)
-- Implement `buildAntigravityInvocation(request, resultFile)` to construct `agy` subprocess arguments.
-- Implement `normalizeAntigravityResult(raw)` to map CLI output and exit codes into a unified `SpawnResult`.
-- Provide an offline deterministic test fixture in `registry.ts` for `harn adapter bench`.
+### 3. Workflow Subprocess Spawner (`core/run/spawn-antigravity.ts`, `core/adapters/registry.ts`)
+- Implement `buildAntigravityInvocation`, `normalizeAntigravityResult`, and `antigravitySpawner` for headless `agy -p --output-format json`, honoring model, effort validation, ADR 0192 full-access gating, and refusal of unrepresentable `filesystemPolicy`.
+- Register an offline deterministic fixture in `BUILTIN_ADAPTERS.antigravity` for `harn adapter bench`.
 
-### 4. Setup, Diagnostics, and Instructions (`commands/` & `lib/instructions/`)
-- `harn init --adapter antigravity`: Writes/merges `.agents/hooks.json` without disturbing custom user hooks, and injects managed orientation blocks into `AGENTS.md`.
-- `harn doctor`: Probes `agy` executable availability, verifies `.agents/hooks.json` hook registration, and checks instruction synchronization.
-- `lib/instructions/apply.ts`: Deploys agent skills directly to `.agents/skills/` without needing import shims, as Antigravity natively loads this path.
+### 4. Instructions, Commands, and Web UI (`commands/`, `lib/instructions/`, `web/`)
+- Accept `antigravity` in `init`, `deinit`, `instructions`, and `agents`, deploying skills directly into `.agents/skills/` and managed blocks into `AGENTS.md` with no `CLAUDE.md` shim.
+- Label `"antigravity"` as `"Antigravity"` in the dashboard UI and accept it in Codec source evidence.
 
 ## Result
 
-Not implemented. The decision was accepted on 2026-08-15 but no slice shipped:
-there is no `antigravity` adapter id, profile, spawner, hook translation, or
-`init` branch in the codebase. The expected outcomes when the work is picked up
-are unchanged:
+Implemented on 2026-12-03 across the registry, V3 ledger capabilities, hook wiring and translation, headless workflow spawner, CLI commands, and web dashboard:
 
-- `harn adapter list` and `harn adapter show antigravity` display verified capability claims.
-- `harn adapter bench antigravity` executes offline conformance checks verifying invocation planning and result normalization without requiring live model calls.
-- `harn init --adapter antigravity` bootstraps Harnery coordination in Antigravity projects in a single idempotent step.
-- Lifecycle events, tool auditing, and turn-stop policies function in Antigravity environments.
-
-ADR 0189 delivered the same recipe for OpenCode on 2026-09-20 and is the
-worked example of every step above.
+- `harn adapter list`, `harn adapter show antigravity`, and `harn adapter bench antigravity` verify the declared capabilities offline without live model calls.
+- `harn init --adapter antigravity` and `harn deinit --adapter antigravity` manage `.agents/hooks.json` under the `"harnery"` bucket idempotently while preserving sibling hook buckets.
+- `agent-hook --adapter antigravity` handles the full `SessionStart` / `PreInvocation` / `PreToolUse` / `PostToolUse` / `Stop` lifecycle from `.agents/`, records canonical V3 events including tool failures, gates mid-turn `PreInvocation` calls, and emits valid Antigravity JSON on every code path.

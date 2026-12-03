@@ -1,4 +1,9 @@
 import {
+  antigravitySpawner,
+  buildAntigravityInvocation,
+  normalizeAntigravityResult,
+} from "../run/spawn-antigravity.ts";
+import {
   buildClaudeInvocation,
   claudeCodeSpawner,
   normalizeClaudeResult,
@@ -115,6 +120,31 @@ const BUILTIN_ADAPTERS: Record<BuiltinAdapterId, Adapter> = {
         ok: true,
         text: "HARNERY_BENCH_OK",
         sessionId: "opencode-bench-session",
+      },
+    },
+  },
+  antigravity: {
+    profile: BUILTIN_ADAPTER_PROFILES.antigravity,
+    spawn: antigravitySpawner,
+    buildInvocation: buildAntigravityInvocation,
+    normalizeResult: normalizeAntigravityResult,
+    fixture: {
+      raw: {
+        stdout: JSON.stringify({
+          conversation_id: "antigravity-bench-session",
+          status: "SUCCESS",
+          response: "HARNERY_BENCH_OK",
+          duration_seconds: 1.2,
+          num_turns: 1,
+        }),
+        stderr: "",
+        exitCode: 0,
+        durationMs: 10,
+      },
+      expected: {
+        ok: true,
+        text: "HARNERY_BENCH_OK",
+        sessionId: "antigravity-bench-session",
       },
     },
   },

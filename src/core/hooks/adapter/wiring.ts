@@ -12,7 +12,7 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { codexWindowsBridgeConfig, portableHookCommands, resolveBinName } from "../../config.ts";
 import {
@@ -38,11 +38,12 @@ export interface ClaudeHookGroup {
   matcher?: string;
   hooks: ClaudeHookHandler[];
 }
-/** Cursor entry: a flat `{ command }`. */
+/** Cursor or Antigravity flat entry: `{ command, type?, timeout?, loop_limit? }`. */
 export interface CursorHookGroup {
   command: string;
   type?: string;
   matcher?: string;
+  timeout?: number;
   /** Cursor Stop followup cap. Harnery pins 2; Cursor's own default is 5. */
   loop_limit?: number;
 }
@@ -58,12 +59,35 @@ export interface SettingsFile {
   [k: string]: unknown;
 }
 
+/** Top-level key in a settings file that holds the adapter's event map (`hooks` or `harnery`). */
+export function hooksBucketKey(spec?: Pick<AdapterSpec, "hooksBucketKey">): string {
+  return spec?.hooksBucketKey ?? "hooks";
+}
+
+/** Read an adapter's event map from a settings object, or undefined when absent/non-object. */
+export function settingsHooksMap(
+  settings: SettingsFile,
+  spec?: Pick<AdapterSpec, "hooksBucketKey">,
+): Record<string, HookGroup[]> | undefined {
+  const bucket = settings[hooksBucketKey(spec)];
+  if (!bucket || typeof bucket !== "object" || Array.isArray(bucket)) return undefined;
+  return bucket as Record<string, HookGroup[]>;
+}
+
 /** Build a hook entry in the adapter's shape. */
 export function makeEntry(
   shape: HookEntryShape,
   command: string,
-  extras?: { loop_limit?: number; timeout?: number; commandWindows?: string },
+  extras?: { loop_limit?: number; timeout?: number; commandWindows?: string; grouped?: boolean },
 ): HookGroup {
+  if (shape === "antigravity") {
+    const handler = orderHandlerKeys({
+      type: "command",
+      command,
+      timeout: extras?.timeout,
+    });
+    return extras?.grouped ? { matcher: "*", hooks: [handler] } : handler;
+  }
   if (shape !== "cursor") {
     return {
       hooks: [
@@ -216,14 +240,26 @@ export function hookCommand(
   adapter: AdapterId,
   options?: WiringOptions,
 ): string {
+  const effectivePath = effectiveHookPath(spec, agentHookPath);
   if ((options?.platform ?? process.platform) === "win32") {
-    return nativeHookCommand(agentHookPath, subcommand, adapter);
+    return nativeHookCommand(effectivePath, subcommand, adapter);
   }
-  if (agentHookPath === "agent-hook") {
+  if (effectivePath === "agent-hook") {
     return `agent-hook ${subcommand} --adapter ${adapter}`;
   }
   const anchor = spec.projectDirEnv ? `"\${${spec.projectDirEnv}:-.}"/` : "";
-  return `bash ${anchor}${agentHookPath} ${subcommand} --adapter ${adapter}`;
+  return `bash ${anchor}${effectivePath} ${subcommand} --adapter ${adapter}`;
+}
+
+function effectiveHookPath(spec: AdapterSpec, agentHookPath: string): string {
+  if (agentHookPath === "agent-hook" || spec.hookCwd !== "settings-dir") {
+    return agentHookPath;
+  }
+  const normalizedHook = agentHookPath.replaceAll("\\", "/");
+  if (posix.isAbsolute(normalizedHook)) return normalizedHook;
+  const settingsDir = posix.dirname(spec.settingsFile.replaceAll("\\", "/"));
+  if (!settingsDir || settingsDir === ".") return normalizedHook;
+  return posix.relative(settingsDir, normalizedHook);
 }
 
 function nativeHookCommand(agentHookPath: string, subcommand: string, adapter: AdapterId): string {
@@ -294,10 +330,11 @@ export function diffWiring(
   const duplicates: HookEvent[] = [];
   const misplaced: HookEvent[] = [];
   const stale: HookEvent[] = [];
-  const hooks = settings.hooks ?? {};
+  const hooks = settingsHooksMap(settings, spec) ?? {};
 
   for (const event of spec.events) {
-    const groups = hooks[event.settingsKey] ?? [];
+    const rawGroups = hooks[event.settingsKey];
+    const groups = Array.isArray(rawGroups) ? rawGroups : [];
     const commands = groups
       .flatMap(groupCommands)
       .filter((c) => commandWiresSubcommand(c, event.subcommand));
@@ -319,18 +356,42 @@ export function diffWiring(
         expected.adapter,
         expected,
       );
-      const handlerDrift = groups.some(
-        (group) =>
-          "hooks" in group &&
-          Array.isArray(group.hooks) &&
-          group.hooks.some(
-            (hook) =>
-              typeof hook.command === "string" &&
-              commandWiresSubcommand(hook.command, event.subcommand) &&
-              ((timeout !== undefined && hook.timeout !== timeout) ||
-                (spec.windowsBridgeHooks === true && hook.commandWindows !== commandWindows)),
-          ),
-      );
+      const handlerDrift = groups.some((group) => {
+        if ("hooks" in group && Array.isArray(group.hooks)) {
+          const matcherDrift =
+            spec.entryShape === "antigravity" &&
+            event.grouped === true &&
+            group.matcher !== "*" &&
+            group.hooks.some(
+              (hook) =>
+                typeof hook.command === "string" &&
+                commandWiresSubcommand(hook.command, event.subcommand),
+            );
+          return (
+            matcherDrift ||
+            group.hooks.some(
+              (hook) =>
+                typeof hook.command === "string" &&
+                commandWiresSubcommand(hook.command, event.subcommand) &&
+                ((timeout !== undefined && hook.timeout !== timeout) ||
+                  (spec.windowsBridgeHooks === true && hook.commandWindows !== commandWindows)),
+            )
+          );
+        }
+        if (
+          spec.entryShape === "antigravity" &&
+          "command" in group &&
+          typeof group.command === "string" &&
+          commandWiresSubcommand(group.command, event.subcommand)
+        ) {
+          return (
+            event.grouped === true ||
+            (timeout !== undefined && group.timeout !== timeout) ||
+            group.type !== "command"
+          );
+        }
+        return false;
+      });
       if (handlerDrift || commands.some((command) => command !== canonical)) stale.push(event);
     }
     const wrongKey = Object.entries(hooks).some(

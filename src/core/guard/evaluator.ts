@@ -186,6 +186,7 @@ function attestedContextSource(
     codex: ["native_event", "result", "transcript"],
     cursor: ["native_event"],
     opencode: ["native_event", "result"],
+    antigravity: ["hook", "native_event", "result", "transcript"],
   };
   return !!source && (allowed[adapter] ?? []).includes(source);
 }

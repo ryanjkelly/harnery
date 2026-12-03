@@ -340,6 +340,8 @@ export function detectParentAccess(deps: ParentAccessDeps = defaultDeps()): Pare
   if (cursorId) markers.push({ adapter: "cursor", id: cursorId });
   const openCodeId = nonEmpty(env.OPENCODE_SESSION_ID);
   if (openCodeId) markers.push({ adapter: "opencode", id: openCodeId });
+  const antigravityId = nonEmpty(env.ANTIGRAVITY_CONVERSATION_ID);
+  if (antigravityId) markers.push({ adapter: "antigravity", id: antigravityId });
   const adapters = markers.map((marker) => marker.adapter);
   const result = (verdict: Verdict): ParentAccessEvidence => ({ ...verdict, adapters });
 

@@ -17,7 +17,7 @@
  * authority and will error loudly if truly unauthenticated.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AdapterName } from "./types.ts";
@@ -29,6 +29,7 @@ export const API_KEY_VARS: Record<string, string> = {
   "claude-code": "ANTHROPIC_API_KEY",
   codex: "OPENAI_API_KEY",
   cursor: "CURSOR_API_KEY",
+  antigravity: "GEMINI_API_KEY",
 };
 
 export type LoginState = "present" | "absent" | "unknown";
@@ -86,6 +87,9 @@ export function probeBilling(adapter: AdapterName, io: ProbeIo = {}): BillingPro
     }
     case "cursor":
       login = probeCursorLogin(env, home);
+      break;
+    case "antigravity":
+      login = probeAntigravityLogin(home);
       break;
     default:
       // External adapters own their authentication. The generic engine must
@@ -179,4 +183,41 @@ function probeCodexAuth(
   } catch {
     return { login: "unknown", storedApiKey: false, storedApiKeyNote };
   }
+}
+
+/**
+ * Antigravity: stored OAuth login lives in `antigravity-oauth-token` under
+ * `~/.gemini/antigravity-acp` or an agent desktop provider store under
+ * `~/.t3/userdata/providers/antigravity/<id>/antigravity-acp`. Desktop/CLI
+ * installs that store tokens only in the OS keyring report `"unknown"`.
+ */
+function probeAntigravityLogin(home: string): LoginState {
+  const tokenFiles = [join(home, ".gemini", "antigravity-acp", "antigravity-oauth-token")];
+  const providersRoot = join(home, ".t3", "userdata", "providers", "antigravity");
+  try {
+    if (existsSync(providersRoot)) {
+      for (const name of readdirSync(providersRoot)) {
+        tokenFiles.push(join(providersRoot, name, "antigravity-acp", "antigravity-oauth-token"));
+      }
+    }
+  } catch {
+    // unreadable providers dir
+  }
+  for (const file of tokenFiles) {
+    if (!existsSync(file)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as {
+        token?: { access_token?: string; refresh_token?: string };
+      };
+      if (parsed.token?.access_token?.trim() || parsed.token?.refresh_token?.trim()) {
+        return "present";
+      }
+    } catch {
+      return "unknown";
+    }
+  }
+  return existsSync(join(home, ".gemini", "antigravity")) ||
+    existsSync(join(home, ".gemini", "antigravity-cli"))
+    ? "unknown"
+    : "absent";
 }

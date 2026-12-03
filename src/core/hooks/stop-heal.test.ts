@@ -265,8 +265,8 @@ describe("healStopVerdict", () => {
     expect(calls).toHaveLength(0);
   });
 
-  test("codex and opencode pass through untouched", () => {
-    for (const adapter of ["codex", "opencode"] as const) {
+  test("codex, opencode, and antigravity pass through untouched", () => {
+    for (const adapter of ["codex", "opencode", "antigravity"] as const) {
       const { d, calls } = deps();
       const out = healStopVerdict(blocked("stop-hook.rule_1_3"), { ...ctx, adapter }, d);
       expect(out.verdict.allow).toBe(false);

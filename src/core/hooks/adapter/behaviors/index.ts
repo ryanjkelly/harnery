@@ -1,4 +1,5 @@
 import type { EventAdapterIdV3 } from "../../../events/v3/adapter-id.ts";
+import { antigravityBehavior } from "./antigravity.ts";
 import { claudeCodeBehavior } from "./claude-code.ts";
 import { codexBehavior } from "./codex.ts";
 import { cursorBehavior } from "./cursor.ts";
@@ -22,6 +23,7 @@ export const ADAPTER_BEHAVIORS: Record<EventAdapterIdV3, AdapterBehavior> = {
   cursor: cursorBehavior,
   codex: codexBehavior,
   opencode: opencodeBehavior,
+  antigravity: antigravityBehavior,
   openclaw: openclawBehavior,
 };
 

@@ -7,6 +7,8 @@ const ADAPTER_LABELS: Record<string, string> = {
   "claude-code": "Claude Code",
   codex: "OpenAI Codex",
   cursor: "Cursor",
+  opencode: "OpenCode",
+  antigravity: "Antigravity",
 };
 
 /** "claude-code" → "Claude Code"; unknown values pass through verbatim. */

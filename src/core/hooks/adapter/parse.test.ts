@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { ADAPTER_SPECS } from "./events.ts";
 import { normalizeEventName, parsePayload } from "./parse.ts";
@@ -180,5 +181,110 @@ describe("parsePayload effort", () => {
     expect(
       parsePayload(JSON.stringify({ session_id: "s", effort: [] }), "claude-code")?.effort,
     ).toBeUndefined();
+  });
+});
+
+describe("parsePayload antigravity", () => {
+  test("normalizes camelCase protojson fields and expands leading tilde in transcriptPath", () => {
+    const payload = parsePayload(
+      JSON.stringify({
+        hookEventName: "PreInvocation",
+        conversationId: "conv-123",
+        workspacePaths: ["/workspace/app"],
+        transcriptPath: "~/.gemini/antigravity/brain/conv-123/transcript.jsonl",
+        modelName: "gemini-4-neon",
+        lastUserInput: "Fix the failing test",
+        invocationNum: 1,
+      }),
+      "antigravity",
+    );
+    expect(payload).toMatchObject({
+      hook_event_name: "PreInvocation",
+      session_id: "conv-123",
+      conversation_id: "conv-123",
+      cwd: "/workspace/app",
+      transcript_path: join(homedir(), ".gemini/antigravity/brain/conv-123/transcript.jsonl"),
+      model: "gemini-4-neon",
+      prompt: "Fix the failing test",
+    });
+    expect(payload?.raw.session_id).toBe("conv-123");
+    expect(payload?.raw.invocationNum).toBe(1);
+  });
+
+  test("normalizes Antigravity tool names and arguments to canonical Harnery shapes", () => {
+    const shell = parsePayload(
+      JSON.stringify({
+        hookEventName: "PreToolUse",
+        conversationId: "conv-1",
+        cwd: "/repo",
+        toolCall: { id: "tc-1", name: "run_command", args: { CommandLine: "bun test" } },
+      }),
+      "antigravity",
+    );
+    expect(shell).toMatchObject({
+      tool_name: "Bash",
+      tool_use_id: "tc-1",
+      tool_input: { CommandLine: "bun test", command: "bun test" },
+    });
+
+    const write = parsePayload(
+      JSON.stringify({
+        hookEventName: "PreToolUse",
+        conversationId: "conv-1",
+        toolCall: { id: "tc-2", name: "write_file", args: { Path: "/repo/a.ts", Content: "hi" } },
+      }),
+      "antigravity",
+    );
+    expect(write).toMatchObject({
+      tool_name: "Write",
+      tool_use_id: "tc-2",
+      tool_input: { Path: "/repo/a.ts", Content: "hi", file_path: "/repo/a.ts", content: "hi" },
+    });
+
+    const edit = parsePayload(
+      JSON.stringify({
+        hookEventName: "PreToolUse",
+        conversationId: "conv-1",
+        toolCall: {
+          id: "tc-3",
+          name: "edit_file",
+          args: { Path: "/repo/a.ts", Target: "old", Replacement: "new" },
+        },
+      }),
+      "antigravity",
+    );
+    expect(edit).toMatchObject({
+      tool_name: "Edit",
+      tool_input: { file_path: "/repo/a.ts", old_string: "old", new_string: "new" },
+    });
+
+    const read = parsePayload(
+      JSON.stringify({
+        hookEventName: "PostToolUse",
+        conversationId: "conv-1",
+        toolCall: { id: "tc-4", name: "read_file", args: { Path: "/repo/a.ts" } },
+        error: "permission denied",
+      }),
+      "antigravity",
+    );
+    expect(read).toMatchObject({
+      tool_name: "Read",
+      tool_input: { file_path: "/repo/a.ts" },
+      tool_response: "permission denied",
+    });
+  });
+
+  test("maps Stop continuationActive and terminationReason", () => {
+    const stop = parsePayload(
+      JSON.stringify({
+        hookEventName: "Stop",
+        conversationId: "conv-1",
+        continuationActive: true,
+        terminationReason: "NO_TOOL_CALL",
+      }),
+      "antigravity",
+    );
+    expect(stop?.stop_hook_active).toBe(true);
+    expect(stop?.reason).toBe("NO_TOOL_CALL");
   });
 });

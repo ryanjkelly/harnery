@@ -605,7 +605,12 @@ export interface AdmissionHookInput {
  */
 export function admissionHookOutput(input: AdmissionHookInput): Record<string, unknown> | null {
   if (input.skip) return null;
-  if (input.adapter !== "claude-code" && input.adapter !== "codex") return null;
+  if (
+    input.adapter !== "claude-code" &&
+    input.adapter !== "codex" &&
+    input.adapter !== "antigravity"
+  )
+    return null;
   const cwd = typeof input.cwd === "string" ? input.cwd : "";
   if (input.platform === "win32" || /^(?:\\\\|[A-Za-z]:[\\/])/.test(cwd)) return null;
   const wrapper =
@@ -614,6 +619,14 @@ export function admissionHookOutput(input: AdmissionHookInput): Record<string, u
   const rewrite = admissionRewriteForTool(input.toolName, input.toolInput, wrapper);
   if (!rewrite) return null;
   const updatedInput = rewrite.updatedInput;
+  if (input.adapter === "antigravity") {
+    const rewritten = typeof updatedInput.command === "string" ? updatedInput.command : null;
+    if (!rewritten) return null;
+    return {
+      decision: "allow",
+      overwrite: { CommandLine: rewritten },
+    };
+  }
   const output: Record<string, unknown> = { hookEventName: "PreToolUse", updatedInput };
   if (input.adapter === "codex") {
     output.permissionDecision = "allow";

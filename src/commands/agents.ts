@@ -750,7 +750,7 @@ export function registerAgentsCommand(
     .option(
       "--adapter <id>",
       "(--kind cache) adapter used to validate the authoritative V3 generation: " +
-        "claude-code | cursor | codex | opencode.",
+        "claude-code | cursor | codex | opencode | antigravity.",
     )
     .option(
       "--pid <pid>",
@@ -1776,17 +1776,21 @@ function commandSessionBootstrap(): CommandSessionBootstrap | null {
   if (claudeSessionId) {
     return { adapter: "claude-code", sessionId: claudeSessionId };
   }
+  const antigravitySessionId = process.env.ANTIGRAVITY_CONVERSATION_ID?.trim();
+  if (antigravitySessionId) {
+    return { adapter: "antigravity", sessionId: antigravitySessionId };
+  }
   return null;
 }
 
 function ensureAdapterSession(root: string): void {
   const bootstrap = commandSessionBootstrap();
   if (!bootstrap) return;
-  // Claude Code owns a reliable native SessionStart hook. Its environment is
-  // accepted by the explicit `agents heal` recovery path, but ordinary
-  // identity and status commands must not impersonate that hook. The heal
-  // bootstrap records derived provenance instead.
-  if (bootstrap.adapter === "claude-code") return;
+  // Claude Code and Antigravity own a native SessionStart hook. Their
+  // environment is accepted by the explicit `agents heal` recovery path, but
+  // ordinary identity and status commands must not impersonate that hook. The
+  // heal bootstrap records derived provenance instead.
+  if (bootstrap.adapter === "claude-code" || bootstrap.adapter === "antigravity") return;
   // Explicit owner override means the caller already knows who they are.
   // Bootstrapping sessionStart inherits that env into the child hook, which
   // re-projects a fresh heartbeat onto the override owner and can wipe an
@@ -5840,11 +5844,12 @@ function runHeal(opts: {
     opts.adapter !== "claude-code" &&
     opts.adapter !== "cursor" &&
     opts.adapter !== "codex" &&
-    opts.adapter !== "opencode"
+    opts.adapter !== "opencode" &&
+    opts.adapter !== "antigravity"
   ) {
     emit.error({
       code: "bad_adapter",
-      message: "--adapter must be one of: claude-code, cursor, codex, opencode",
+      message: "--adapter must be one of: claude-code, cursor, codex, opencode, antigravity",
     });
     process.exit(1);
   }

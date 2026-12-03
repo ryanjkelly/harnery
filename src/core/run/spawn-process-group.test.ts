@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { plantFakeCli } from "../../../tests/helpers/fake-cli.ts";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
+import { antigravitySpawner } from "./spawn-antigravity.ts";
 import { claudeCodeSpawner } from "./spawn-claude.ts";
 import { codexSpawner } from "./spawn-codex.ts";
 import { cursorSpawner } from "./spawn-cursor.ts";
@@ -38,6 +39,7 @@ const ADAPTERS: [string, Spawner][] = [
   ["codex", codexSpawner],
   ["cursor-agent", cursorSpawner],
   ["opencode", openCodeSpawner],
+  ["agy", antigravitySpawner],
 ];
 
 beforeEach(() => {

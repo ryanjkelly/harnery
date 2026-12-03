@@ -60,8 +60,15 @@ export function scanAssistantTextIncludes(
     try {
       const row = JSON.parse(line) as {
         type?: unknown;
+        content?: unknown;
         message?: { content?: unknown };
       };
+      // Antigravity transcripts record assistant output as `PLANNER_RESPONSE`
+      // with a top-level string `content` field.
+      if (row.type === "PLANNER_RESPONSE") {
+        if (typeof row.content === "string" && row.content.includes(needle)) return true;
+        continue;
+      }
       if (row.type !== "assistant") continue;
       const content = row.message?.content;
       if (typeof content === "string") {
@@ -172,6 +179,7 @@ function containsFencedBox(text: string): boolean {
 }
 
 function isOperatorPromptRow(row: Record<string, unknown>): boolean {
+  if (row.type === "USER_INPUT") return true;
   if (row.type === "event_msg") {
     return objectValue(row.payload)?.type === "user_message";
   }
@@ -381,6 +389,9 @@ function rowContainsAssistantToolCall(row: Record<string, unknown>): boolean {
       Array.isArray(content) && content.some((block) => objectValue(block)?.type === "tool_use")
     );
   }
+  if (row.type === "PLANNER_RESPONSE") {
+    return Array.isArray(row.tool_calls) && row.tool_calls.length > 0;
+  }
   if (row.type === "response_item") {
     const type = objectValue(row.payload)?.type;
     return type === "function_call" || type === "custom_tool_call";
@@ -424,6 +435,10 @@ function assistantTextFromRow(row: Record<string, unknown>): string | null {
   if (row.type === "assistant") {
     const message = objectValue(row.message);
     return textFromContent(message?.content);
+  }
+
+  if (row.type === "PLANNER_RESPONSE") {
+    return typeof row.content === "string" ? row.content : "";
   }
 
   if (row.type === "response_item") {

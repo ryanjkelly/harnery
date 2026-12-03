@@ -316,10 +316,12 @@ function liftRuntimeAttestation(
 
 function adapterFromSourceEvent(
   sourceEvent: string,
-): "claude-code" | "codex" | "cursor" | "unknown" {
+): "claude-code" | "codex" | "cursor" | "opencode" | "antigravity" | "unknown" {
   if (sourceEvent.startsWith("claude-code.")) return "claude-code";
   if (sourceEvent.startsWith("codex.")) return "codex";
   if (sourceEvent.startsWith("cursor.")) return "cursor";
+  if (sourceEvent.startsWith("opencode.")) return "opencode";
+  if (sourceEvent.startsWith("antigravity.")) return "antigravity";
   return "unknown";
 }
 

@@ -432,7 +432,12 @@ function modelIdsMatch(attested: string, requested: string): boolean {
 function semanticChildEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (key.startsWith("HARNERY_") || key === "CODEX_THREAD_ID" || key === "CLAUDECODE") {
+    if (
+      key.startsWith("HARNERY_") ||
+      key === "CODEX_THREAD_ID" ||
+      key === "CLAUDECODE" ||
+      key.startsWith("ANTIGRAVITY")
+    ) {
       delete env[key];
     }
   }

@@ -128,6 +128,19 @@ const BASE_SIGNAL_SUPPORT: Record<
     post_compaction: "unsupported",
     context_usage: "unsupported",
   },
+  antigravity: {
+    ...SHARED_SIGNAL_SUPPORT,
+    // Antigravity ships SessionStart, PreInvocation, PreToolUse, PostToolUse
+    // (with error), PostInvocation, and Stop. It has no SessionEnd,
+    // PermissionRequest, SubagentStart/Stop, or compaction hooks today.
+    session_end: "unsupported",
+    turn_id: "conditional",
+    permission: "unsupported",
+    subagent: "unsupported",
+    pre_compaction: "unsupported",
+    post_compaction: "unsupported",
+    context_usage: "unsupported",
+  },
   openclaw: {
     session_start: "conditional",
     session_end: "native",
@@ -183,6 +196,10 @@ export const ADAPTER_CAPABILITY_PROFILES_V3: Record<EventAdapterIdV3, AdapterCap
       inference_timing: "unsupported",
     }),
     opencode: profile("opencode", {
+      model_usage: "conditional",
+      inference_timing: "unsupported",
+    }),
+    antigravity: profile("antigravity", {
       model_usage: "conditional",
       inference_timing: "unsupported",
     }),

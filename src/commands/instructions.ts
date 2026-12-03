@@ -27,7 +27,11 @@ export function registerInstructionsCommand(program: Command, emit: EmitContext)
   command
     .command("manifest [paths...]")
     .description("Emit a machine-readable bundle manifest for one or more working paths")
-    .option("--adapter <adapter>", "claude-code, cursor, codex, opencode, or all", "all")
+    .option(
+      "--adapter <adapter>",
+      "claude-code, cursor, codex, opencode, antigravity, or all",
+      "all",
+    )
     .option("--format <type>", "Output format: json or table", "json")
     .option("-o, --output <file>", "Write the complete JSON manifest to a file")
     .action((paths: string[], options: ManifestOptions) => {
@@ -71,12 +75,18 @@ export function registerInstructionsCommand(program: Command, emit: EmitContext)
 }
 
 function parseAdapters(value: string): Adapter[] {
-  if (value === "all") return ["claude-code", "cursor", "codex", "opencode"];
-  if (value === "claude-code" || value === "cursor" || value === "codex" || value === "opencode") {
+  if (value === "all") return ["claude-code", "cursor", "codex", "opencode", "antigravity"];
+  if (
+    value === "claude-code" ||
+    value === "cursor" ||
+    value === "codex" ||
+    value === "opencode" ||
+    value === "antigravity"
+  ) {
     return [value];
   }
   throw new Error(
-    `unsupported adapter '${value}' (expected claude-code, cursor, codex, opencode, or all)`,
+    `unsupported adapter '${value}' (expected claude-code, cursor, codex, opencode, antigravity, or all)`,
   );
 }
 

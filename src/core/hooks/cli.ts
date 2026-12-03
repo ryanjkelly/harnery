@@ -102,6 +102,7 @@ import {
   resolveLiveEventLedgerRouteV3,
 } from "../events/v3/live-routing.ts";
 import type { TurnRitualEvidenceV3 } from "../events/v3/producers/hook-base.ts";
+import { readHookProducerStateV3 } from "../events/v3/producers/recorder.ts";
 import { captureSpanClockV3 } from "../events/v3/span-state.ts";
 import { ensureHelperPlugin } from "../helper-plugin.ts";
 import { ensureRelayDaemon, fetchPresence, publishPresence } from "../presence/index.ts";
@@ -674,7 +675,12 @@ function buildEventData(
     case "tool.completed": {
       const toolName = p?.tool_name ?? "unknown";
       const summary = summarizeOutput(p?.tool_response);
-      return ctx.eventName === "post-tool-use-failure"
+      const isFailure =
+        ctx.eventName === "post-tool-use-failure" ||
+        (ctx.adapter === "antigravity" &&
+          typeof p?.raw?.error === "string" &&
+          p.raw.error.length > 0);
+      return isFailure
         ? {
             tool_name: toolName,
             error: summary.summary,
@@ -957,6 +963,33 @@ async function main(): Promise<number> {
   hookHealthState.owner_id = owner.instance_id;
 
   const sessionId = payload?.session_id ?? payload?.conversation_id ?? owner.instance_id;
+
+  // Antigravity fires PreInvocation before EVERY model call inside a turn
+  // (not only once per user prompt), and injected systemMessage steps persist
+  // permanently in conversation history. When a turn is already open and this
+  // is a continuation invocation inside that turn, treat it as a clean no-op
+  // so we never open duplicate turns or repeat prompt-context injections.
+  if (
+    adapter === "antigravity" &&
+    eventName === "user-prompt-submit" &&
+    payload?.hook_event_name === "PreInvocation"
+  ) {
+    const invNum = payload.raw.invocationNum;
+    const producerState = readHookProducerStateV3(coordRoot, adapter, sessionId);
+    if (
+      producerState?.current_turn_id !== undefined &&
+      producerState?.current_turn_span !== undefined &&
+      invNum !== 1
+    ) {
+      appendDebug(coordRoot, {
+        ...debugBase,
+        skipped: "antigravity-mid-turn-pre-invocation",
+        event_type: norm.event_type,
+      });
+      return 0;
+    }
+  }
+
   const priorCoordination = readHeartbeat(coordRoot, owner.instance_id);
   const topLevelSession =
     coordEnv("WORKFLOW_CHILD") !== "1" &&
@@ -1137,12 +1170,25 @@ async function main(): Promise<number> {
     if (exit !== undefined) return exit;
   }
 
-  if (norm.event_type === "tool.completed" && eventName === "post-tool-use")
+  const antigravityToolFailed =
+    adapter === "antigravity" &&
+    eventName === "post-tool-use" &&
+    typeof payload?.raw?.error === "string" &&
+    payload.raw.error.length > 0;
+
+  if (
+    norm.event_type === "tool.completed" &&
+    eventName === "post-tool-use" &&
+    !antigravityToolFailed
+  )
     await handlePostToolUse(run);
 
   // Phase 7: PostToolUseFailure: release claim on failed Edit (the file
   // never landed; the claim is stale). Adapter-agnostic.
-  if (norm.event_type === "tool.completed" && eventName === "post-tool-use-failure")
+  if (
+    norm.event_type === "tool.completed" &&
+    (eventName === "post-tool-use-failure" || antigravityToolFailed)
+  )
     await handlePostToolUseFailure(run);
 
   return 0;
@@ -1183,10 +1229,15 @@ function recordSignal(run: HookRun): void {
     eventName,
     coordEnv("EXPERIMENT_DEFER_V3_DRAIN"),
   );
+  const antigravityToolFailed =
+    adapter === "antigravity" &&
+    eventName === "post-tool-use" &&
+    typeof payload?.raw?.error === "string" &&
+    payload.raw.error.length > 0;
   const v3Result = recordLiveHookSignalV3({
     coordRoot,
     route: ledgerRoute,
-    eventName,
+    eventName: antigravityToolFailed ? "post-tool-use-failure" : eventName,
     payload,
     adapter,
     instanceId: owner.instance_id,
@@ -2224,6 +2275,9 @@ async function emitTitleFallback(
     emitContext(adapter, "PostToolUse", fallback.text);
     return;
   }
+  // Antigravity expects `{}` on PostToolUse (including failed calls) and never
+  // consumes Claude Code's hookSpecificOutput envelope.
+  if (adapter === "antigravity") return;
   // The shared emitter covers only the events every adapter accepts context
   // on; the failure event uses the same envelope with its own event name.
   const json =
@@ -3051,8 +3105,48 @@ function completeRecoveryInjection(
   });
 }
 
+// Antigravity parses every hook's stdout as JSON (`{}` on PostToolUse /
+// SessionStart / PreInvocation no-ops; `{"decision":"allow"}` on PreToolUse /
+// Stop when neither denying nor continuing). Track whether any handler wrote
+// to stdout so the top-level exit path always completes the JSON contract.
+let antigravityStdoutWritten = false;
+const antigravityStartupArgv = process.argv.slice(2);
+const antigravityStartupEvent = parseArgv(antigravityStartupArgv).eventName;
+const antigravityStartupAdapter = detectAdapter(antigravityStartupArgv);
+const rawStdoutWrite = process.stdout.write.bind(process.stdout);
+if (antigravityStartupAdapter === "antigravity") {
+  process.stdout.write = ((...args: Parameters<typeof process.stdout.write>) => {
+    const chunk = args[0];
+    if (
+      (typeof chunk === "string" && chunk.length > 0) ||
+      (chunk instanceof Uint8Array && chunk.byteLength > 0)
+    ) {
+      antigravityStdoutWritten = true;
+    }
+    return rawStdoutWrite(...args);
+  }) as typeof process.stdout.write;
+}
+
+function flushAntigravityFallbackStdout(): void {
+  if (antigravityStartupAdapter !== "antigravity" || antigravityStdoutWritten) return;
+  if (!antigravityStartupEvent) return;
+  const fallback =
+    antigravityStartupEvent === "pre-tool-use" || antigravityStartupEvent === "stop"
+      ? '{"decision":"allow"}\n'
+      : antigravityStartupEvent === "session-start" ||
+          antigravityStartupEvent === "user-prompt-submit" ||
+          antigravityStartupEvent === "post-tool-use"
+        ? "{}\n"
+        : "";
+  if (fallback) {
+    antigravityStdoutWritten = true;
+    rawStdoutWrite(fallback);
+  }
+}
+
 main()
   .then(async (code) => {
+    flushAntigravityFallbackStdout();
     clearHookRunMarker(hookRunMarkerPath);
     writeHookHealthCompletion(hookHealthState, {
       finished_at_ms: performance.now(),
@@ -3063,6 +3157,7 @@ main()
     process.exit(code);
   })
   .catch(async (err) => {
+    flushAntigravityFallbackStdout();
     logError(resolveCoordRoot(process.cwd()), err, {
       argv: process.argv.slice(2),
       pid: process.pid,

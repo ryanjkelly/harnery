@@ -107,6 +107,12 @@ function adapterCandidates(root: string, adapter: Adapter): Candidate[] {
     addTree(join(root, ".agents", "skills"), "just_in_time");
     addTree(join(root, ".cursor", "skills"), "just_in_time");
     addFile(join(root, ".cursor", "hooks.json"), "runtime_config");
+  } else if (adapter === "antigravity") {
+    addFile(join(root, "AGENTS.md"), "always_loaded");
+    addFile(join(root, "GEMINI.md"), "always_loaded");
+    addTree(join(root, ".agents", "rules"), "always_loaded");
+    addTree(join(root, ".agents", "skills"), "just_in_time");
+    addFile(join(root, ".agents", "hooks.json"), "runtime_config");
   } else {
     addFile(join(root, "AGENTS.md"), "always_loaded");
     addTree(join(root, ".agents", "skills"), "just_in_time");

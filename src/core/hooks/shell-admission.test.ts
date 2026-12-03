@@ -238,6 +238,19 @@ describe("hook output", () => {
     expect(hso.additionalContext).toBeUndefined();
   });
 
+  test("Antigravity: allow + overwrite CommandLine", () => {
+    const out = admissionHookOutput({
+      ...base,
+      adapter: "antigravity",
+      toolName: "Bash",
+      toolInput: { CommandLine: "npx tsc --noEmit", command: "npx tsc --noEmit" },
+    });
+    expect(out?.decision).toBe("allow");
+    const overwrite = out?.overwrite as Record<string, unknown>;
+    expect(String(overwrite.CommandLine)).toStartWith("harn admission run --resource build ");
+    expect(String(overwrite.CommandLine)).toContain("npx tsc --noEmit");
+  });
+
   test("passes through when skipped, on other adapters, or on Windows", () => {
     const heavy = { toolName: "Bash", toolInput: { command: "npx tsc --noEmit" } };
     expect(

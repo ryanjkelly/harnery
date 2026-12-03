@@ -9,7 +9,7 @@ import {
 import type { AdapterName } from "./types.ts";
 
 describe("adapter metadata", () => {
-  const ALL: AdapterName[] = ["claude-code", "codex", "cursor", "opencode"];
+  const ALL: AdapterName[] = ["claude-code", "codex", "cursor", "opencode", "antigravity"];
 
   test("every adapter has a binary, install hint, and login hint", () => {
     for (const h of ALL) {
@@ -37,7 +37,7 @@ describe("detectInstalledAdapters", () => {
       return binary === "cursor-agent" || binary === "opencode" ? "probe-ok" : null;
     });
     expect(installed).toEqual(["cursor", "opencode"]);
-    expect(seen).toEqual(["claude", "codex", "cursor-agent", "opencode"]);
+    expect(seen).toEqual(["claude", "codex", "cursor-agent", "opencode", "agy"]);
   });
 
   test("no probe answers → no adapters", () => {

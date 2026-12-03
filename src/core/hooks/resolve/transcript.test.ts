@@ -48,6 +48,29 @@ describe("scanAssistantTextIncludes", () => {
     expect(scanAssistantTextIncludes(p, NAME)).toBe(true);
   });
 
+  test("matches Antigravity PLANNER_RESPONSE content and resets turns on USER_INPUT", () => {
+    const p = writeTranscript([
+      { type: "USER_INPUT", content: "first prompt" },
+      {
+        type: "PLANNER_RESPONSE",
+        content: `\`\`\`\n${NAME}\n\`\`\`\n\n\`\`\`text\n┌─ agent-Maya ─┐\n│ task fixture │\n└──────────────┘\n\`\`\``,
+      },
+    ]);
+    expect(scanAssistantTextIncludes(p, NAME)).toBe(true);
+    expect(scanAssistantStatusBoxPresent(p, undefined)).toBe(true);
+
+    const nextTurn = writeTranscript([
+      { type: "USER_INPUT", content: "first prompt" },
+      {
+        type: "PLANNER_RESPONSE",
+        content: "```text\n┌─ agent-Maya ─┐\n│ task fixture │\n└──────────────┘\n```",
+      },
+      { type: "USER_INPUT", content: "second prompt" },
+      { type: "PLANNER_RESPONSE", content: "All done without a status box." },
+    ]);
+    expect(scanAssistantStatusBoxPresent(nextTurn, undefined)).toBe(false);
+  });
+
   test("matches a plain-string assistant content", () => {
     const p = writeTranscript([{ type: "assistant", message: { content: `top\n${NAME}\nrest` } }]);
     expect(scanAssistantTextIncludes(p, NAME)).toBe(true);

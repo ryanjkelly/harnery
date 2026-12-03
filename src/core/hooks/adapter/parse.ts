@@ -10,6 +10,8 @@
  * events without affecting behavior": fail-soft beats fail-hard.
  */
 
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { Adapter } from "../../adapter.ts";
 
 export interface ParsedPayload {
@@ -60,16 +62,19 @@ export function parsePayload(raw: string, adapter: Adapter): ParsedPayload | nul
 
   const rawSessionId = pickStr(json, "session_id");
   const rawConversationId = pickStr(json, "conversation_id");
-  const sessionId = normalizeSessionId(adapter, rawSessionId);
-  const conversationId = normalizeSessionId(adapter, rawConversationId);
+  const antigravity = adapter === "antigravity" ? normalizeAntigravityPayload(json) : null;
+  const sessionId = antigravity?.sessionId ?? normalizeSessionId(adapter, rawSessionId);
+  const conversationId =
+    antigravity?.conversationId ?? normalizeSessionId(adapter, rawConversationId);
   const parentSessionId = normalizeSessionId(adapter, pickStr(json, "parent_session_id"));
-  const hookEventName = pickStr(json, "hook_event_name");
+  const hookEventName = antigravity?.hookEventName ?? pickStr(json, "hook_event_name");
   const cursorGenerationId = adapter === "cursor" ? pickStr(json, "generation_id") : undefined;
   const cursorShellHook =
     adapter === "cursor" &&
     (hookEventName === "beforeShellExecution" || hookEventName === "afterShellExecution");
   const cursorCommand = cursorShellHook ? pickStr(json, "command") : undefined;
-  const normalizedToolInput = normalizeToolInput(json.tool_input, adapter);
+  const normalizedToolInput =
+    antigravity !== null ? antigravity.toolInput : normalizeToolInput(json.tool_input, adapter);
   const normalizedRaw =
     adapter === "cursor"
       ? {
@@ -78,7 +83,16 @@ export function parsePayload(raw: string, adapter: Adapter): ParsedPayload | nul
           ...(conversationId ? { conversation_id: conversationId } : {}),
           ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
         }
-      : json;
+      : adapter === "antigravity"
+        ? {
+            ...json,
+            ...(sessionId ? { session_id: sessionId } : {}),
+            ...(conversationId ? { conversation_id: conversationId } : {}),
+            ...(antigravity?.cwd ? { cwd: antigravity.cwd } : {}),
+            ...(antigravity?.transcriptPath ? { transcript_path: antigravity.transcriptPath } : {}),
+            ...(antigravity?.prompt ? { prompt: antigravity.prompt } : {}),
+          }
+        : json;
 
   return {
     hook_event_name: hookEventName,
@@ -91,25 +105,172 @@ export function parsePayload(raw: string, adapter: Adapter): ParsedPayload | nul
     // adapter's turn-scoped id and feed native turn stamping (ADR 0078).
     turn_id: pickStr(json, "turn_id") ?? pickStr(json, "prompt_id") ?? cursorGenerationId,
     parent_turn_id: pickStr(json, "parent_turn_id"),
-    transcript_path: pickStr(json, "transcript_path"),
-    cwd: pickStr(json, "cwd"),
+    transcript_path: antigravity?.transcriptPath ?? pickStr(json, "transcript_path"),
+    cwd: antigravity?.cwd ?? pickStr(json, "cwd"),
     pid: pickNum(json, "pid"),
-    model: pickStr(json, "model"),
+    model: antigravity?.model ?? pickStr(json, "model"),
     effort: pickEffortLevel(json),
     source: pickStr(json, "source"),
-    prompt: pickStr(json, "prompt"),
+    prompt: antigravity?.prompt ?? pickStr(json, "prompt"),
     agent_message: pickStr(json, "agent_message"),
-    tool_name: cursorShellHook ? "Shell" : pickStr(json, "tool_name"),
+    tool_name:
+      antigravity !== null
+        ? antigravity.toolName
+        : cursorShellHook
+          ? "Shell"
+          : pickStr(json, "tool_name"),
     tool_input: cursorCommand ? { command: cursorCommand } : normalizedToolInput,
-    tool_response: hookEventName === "afterShellExecution" ? json.output : json.tool_response,
-    tool_use_id: pickStr(json, "tool_use_id"),
-    stop_hook_active: pickBool(json, "stop_hook_active"),
+    tool_response:
+      antigravity !== null
+        ? antigravity.toolResponse
+        : hookEventName === "afterShellExecution"
+          ? json.output
+          : json.tool_response,
+    tool_use_id: antigravity?.toolUseId ?? pickStr(json, "tool_use_id"),
+    stop_hook_active: antigravity?.stopHookActive ?? pickBool(json, "stop_hook_active"),
     clean_exit: pickBool(json, "clean_exit"),
     exit_status: pickStr(json, "exit_status"),
-    reason: pickStr(json, "reason"),
+    reason: antigravity?.reason ?? pickStr(json, "reason"),
     cursor_mode: cursorMode(json, adapter, rawSessionId, rawConversationId),
     raw: normalizedRaw,
   };
+}
+
+/**
+ * Antigravity encodes hook payloads as camelCase protojson (`conversationId`,
+ * `workspacePaths`, `transcriptPath`, `modelName`, `lastUserInput`,
+ * `toolCall: { id, name, args }`, `continuationActive`, `terminationReason`).
+ * Normalize tool names and key arguments into Harnery's canonical shapes so
+ * shell guards, file-claim guards, and line-change tracking work without
+ * branching on Antigravity downstream.
+ */
+function normalizeAntigravityPayload(json: Record<string, unknown>): {
+  hookEventName?: string;
+  sessionId?: string;
+  conversationId?: string;
+  cwd?: string;
+  transcriptPath?: string;
+  model?: string;
+  prompt?: string;
+  toolName?: string;
+  toolInput?: unknown;
+  toolResponse?: unknown;
+  toolUseId?: string;
+  stopHookActive?: boolean;
+  reason?: string;
+} {
+  const conversationId =
+    pickStr(json, "conversationId") ??
+    pickStr(json, "conversation_id") ??
+    pickStr(json, "session_id");
+  const workspaces = Array.isArray(json.workspacePaths) ? json.workspacePaths : [];
+  const firstWorkspace = workspaces.find((w): w is string => typeof w === "string" && w.length > 0);
+  const cwd = pickStr(json, "cwd") ?? firstWorkspace;
+  const rawTranscriptPath = pickStr(json, "transcriptPath") ?? pickStr(json, "transcript_path");
+  const transcriptPath =
+    rawTranscriptPath && (rawTranscriptPath === "~" || rawTranscriptPath.startsWith("~/"))
+      ? join(homedir(), rawTranscriptPath.slice(2))
+      : rawTranscriptPath;
+  const model = pickStr(json, "modelName") ?? pickStr(json, "model");
+  const prompt = pickStr(json, "lastUserInput") ?? pickStr(json, "prompt");
+  const hookEventName = pickStr(json, "hookEventName") ?? pickStr(json, "hook_event_name");
+  const stopHookActive = pickBool(json, "continuationActive") ?? pickBool(json, "stop_hook_active");
+  const reason = pickStr(json, "terminationReason") ?? pickStr(json, "reason");
+
+  const toolCall =
+    json.toolCall && typeof json.toolCall === "object" && !Array.isArray(json.toolCall)
+      ? (json.toolCall as Record<string, unknown>)
+      : null;
+  const rawToolName = toolCall ? pickStr(toolCall, "name") : pickStr(json, "tool_name");
+  const toolUseId = toolCall ? pickStr(toolCall, "id") : pickStr(json, "tool_use_id");
+  const rawArgs = toolCall ? toolCall.args : json.tool_input;
+  const { toolName, toolInput } = normalizeAntigravityTool(rawToolName, rawArgs);
+  const errorStr = pickStr(json, "error");
+  const toolResponse = errorStr ?? json.tool_response;
+
+  return {
+    hookEventName,
+    sessionId: conversationId,
+    conversationId,
+    cwd,
+    transcriptPath,
+    model,
+    prompt,
+    toolName,
+    toolInput,
+    toolResponse,
+    toolUseId,
+    stopHookActive,
+    reason,
+  };
+}
+
+function normalizeAntigravityTool(
+  rawName: string | undefined,
+  rawArgs: unknown,
+): { toolName?: string; toolInput?: unknown } {
+  if (!rawName) return { toolName: undefined, toolInput: rawArgs };
+  const args =
+    rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+      ? (rawArgs as Record<string, unknown>)
+      : null;
+  if (rawName === "run_command") {
+    const cmd = args ? (pickStr(args, "CommandLine") ?? pickStr(args, "command")) : undefined;
+    return {
+      toolName: "Bash",
+      toolInput: args ? { ...args, ...(cmd ? { command: cmd } : {}) } : rawArgs,
+    };
+  }
+  if (rawName === "write_file" || rawName === "write_to_file") {
+    const path = args
+      ? (pickStr(args, "Path") ?? pickStr(args, "TargetFile") ?? pickStr(args, "file_path"))
+      : undefined;
+    const content = args ? (args.Content ?? args.CodeContent ?? args.content) : undefined;
+    return {
+      toolName: "Write",
+      toolInput: args
+        ? {
+            ...args,
+            ...(path ? { file_path: path } : {}),
+            ...(typeof content === "string" ? { content } : {}),
+          }
+        : rawArgs,
+    };
+  }
+  if (
+    rawName === "edit_file" ||
+    rawName === "replace_file_content" ||
+    rawName === "multi_replace_file_content"
+  ) {
+    const path = args
+      ? (pickStr(args, "Path") ?? pickStr(args, "TargetFile") ?? pickStr(args, "file_path"))
+      : undefined;
+    const oldStr = args ? (args.Target ?? args.TargetContent ?? args.old_string) : undefined;
+    const newStr = args
+      ? (args.Replacement ?? args.ReplacementContent ?? args.new_string)
+      : undefined;
+    return {
+      toolName: "Edit",
+      toolInput: args
+        ? {
+            ...args,
+            ...(path ? { file_path: path } : {}),
+            ...(typeof oldStr === "string" ? { old_string: oldStr } : {}),
+            ...(typeof newStr === "string" ? { new_string: newStr } : {}),
+          }
+        : rawArgs,
+    };
+  }
+  if (rawName === "read_file" || rawName === "view_file") {
+    const path = args
+      ? (pickStr(args, "Path") ?? pickStr(args, "AbsolutePath") ?? pickStr(args, "file_path"))
+      : undefined;
+    return {
+      toolName: "Read",
+      toolInput: args ? { ...args, ...(path ? { file_path: path } : {}) } : rawArgs,
+    };
+  }
+  return { toolName: rawName, toolInput: rawArgs };
 }
 
 /** CC sends `effort` as an object ({"level":"high"}); tolerate a bare string

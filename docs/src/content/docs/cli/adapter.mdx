@@ -14,13 +14,13 @@ harn adapter attestations [--json]
 ```
 
 `harn adapter` is the executable source of truth for Harnery's workflow
-adapters. The built-in registry intentionally contains four adapters:
-`claude-code`, `codex`, `cursor`, and `opencode`.
+adapters. The built-in registry intentionally contains five adapters:
+`claude-code`, `codex`, `cursor`, `opencode`, and `antigravity`.
 
 That workflow registry is separate from the Event Ledger V3 adapter list. The
 event list identifies runtimes that can produce evidence, even when Harnery
 cannot launch them as workflow children. It contains `claude-code`, `codex`,
-`cursor`, `opencode`, and `openclaw`. The `openclaw` id is available through the
+`cursor`, `opencode`, `antigravity`, and `openclaw`. The `openclaw` id is available through the
 [OpenClaw plugin](/guides/openclaw/); it is not accepted by `harn adapter`,
 `harn run`, or the workflow engine.
 
@@ -199,7 +199,7 @@ await agent("Review this patch", {
 });
 ```
 
-Claude Code maps effort to `--effort`. Codex maps it to
+Claude Code and Antigravity map effort to `--effort`. Codex maps it to
 `-c model_reasoning_effort="…"`. Cursor's parameterized model ids can carry
 effort for some models, but Harnery deliberately does not rewrite model ids;
 separate Cursor effort requests fail before launch.

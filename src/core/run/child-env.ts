@@ -40,7 +40,7 @@
 
 import { API_KEY_VARS } from "./billing.ts";
 
-const SCRUB_PREFIXES = ["CLAUDE", "CODEX", "CURSOR"];
+const SCRUB_PREFIXES = ["CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY"];
 const PRESERVED_ADAPTER_VARS = new Set(["CODEX_HOME"]);
 
 /** A closed child environment: nothing is inherited unless it is named here. */

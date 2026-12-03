@@ -14,18 +14,28 @@ export type { Adapter as AdapterId } from "../../adapter.ts";
 import type { Adapter as AdapterId } from "../../adapter.ts";
 
 export interface HookEvent {
-  /** Key under the adapter settings file's `hooks` map (e.g. `SessionStart`, `preToolUse`). */
+  /** Key under the adapter settings file's hooks map (e.g. `SessionStart`, `preToolUse`). */
   settingsKey: string;
   /** agent-hook subcommand to invoke for this event. */
   subcommand: string;
+  /**
+   * For adapters whose tool events require a `{ matcher, hooks }` wrapper while
+   * session/loop events use flat handlers directly under the event key
+   * (Antigravity `.agents/hooks.json`).
+   */
+  grouped?: boolean;
 }
 
 /**
- * How a adapter encodes a single command hook under `hooks.<settingsKey>`:
+ * How an adapter encodes a single command hook under its hooks map:
  * - `claude`: `[{ hooks: [{ type: "command", command }] }]` (Claude Code + Codex)
  * - `cursor`: `[{ command }]` (Cursor: flat entry, no inner `hooks` array)
+ * - `antigravity`: named top-level bucket (`harnery`) with grouped
+ *   `{ matcher: "*", hooks: [{ type: "command", command, timeout }] }` on tool
+ *   events (`event.grouped === true`) and flat `{ type: "command", command, timeout }`
+ *   handlers on session/loop events.
  */
-export type HookEntryShape = "claude" | "cursor";
+export type HookEntryShape = "claude" | "cursor" | "antigravity";
 
 /**
  * How `harn init` installs this adapter's lifecycle capture:
@@ -48,8 +58,14 @@ export interface AdapterSpec {
   settingsFile: string;
   /** Events this adapter fires, mapped to agent-hook subcommands. */
   events: HookEvent[];
-  /** Per-entry encoding under the root `hooks` object. */
+  /** Per-entry encoding under the hooks map. */
   entryShape: HookEntryShape;
+  /**
+   * Top-level key holding the adapter's event map in the settings file.
+   * Defaults to `"hooks"`. Antigravity `.agents/hooks.json` uses named
+   * top-level hook buckets, so Harnery writes under `"harnery"`.
+   */
+  hooksBucketKey?: string;
   /** Install mechanism; absent means the default settings-file command hooks. */
   installMode?: AdapterInstallMode;
   /** For `opencode-plugin`: the plugin id OpenCode reports for the installed plugin. */
@@ -62,6 +78,13 @@ export interface AdapterSpec {
   allowedTopLevelKeys?: string[];
   /** Strict hook event keys accepted by this adapter, including events harnery does not wire. */
   allowedEventKeys?: string[];
+  /**
+   * Directory the adapter uses as CWD when spawning hook commands. Defaults to
+   * `"project-root"`. Antigravity runs commands from the directory containing
+   * `hooks.json` (`.agents/`), so repo-relative hook paths are resolved
+   * relative to that directory.
+   */
+  hookCwd?: "project-root" | "settings-dir";
   /**
    * Env var the adapter exports to hook processes carrying the project root
    * (e.g. Claude Code's CLAUDE_PROJECT_DIR). When set, `init` anchors the
@@ -169,6 +192,32 @@ export const OPENCODE_EVENTS: HookEvent[] = [
   { settingsKey: "session.hook:compaction", subcommand: "pre-compact" },
 ];
 
+/**
+ * Google Antigravity: `.agents/hooks.json` under the named `"harnery"` bucket.
+ * Tool events (`PreToolUse`, `PostToolUse`) require a `{ matcher, hooks }`
+ * wrapper; session/loop events (`SessionStart`, `PreInvocation`, `Stop`) take
+ * flat handler objects directly. `PostToolUse` carries `error` on failures, so
+ * no separate failure event is needed.
+ */
+export const ANTIGRAVITY_EVENTS: HookEvent[] = [
+  { settingsKey: "SessionStart", subcommand: "session-start" },
+  { settingsKey: "PreInvocation", subcommand: "user-prompt-submit" },
+  { settingsKey: "PreToolUse", subcommand: "pre-tool-use", grouped: true },
+  { settingsKey: "PostToolUse", subcommand: "post-tool-use", grouped: true },
+  { settingsKey: "Stop", subcommand: "stop" },
+];
+
+/** Every hook key accepted inside a named Antigravity hook bucket. */
+export const ANTIGRAVITY_ALLOWED_EVENT_KEYS = [
+  "enabled",
+  "SessionStart",
+  "PreToolUse",
+  "PostToolUse",
+  "PreInvocation",
+  "PostInvocation",
+  "Stop",
+];
+
 /** Every hook key accepted by Codex's current native hook schema. */
 export const CODEX_ALLOWED_EVENT_KEYS = [
   "SessionStart",
@@ -219,5 +268,14 @@ export const ADAPTER_SPECS: Record<AdapterId, AdapterSpec> = {
     entryShape: "claude",
     installMode: "opencode-plugin",
     pluginId: "harnery",
+  },
+  antigravity: {
+    settingsFile: ".agents/hooks.json",
+    events: ANTIGRAVITY_EVENTS,
+    entryShape: "antigravity",
+    hooksBucketKey: "harnery",
+    hookCwd: "settings-dir",
+    allowedEventKeys: ANTIGRAVITY_ALLOWED_EVENT_KEYS,
+    hookTimeouts: { default: 20 },
   },
 };

@@ -72,6 +72,7 @@ const DELIVERY_BY_ADAPTER: Readonly<Record<Adapter, PromptContextDelivery>> = {
   codex: "direct",
   cursor: "direct",
   opencode: "direct",
+  antigravity: "direct",
 };
 
 export function promptContextDelivery(adapter: Adapter): PromptContextDelivery {

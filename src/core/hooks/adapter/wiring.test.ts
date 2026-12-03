@@ -671,3 +671,94 @@ describe("opencode plugin install mode (fs-backed)", () => {
     }
   });
 });
+
+describe("antigravity named-bucket hooks (.agents/hooks.json)", () => {
+  const SPEC = ADAPTER_SPECS.antigravity;
+  const LINUX = { platform: "linux" as const };
+
+  test("hookCommand adjusts repo-relative hook paths for .agents/ CWD and leaves global agent-hook bare", () => {
+    expect(hookCommand(SPEC, "harnery/bin/agent-hook", "session-start", "antigravity", LINUX)).toBe(
+      "bash ../harnery/bin/agent-hook session-start --adapter antigravity",
+    );
+    expect(hookCommand(SPEC, "agent-hook", "session-start", "antigravity", LINUX)).toBe(
+      "agent-hook session-start --adapter antigravity",
+    );
+    expect(
+      hookCommand(SPEC, "harnery/bin/agent-hook", "pre-tool-use", "antigravity", {
+        platform: "win32",
+      }),
+    ).toBe('node "../harnery/bin/run.mjs" agent-hook pre-tool-use --adapter antigravity');
+  });
+
+  test("diffWiring detects clean wiring, missing matcher, and stale timeout under the harnery bucket", () => {
+    const clean = {
+      "other-plugin": {
+        PostToolUse: [
+          { matcher: "run_command", hooks: [{ type: "command", command: "./lint.sh" }] },
+        ],
+      },
+      harnery: {
+        SessionStart: [
+          {
+            type: "command",
+            command: "bash ../harnery/bin/agent-hook session-start --adapter antigravity",
+            timeout: 20,
+          },
+        ],
+        PreInvocation: [
+          {
+            type: "command",
+            command: "bash ../harnery/bin/agent-hook user-prompt-submit --adapter antigravity",
+            timeout: 20,
+          },
+        ],
+        PreToolUse: [
+          {
+            matcher: "*",
+            hooks: [
+              {
+                type: "command",
+                command: "bash ../harnery/bin/agent-hook pre-tool-use --adapter antigravity",
+                timeout: 20,
+              },
+            ],
+          },
+        ],
+        PostToolUse: [
+          {
+            matcher: "*",
+            hooks: [
+              {
+                type: "command",
+                command: "bash ../harnery/bin/agent-hook post-tool-use --adapter antigravity",
+                timeout: 20,
+              },
+            ],
+          },
+        ],
+        Stop: [
+          {
+            type: "command",
+            command: "bash ../harnery/bin/agent-hook stop --adapter antigravity",
+            timeout: 20,
+          },
+        ],
+      },
+    };
+    const expected = {
+      agentHookPath: "harnery/bin/agent-hook",
+      adapter: "antigravity" as const,
+      ...LINUX,
+    };
+    const ok = diffWiring(clean as never, SPEC, expected);
+    expect(ok.missing).toEqual([]);
+    expect(ok.stale).toEqual([]);
+    expect(ok.invalidEventKeys).toEqual([]);
+
+    const badMatcher = structuredClone(clean);
+    badMatcher.harnery.PreToolUse[0]!.matcher = "run_command";
+    badMatcher.harnery.Stop[0]!.timeout = 60;
+    const drifted = diffWiring(badMatcher as never, SPEC, expected);
+    expect(drifted.stale.map((e) => e.settingsKey).sort()).toEqual(["PreToolUse", "Stop"]);
+  });
+});

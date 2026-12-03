@@ -41,6 +41,11 @@ export interface StopOutputOptions {
 /** Emit a context-injection (peer table, wiring check, …). */
 export function emitContext(adapter: Adapter, event: SystemEvent, text: string): boolean {
   if (!text) return false;
+  // Antigravity only accepts `injectSteps` on SessionStart and PreInvocation
+  // (mapped from UserPromptSubmit); PostToolUse expects `{}`.
+  if (adapter === "antigravity" && event !== "SessionStart" && event !== "UserPromptSubmit") {
+    return false;
+  }
   const json = buildContextJson(adapter, event, text);
   process.stdout.write(`${JSON.stringify(json)}\n`);
   return true;
@@ -95,7 +100,7 @@ export function emitStopOutcome(
   options: StopOutputOptions,
   coordRoot?: string,
 ): 0 | 2 {
-  if (adapter === "codex" || adapter === "opencode") return 0;
+  if (adapter === "codex" || adapter === "opencode" || adapter === "antigravity") return 0;
 
   const verdict = options.verdict;
   if (!verdict) return 0;
@@ -165,6 +170,11 @@ function buildContextJson(
   if (adapter === "cursor") {
     return { additional_context: text };
   }
+  if (adapter === "antigravity") {
+    return {
+      injectSteps: [{ systemMessage: { systemMessage: text } }],
+    };
+  }
   // Claude Code + Codex share the `hookSpecificOutput` envelope.
   return {
     hookSpecificOutput: {
@@ -177,6 +187,9 @@ function buildContextJson(
 function buildDenyJson(adapter: Adapter, reason: string): Record<string, unknown> {
   if (adapter === "cursor") {
     return { permission: "deny", agent_message: reason, user_message: reason };
+  }
+  if (adapter === "antigravity") {
+    return { decision: "deny", reason };
   }
   return {
     hookSpecificOutput: {

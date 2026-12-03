@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../../tests/helpers/remove-dir.ts";
 import { STOP_REMEDIATION_MARKER } from "../../agents/rules/stop-hook.ts";
-import { emitContext, emitStopBlock } from "./output.ts";
+import { emitContext, emitDeny, emitStopBlock } from "./output.ts";
 
 let outChunks: string[] = [];
 let errChunks: string[] = [];
@@ -86,6 +86,37 @@ describe("emitContext PostToolUse", () => {
       additional_context: "existing session context",
     });
   });
+
+  test("emits Antigravity injectSteps on SessionStart and UserPromptSubmit, but skips PostToolUse", () => {
+    for (const event of ["SessionStart", "UserPromptSubmit"] as const) {
+      capture();
+      const delivered = emitContext("antigravity", event, "peer context");
+      process.stdout.write = realOut;
+      process.stderr.write = realErr;
+      expect(delivered).toBe(true);
+      expect(JSON.parse(outChunks.join("").trim())).toEqual({
+        injectSteps: [{ systemMessage: { systemMessage: "peer context" } }],
+      });
+    }
+
+    capture();
+    const skipped = emitContext("antigravity", "PostToolUse", "not allowed on PostToolUse");
+    process.stdout.write = realOut;
+    process.stderr.write = realErr;
+    expect(skipped).toBe(false);
+    expect(outChunks.join("")).toBe("");
+  });
+
+  test("emits Antigravity PreToolUse deny JSON", () => {
+    capture();
+    emitDeny("antigravity", "blocked by claim guard");
+    process.stdout.write = realOut;
+    process.stderr.write = realErr;
+    expect(JSON.parse(outChunks.join("").trim())).toEqual({
+      decision: "deny",
+      reason: "blocked by claim guard",
+    });
+  });
 });
 
 describe("emitStopBlock", () => {
@@ -132,6 +163,17 @@ describe("emitStopBlock", () => {
   test("opencode suppresses the block without writing hook output", () => {
     capture();
     const code = emitStopBlock("opencode", verdict);
+    process.stdout.write = realOut;
+    process.stderr.write = realErr;
+
+    expect(code).toBe(0);
+    expect(outChunks.join("")).toBe("");
+    expect(errChunks.join("")).toBe("");
+  });
+
+  test("antigravity suppresses the block without writing hook output", () => {
+    capture();
+    const code = emitStopBlock("antigravity", verdict);
     process.stdout.write = realOut;
     process.stderr.write = realErr;
 
