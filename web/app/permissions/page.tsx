@@ -10,6 +10,7 @@ import {
   type ComputerModeOption,
 } from "@/components/permissions/ComputerModeControl";
 import {
+  antigravitySummary,
   claudeBypasses,
   claudeSummary,
   codexSummary,
@@ -50,6 +51,7 @@ const WIDE_OPEN = new Set([
   "never",
   "danger-full-access",
   "run-everything",
+  "always-proceed",
 ]);
 
 /** A setting in plain words, amber when it has no limit, with its raw value on hover. */
@@ -595,6 +597,97 @@ function CursorRow({ report }: { report: PermissionsReport }) {
   );
 }
 
+// ------------------------------------------------------------ Antigravity
+
+function AntigravityRow({ report }: { report: PermissionsReport }) {
+  const a = report.antigravity;
+  const summary = antigravitySummary(a);
+  if (!a?.sources.some((s) => s.exists)) {
+    return (
+      <ToolRow
+        id="antigravity"
+        name="Antigravity"
+        summary={summary}
+        change="Its settings appear here once Antigravity CLI has written ~/.gemini/antigravity-cli/settings.json on this computer."
+      />
+    );
+  }
+  const e = a.effective;
+  const errors = a.sources.filter((s) => s.error);
+  return (
+    <ToolRow
+      id="antigravity"
+      name="Antigravity"
+      summary={summary}
+      change={
+        <>
+          {"To change this, use "}
+          <Code>/config</Code>
+          {" or "}
+          <Code>/permissions</Code>
+          {" inside Antigravity CLI, or edit "}
+          <Code>~/.gemini/antigravity-cli/settings.json</Code>
+          {"."}
+        </>
+      }
+    >
+      <KeyValueList
+        items={[
+          [
+            "Mode",
+            e.agentMode ? (
+              <Value key="mode" raw={e.agentMode}>
+                {MEANINGS.antigravityAgentMode[e.agentMode] ?? e.agentMode}
+              </Value>
+            ) : (
+              "Antigravity CLI's built-in default."
+            ),
+          ],
+          [
+            "Tool permission",
+            e.toolPermission ? (
+              <Value key="toolPermission" raw={e.toolPermission}>
+                {MEANINGS.antigravityToolPermission[e.toolPermission] ?? e.toolPermission}
+              </Value>
+            ) : (
+              "Antigravity CLI's built-in default (request-review)."
+            ),
+          ],
+          [
+            "Safeguards",
+            `${e.enableTerminalSandbox ? "Terminal sandbox enabled." : "Terminal sandbox off unless auto mode enables it."}${e.allowNonWorkspaceAccess ? " Non-workspace file access enabled." : ""}`,
+          ],
+          ...(e.projectTrusted !== undefined
+            ? [
+                [
+                  "This project",
+                  e.projectTrusted
+                    ? "Trusted in trustedWorkspaces."
+                    : "Not listed in trustedWorkspaces.",
+                ] as [string, React.ReactNode],
+              ]
+            : []),
+        ]}
+      />
+      <p className="text-xs text-muted-foreground">
+        {
+          "Launch flags (--mode, --sandbox, --dangerously-skip-permissions) and Antigravity desktop app presets override these CLI settings and do not show here."
+        }
+      </p>
+      <div className="space-y-2">
+        <RuleList title="Allowed without asking" rules={e.allow} />
+        <RuleList title="Always asks first" rules={e.ask} />
+        <RuleList title="Never allowed" rules={e.deny} />
+      </div>
+      {errors.length ? (
+        <p className={TONE.danger.text}>
+          {errors.map((s) => `Could not read ${s.path}: ${s.error}`).join(" ")}
+        </p>
+      ) : null}
+    </ToolRow>
+  );
+}
+
 export default async function PermissionsPage() {
   const { permissions, permissionsError, computer, computerError } = await readPermissionsPage();
   const bin = hostInfo().binName;
@@ -630,6 +723,7 @@ export default async function PermissionsPage() {
             <ClaudeRow report={permissions} />
             <CodexRow report={permissions} bin={bin} />
             <CursorRow report={permissions} />
+            <AntigravityRow report={permissions} />
           </>
         ) : null}
       </div>

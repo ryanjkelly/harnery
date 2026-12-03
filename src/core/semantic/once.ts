@@ -327,7 +327,12 @@ function captureReviewCandidateSafely(
 function countEvidenceByHarness(
   evidence: readonly SemanticEvidenceV1[],
 ): Record<SemanticHarness, number> {
-  const counts: Record<SemanticHarness, number> = { "claude-code": 0, codex: 0, cursor: 0 };
+  const counts: Record<SemanticHarness, number> = {
+    "claude-code": 0,
+    codex: 0,
+    cursor: 0,
+    antigravity: 0,
+  };
   for (const item of evidence) counts[item.source_harness] += 1;
   return counts;
 }
@@ -340,6 +345,7 @@ function resolveReaders(
     "claude-code": adapters["claude-code"].discover(now),
     codex: adapters.codex.discover(now),
     cursor: adapters.cursor.discover(now),
+    antigravity: adapters.antigravity.discover(now),
   };
 }
 

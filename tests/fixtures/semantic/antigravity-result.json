@@ -1,0 +1,18 @@
+{
+  "conversation_id": "4e502687-290c-4030-b908-5ed6c68fa5dc",
+  "status": "SUCCESS",
+  "response": "{\"schema_version\":2,\"fixture\":true}\n",
+  "duration_seconds": 3.12,
+  "num_turns": 1,
+  "structured_output": {
+    "schema_version": 2,
+    "fixture": true
+  },
+  "usage": {
+    "input_tokens": 10522,
+    "output_tokens": 354,
+    "thinking_tokens": 329,
+    "cache_read_tokens": 8112,
+    "total_tokens": 10876
+  }
+}

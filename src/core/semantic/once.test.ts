@@ -97,14 +97,16 @@ function fakeAdapters(
     "claude-code": "haiku-4.5",
     codex: "gpt-5.6-luna",
     cursor: "composer-2.5",
+    antigravity: "gemini-4-hydrogen",
   };
   const model: Record<SemanticHarness, string> = {
     "claude-code": "claude-haiku-4-5-20251001",
     codex: "gpt-5.6-luna",
     cursor: "composer-2.5",
+    antigravity: "gemini-4-hydrogen",
   };
   return Object.fromEntries(
-    (["claude-code", "codex", "cursor"] as const).map((harness) => {
+    (["claude-code", "codex", "cursor", "antigravity"] as const).map((harness) => {
       const adapter: SemanticAdapter = {
         route: {
           harness,

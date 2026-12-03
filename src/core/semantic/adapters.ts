@@ -64,6 +64,7 @@ export function createSemanticAdapters(): Record<SemanticHarness, SemanticAdapte
     "claude-code": createAdapter(SEMANTIC_READER_ROUTES["claude-code"]),
     codex: createAdapter(SEMANTIC_READER_ROUTES.codex),
     cursor: createAdapter(SEMANTIC_READER_ROUTES.cursor),
+    antigravity: createAdapter(SEMANTIC_READER_ROUTES.antigravity),
   };
 }
 
@@ -74,6 +75,7 @@ export function discoverSemanticReaders(
     "claude-code": adapters["claude-code"].discover(),
     codex: adapters.codex.discover(),
     cursor: adapters.cursor.discover(),
+    antigravity: adapters.antigravity.discover(),
   };
 }
 
@@ -227,6 +229,25 @@ function buildInvocation(
       ],
     };
   }
+  if (route.harness === "antigravity") {
+    return {
+      args: [
+        "-p",
+        prompt,
+        "--output-format",
+        "json",
+        "--json-schema",
+        JSON.stringify(responseSchema),
+        "--model",
+        route.invocation_model_id,
+        "--effort",
+        "low",
+        "--mode",
+        "plan",
+        "--disable-slash-commands",
+      ],
+    };
+  }
   return {
     args: [
       "-p",
@@ -257,6 +278,7 @@ export function parseSemanticHarnessOutput(
 ): ParsedSemanticHarnessOutput {
   if (harness === "codex") return parseCodexOutput(stdout, outputFileText);
   if (harness === "cursor") return parseCursorOutput(stdout);
+  if (harness === "antigravity") return parseAntigravityOutput(stdout);
   try {
     const envelope = JSON.parse(stdout) as {
       is_error?: boolean;
@@ -340,6 +362,57 @@ function parseCursorOutput(stdout: string): ParsedSemanticHarnessOutput {
     ...(typeof init?.model === "string" ? { executedModelId: init.model } : {}),
     ...(usage ? { usage } : {}),
   };
+}
+
+function parseAntigravityOutput(stdout: string): ParsedSemanticHarnessOutput {
+  try {
+    const envelope = JSON.parse(stdout) as {
+      status?: unknown;
+      error?: unknown;
+      response?: unknown;
+      structured_output?: unknown;
+      model?: unknown;
+      usage?: unknown;
+    };
+    const failedStatus =
+      typeof envelope.status === "string" &&
+      envelope.status.length > 0 &&
+      envelope.status !== "SUCCESS";
+    if (failedStatus || (typeof envelope.error === "string" && envelope.error.length > 0)) {
+      throw new Error(
+        typeof envelope.error === "string" && envelope.error.length > 0
+          ? envelope.error
+          : `harness returned status ${String(envelope.status)}`,
+      );
+    }
+    const structured = envelope.structured_output;
+    const usage = parseAntigravityUsage(envelope.usage);
+    return {
+      text:
+        structured !== undefined
+          ? JSON.stringify(structured)
+          : typeof envelope.response === "string"
+            ? envelope.response
+            : "",
+      ...(typeof envelope.model === "string" ? { executedModelId: envelope.model } : {}),
+      ...(usage ? { usage } : {}),
+    };
+  } catch (error) {
+    if (error instanceof SyntaxError) return { text: stdout };
+    throw error;
+  }
+}
+
+function parseAntigravityUsage(value: unknown): SemanticUsageReceiptV1 | undefined {
+  const usage = objectValue(value);
+  if (!usage) return undefined;
+  return nativeSemanticUsage({
+    input_tokens: usage.input_tokens,
+    cached_input_tokens: usage.cache_read_tokens ?? usage.cached_input_tokens,
+    output_tokens: usage.output_tokens,
+    reasoning_tokens: usage.thinking_tokens ?? usage.reasoning_tokens,
+    total_tokens: usage.total_tokens,
+  });
 }
 
 function parseClaudeUsage(value: unknown): SemanticUsageReceiptV1 | undefined {

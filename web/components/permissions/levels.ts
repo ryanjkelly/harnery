@@ -255,3 +255,88 @@ export function cursorSummary(c: PermissionsReport["cursor"]): ToolSummary {
     raw,
   };
 }
+
+// ------------------------------------------------------------ Antigravity
+
+export function antigravitySummary(a?: PermissionsReport["antigravity"]): ToolSummary {
+  if (!a?.sources.some((s) => s.exists)) {
+    return {
+      level: "Not set up",
+      tone: "neutral",
+      sentence: "Antigravity's command-line agent has no settings on this computer.",
+    };
+  }
+  if (a.sources.some((s) => s.error)) {
+    return {
+      level: "Not read",
+      tone: "danger",
+      sentence: "Antigravity's settings file could not be read.",
+    };
+  }
+  const e = a.effective;
+  const raw = `agentMode: ${e.agentMode ?? "(Antigravity default)"}, toolPermission: ${e.toolPermission ?? "(Antigravity default)"}, sandbox: ${e.enableTerminalSandbox === undefined ? "(Antigravity default)" : e.enableTerminalSandbox ? "on" : "off"}`;
+  if (e.toolPermission === "always-proceed") {
+    return {
+      level: "No limits",
+      tone: "warn",
+      sentence:
+        "Runs commands, web requests and MCP tools without asking unless an ask or deny rule matches.",
+      raw,
+    };
+  }
+  if (e.toolPermission === "strict") {
+    return {
+      level: "Always asks",
+      tone: "neutral",
+      sentence: "Asks before every tool action, including file reads.",
+      raw,
+    };
+  }
+  const byAgentMode: Record<string, Omit<ToolSummary, "raw">> = {
+    default: {
+      level: "Asks first",
+      tone: "neutral",
+      sentence: MEANINGS.antigravityAgentMode.default,
+    },
+    "accept-edits": {
+      level: "Edits freely",
+      tone: "neutral",
+      sentence: MEANINGS.antigravityAgentMode["accept-edits"],
+    },
+    auto: {
+      level: "Decides itself",
+      tone: "neutral",
+      sentence: MEANINGS.antigravityAgentMode.auto,
+    },
+    plan: {
+      level: "Plans only",
+      tone: "neutral",
+      sentence: MEANINGS.antigravityAgentMode.plan,
+    },
+  };
+  if (e.agentMode && byAgentMode[e.agentMode]) {
+    return { ...byAgentMode[e.agentMode], raw };
+  }
+  if (e.toolPermission === "proceed-in-sandbox") {
+    return {
+      level: "Sandboxed",
+      tone: "neutral",
+      sentence: MEANINGS.antigravityToolPermission["proceed-in-sandbox"],
+      raw,
+    };
+  }
+  if (e.toolPermission === "request-review") {
+    return {
+      level: "Asks first",
+      tone: "neutral",
+      sentence: MEANINGS.antigravityToolPermission["request-review"],
+      raw,
+    };
+  }
+  return {
+    level: e.agentMode ?? e.toolPermission ?? "Default",
+    tone: "neutral",
+    sentence: "Uses Antigravity CLI's built-in defaults.",
+    raw,
+  };
+}

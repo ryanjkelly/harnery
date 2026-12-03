@@ -32,7 +32,8 @@ function list(rules: Array<{ rule: string; source: string }>): string {
 }
 
 export function renderPermissionsText(report: PermissionsReport, bin: string): string {
-  const { claude, codex, cursor } = report;
+  const { claude, codex, cursor, antigravity } = report;
+  const agyExists = antigravity.sources.some((s) => s.exists);
   const lines = [
     `Permissions for ${report.projectRoot}`,
     "",
@@ -66,6 +67,16 @@ export function renderPermissionsText(report: PermissionsReport, bin: string): s
     `  allowed: ${list(cursor.effective.allow)}`,
     `  denied: ${list(cursor.effective.deny)}`,
     "",
+    "Antigravity",
+    ...(agyExists
+      ? [
+          `  agent mode: ${antigravity.effective.agentMode ?? "Antigravity default"} · tool permission: ${antigravity.effective.toolPermission ?? "Antigravity default"} · sandbox: ${antigravity.effective.enableTerminalSandbox === undefined ? "Antigravity default" : antigravity.effective.enableTerminalSandbox ? "enabled" : "disabled"} · project: ${antigravity.effective.projectTrusted ? "trusted" : "not trusted"}`,
+          `  allowed without asking: ${list(antigravity.effective.allow)}`,
+          `  always asks: ${list(antigravity.effective.ask)}`,
+          `  never allowed: ${list(antigravity.effective.deny)}`,
+        ]
+      : ["  not set up (no ~/.gemini/antigravity-cli/settings.json found)"]),
+    "",
     "Desktop control approvals on this computer",
     ...(report.desktopApprovals.length
       ? report.desktopApprovals.map(
@@ -87,7 +98,7 @@ export function registerPermissionsCommand(
   program
     .command("permissions")
     .description(
-      "Show what the coding agents on this computer may do: Claude Code, Codex and Cursor permission settings and live desktop-control approvals (read-only)",
+      "Show what the coding agents on this computer may do: Claude Code, Codex, Cursor and Antigravity permission settings and live desktop-control approvals (read-only)",
     )
     .option("--json", "Emit the full report as JSON")
     .option(

@@ -721,7 +721,7 @@ export function registerAgentsCommand(
       "Adapter wiring probe: ppid chain, comm names, pid-map anchor, sample payload paths. " +
         "With --replay-samples, also replays every checked-in sample payload against the live " +
         "adapter in an isolated sandbox to catch adapter / payload-shape drift. " +
-        "Complements heal-events (drift telemetry). Id: claude-code | cursor.",
+        "Complements heal-events (drift telemetry). Id: claude-code | cursor | antigravity.",
     )
     .option("--json", "JSON envelope output")
     .option(
@@ -5119,10 +5119,10 @@ function runAdapterProbe(
   if (opts.json) emit.config({ format: "json" });
 
   const adapter = id.trim();
-  if (adapter !== "claude-code" && adapter !== "cursor") {
+  if (adapter !== "claude-code" && adapter !== "cursor" && adapter !== "antigravity") {
     emit.error({
       code: "bad_adapter",
-      message: "adapter id must be claude-code or cursor",
+      message: "adapter id must be claude-code, cursor, or antigravity",
     });
     process.exit(1);
   }
@@ -5139,17 +5139,18 @@ function runAdapterProbe(
   const subagentDir =
     adapter === "cursor" ? ".harnery/.cursor-subagent-map" : `.harnery/.subagent-map/${adapter}`;
   const sampleDir =
-    adapter === "cursor" ? "docs/api/cursor-hooks/samples" : "docs/api/claude-code-hooks/samples";
-  const dispatchEntry =
     adapter === "cursor"
-      ? "harnery/bin/agent-hook session-start --adapter cursor"
-      : "harnery/bin/agent-hook session-start --adapter claude-code";
+      ? "docs/api/cursor-hooks/samples"
+      : adapter === "antigravity"
+        ? "docs/api/antigravity-hooks/samples"
+        : "docs/api/claude-code-hooks/samples";
+  const dispatchEntry = `harnery/bin/agent-hook session-start --adapter ${adapter}`;
 
   // TS-native probe. The owner + anchor-pid resolution it reports lives in
   // `findAdapterAnchorPid` (core/hooks/cli.ts, the /proc walk mirrored below)
   // and `resolveOwner` here, so the probe reports exactly what the live hot
   // path resolves.
-  const anchorTokens = new Set(["claude", "claude-code", "cursor", "codex"]);
+  const anchorTokens = new Set(["claude", "claude-code", "cursor", "codex", "antigravity", "agy"]);
   const override = process.env.HARNERY_AGENT_COORD_TEST_ANCHOR_PID;
   let anchorPid = override && Number(override) > 0 ? override : "";
   const chainParts: string[] = [];
@@ -5344,6 +5345,8 @@ function replayAdapterSamples(
     SubagentStop: "sub-agent-stop",
     beforeSubmitPrompt: "user-prompt-submit",
     UserPromptSubmit: "user-prompt-submit",
+    PreInvocation: "user-prompt-submit",
+    preInvocation: "user-prompt-submit",
     stop: "stop",
     Stop: "stop",
     stopFailure: "stop-failure",
@@ -5389,6 +5392,9 @@ function replayAdapterSamples(
       payloadObj.cwd = sandbox;
       if (Array.isArray(payloadObj.workspace_roots)) {
         payloadObj.workspace_roots = [sandbox];
+      }
+      if (Array.isArray(payloadObj.workspacePaths)) {
+        payloadObj.workspacePaths = [sandbox];
       }
 
       const subcommand = EVENT_SUBCOMMAND[event] ?? event;
@@ -5463,21 +5469,29 @@ function extractEventAndPayload(
     if (typeof obj.hook_event_name === "string") {
       return { event: obj.hook_event_name, payload: obj };
     }
+    if (typeof obj.hookEventName === "string") {
+      return { event: obj.hookEventName, payload: obj };
+    }
   }
   // Fall back to filename: `before-shell.json` → `beforeShellExecution`?
   // Too lossy; only use exact basenames that match known events.
   const base = filename.replace(/\.json$/, "");
   const fileBasedMap: Record<string, string> = {
     sessionStart: "sessionStart",
+    SessionStart: "SessionStart",
     sessionEnd: "sessionEnd",
     preToolUse: "preToolUse",
+    PreToolUse: "PreToolUse",
     postToolUse: "postToolUse",
+    PostToolUse: "PostToolUse",
     postToolUseFailure: "postToolUseFailure",
     subagentStart: "subagentStart",
     subagentStop: "subagentStop",
     beforeSubmitPrompt: "beforeSubmitPrompt",
+    PreInvocation: "PreInvocation",
     beforeShellExecution: "beforeShellExecution",
     stop: "stop",
+    Stop: "Stop",
   };
   return { event: fileBasedMap[base] ?? null, payload: parsed };
 }

@@ -720,6 +720,7 @@ function semanticHarnessMetrics(
     "claude-code": emptyHarnessMetrics(report.evidence_by_harness["claude-code"]),
     codex: emptyHarnessMetrics(report.evidence_by_harness.codex),
     cursor: emptyHarnessMetrics(report.evidence_by_harness.cursor),
+    antigravity: emptyHarnessMetrics(report.evidence_by_harness.antigravity),
   };
   for (const outcome of report.outcomes) {
     const harness = metrics[outcome.source_harness];

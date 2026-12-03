@@ -132,6 +132,22 @@ export const MEANINGS = {
     disabled: "Cursor's commands run without a sandbox.",
     enabled: "Cursor's commands run in a sandbox.",
   } as Record<string, string>,
+  antigravityAgentMode: {
+    default: "Antigravity asks before editing files and checks commands against its tool policy.",
+    "accept-edits":
+      "Antigravity edits workspace files without asking, and checks commands against its tool policy.",
+    auto: "Antigravity edits workspace files without asking, runs commands in its sandbox, and evaluates commands outside it automatically.",
+    plan: "Antigravity only researches and plans before making changes.",
+  } as Record<string, string>,
+  antigravityToolPermission: {
+    "request-review":
+      "Antigravity asks before write, command, web and MCP tools unless an allow rule covers them.",
+    "proceed-in-sandbox":
+      "Antigravity runs commands inside its sandbox without asking, and asks outside it.",
+    "always-proceed":
+      "Antigravity runs commands, web requests and MCP tools without asking unless an ask or deny rule matches.",
+    strict: "Antigravity asks before every tool action, including file reads.",
+  } as Record<string, string>,
 };
 
 // ------------------------------------------------------------------ changing your own mode

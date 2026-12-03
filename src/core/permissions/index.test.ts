@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import {
   codexProjectKey,
+  readAntigravityPermissions,
   readClaudePermissions,
   readCursorPermissions,
   summarizeCodex,
@@ -147,5 +148,53 @@ describe("Codex", () => {
 
   test("an untrusted project has no trust entry", () => {
     expect(summarizeCodex("/work/new", { config: {} }, { data: [] }).projectTrust).toBeUndefined();
+  });
+});
+
+describe("readAntigravityPermissions", () => {
+  test("reads CLI permission fields and project trust without leaking account details or other paths", () => {
+    write(join(home, ".gemini", "antigravity-cli", "settings.json"), {
+      agentMode: "auto",
+      toolPermission: "proceed-in-sandbox",
+      enableTerminalSandbox: true,
+      allowNonWorkspaceAccess: false,
+      artifactReviewPolicy: "asks-for-review",
+      trustedWorkspaces: [project, "/secret/other-workspace"],
+      permissions: {
+        allow: ["command(git status)"],
+        ask: ["command(git push)"],
+        deny: ["read_file(.credentials)"],
+      },
+      gcp: { projectId: "secret-gcp-project" },
+      model: "gemini-4-neon",
+    });
+    const result = readAntigravityPermissions(project, { home });
+    expect(result.effective).toEqual({
+      agentMode: "auto",
+      toolPermission: "proceed-in-sandbox",
+      enableTerminalSandbox: true,
+      allowNonWorkspaceAccess: false,
+      artifactReviewPolicy: "asks-for-review",
+      projectTrusted: true,
+      allow: [{ rule: "command(git status)", source: "user" }],
+      ask: [{ rule: "command(git push)", source: "user" }],
+      deny: [{ rule: "read_file(.credentials)", source: "user" }],
+    });
+    expect(JSON.stringify(result)).not.toContain("secret-gcp-project");
+    expect(JSON.stringify(result)).not.toContain("other-workspace");
+  });
+
+  test("maps empty string agentMode to default and handles missing files cleanly", () => {
+    const missing = readAntigravityPermissions(project, { home });
+    expect(missing.sources.every((s) => !s.exists && !s.error)).toBe(true);
+    expect(missing.effective.allow).toEqual([]);
+
+    write(join(home, ".gemini", "antigravity-cli", "settings.json"), {
+      agentMode: "",
+      trustedWorkspaces: ["/other"],
+    });
+    const explicitDefault = readAntigravityPermissions(project, { home });
+    expect(explicitDefault.effective.agentMode).toBe("default");
+    expect(explicitDefault.effective.projectTrusted).toBe(false);
   });
 });

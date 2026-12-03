@@ -2,8 +2,8 @@
  * What the coding agents on this computer are allowed to do, read from each
  * tool's own settings: Claude Code's settings files, Codex's effective
  * configuration and hook trust (asked through `codex app-server`), Cursor's
- * CLI configuration, and every live desktop-control approval on this
- * computer. Read-only; it never changes a setting.
+ * CLI configuration, Antigravity CLI's settings, and every live desktop-control
+ * approval on this computer. Read-only; it never changes a setting.
  *
  * Only permission-related fields are read back. Settings files also hold
  * account details, environment variables and tokens; none of those leave
@@ -358,6 +358,113 @@ export function readCodexPermissions(
   });
 }
 
+// ------------------------------------------------------------ Antigravity
+
+export interface AntigravitySource extends SettingsSource {
+  agentMode?: string;
+  toolPermission?: string;
+  enableTerminalSandbox?: boolean;
+  allowNonWorkspaceAccess?: boolean;
+  artifactReviewPolicy?: string;
+  projectTrusted?: boolean;
+  allow: string[];
+  ask: string[];
+  deny: string[];
+}
+
+export interface AntigravityPermissions {
+  sources: AntigravitySource[];
+  effective: {
+    agentMode?: string;
+    toolPermission?: string;
+    enableTerminalSandbox?: boolean;
+    allowNonWorkspaceAccess?: boolean;
+    artifactReviewPolicy?: string;
+    projectTrusted?: boolean;
+    allow: Rule[];
+    ask: Rule[];
+    deny: Rule[];
+  };
+}
+
+/** Normalize a workspace path for trustedWorkspaces comparison across POSIX and Windows. */
+function normalizeWorkspacePath(path: string): string {
+  const cleaned = path
+    .replace(/^\\\\\?\\/, "")
+    .replaceAll("\\", "/")
+    .replace(/\/+$/, "");
+  if (/^[a-zA-Z]:/.test(cleaned)) return cleaned.toLowerCase();
+  return cleaned || "/";
+}
+
+export function readAntigravityPermissions(
+  projectRoot: string,
+  opts: { home?: string } = {},
+): AntigravityPermissions {
+  const files = [
+    {
+      scope: "user",
+      path: join(opts.home ?? homedir(), ".gemini", "antigravity-cli", "settings.json"),
+    },
+  ];
+  const wantProject = normalizeWorkspacePath(resolve(projectRoot));
+  const sources: AntigravitySource[] = files.map(({ scope, path }) => {
+    const read = readJson(path);
+    const v = read.value ?? {};
+    const perms = (v.permissions ?? {}) as Record<string, unknown>;
+    const trusted = strings(v.trustedWorkspaces);
+    // In Antigravity CLI's settings.json schema, `agentMode: ""` explicitly selects
+    // default mode (whereas omitting the key uses the CLI's built-in default).
+    const agentMode =
+      typeof v.agentMode === "string"
+        ? v.agentMode.trim() === ""
+          ? "default"
+          : v.agentMode.trim()
+        : undefined;
+    return {
+      scope,
+      path,
+      exists: read.exists,
+      ...(read.error ? { error: read.error } : {}),
+      ...(agentMode ? { agentMode } : {}),
+      ...(str(v.toolPermission) ? { toolPermission: str(v.toolPermission) } : {}),
+      ...(typeof v.enableTerminalSandbox === "boolean"
+        ? { enableTerminalSandbox: v.enableTerminalSandbox }
+        : {}),
+      ...(typeof v.allowNonWorkspaceAccess === "boolean"
+        ? { allowNonWorkspaceAccess: v.allowNonWorkspaceAccess }
+        : {}),
+      ...(str(v.artifactReviewPolicy) ? { artifactReviewPolicy: str(v.artifactReviewPolicy) } : {}),
+      ...(read.exists && !read.error
+        ? {
+            projectTrusted: trusted.some((entry) => normalizeWorkspacePath(entry) === wantProject),
+          }
+        : {}),
+      allow: strings(perms.allow),
+      ask: strings(perms.ask),
+      deny: strings(perms.deny),
+    };
+  });
+  const effective: AntigravityPermissions["effective"] = {
+    allow: sources.flatMap((s) => s.allow.map((rule) => ({ rule, source: s.scope }))),
+    ask: sources.flatMap((s) => s.ask.map((rule) => ({ rule, source: s.scope }))),
+    deny: sources.flatMap((s) => s.deny.map((rule) => ({ rule, source: s.scope }))),
+  };
+  for (const s of sources) {
+    if (s.agentMode) effective.agentMode = s.agentMode;
+    if (s.toolPermission) effective.toolPermission = s.toolPermission;
+    if (s.enableTerminalSandbox !== undefined) {
+      effective.enableTerminalSandbox = s.enableTerminalSandbox;
+    }
+    if (s.allowNonWorkspaceAccess !== undefined) {
+      effective.allowNonWorkspaceAccess = s.allowNonWorkspaceAccess;
+    }
+    if (s.artifactReviewPolicy) effective.artifactReviewPolicy = s.artifactReviewPolicy;
+    if (s.projectTrusted !== undefined) effective.projectTrusted = s.projectTrusted;
+  }
+  return { sources, effective };
+}
+
 // --------------------------------------------------- desktop approvals
 
 export interface LiveApproval {
@@ -377,6 +484,7 @@ export interface PermissionsReport {
   claude: ClaudePermissions;
   codex: CodexPermissions;
   cursor: CursorPermissions;
+  antigravity: AntigravityPermissions;
   desktopApprovals: LiveApproval[];
 }
 
@@ -395,6 +503,7 @@ export async function collectPermissions(
     claude: readClaudePermissions(root),
     codex,
     cursor: readCursorPermissions(root),
+    antigravity: readAntigravityPermissions(root),
     desktopApprovals: opts.approvals?.() ?? [],
   };
 }

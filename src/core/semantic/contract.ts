@@ -20,8 +20,13 @@ const EventId = Type.String({ pattern: `^evt_${uuidV7Pattern}$` });
 const GenerationId = Type.String({ pattern: `^gen_${uuidV7Pattern}$` });
 const InstanceId = Type.String({ pattern: "^inst_[a-zA-Z0-9._-]{1,128}$" });
 
-export const SEMANTIC_HARNESSES = ["claude-code", "codex", "cursor"] as const;
-export const SEMANTIC_CONFIGURED_MODELS = ["haiku-4.5", "gpt-5.6-luna", "composer-2.5"] as const;
+export const SEMANTIC_HARNESSES = ["claude-code", "codex", "cursor", "antigravity"] as const;
+export const SEMANTIC_CONFIGURED_MODELS = [
+  "haiku-4.5",
+  "gpt-5.6-luna",
+  "composer-2.5",
+  "gemini-4-hydrogen",
+] as const;
 export const SEMANTIC_PHASES = [
   "orienting",
   "researching",

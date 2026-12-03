@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ComputerStatus, PermissionsReport } from "@/lib/permissions";
 import {
+  antigravitySummary,
   claudeBypasses,
   claudeSummary,
   codexSummary,
@@ -118,6 +119,34 @@ describe("tool summaries", () => {
     expect(
       cursorSummary({ sources: [{ ...src[0], exists: false }], effective: { allow: [], deny: [] } })
         .level,
+    ).toBe("Not set up");
+  });
+
+  test("Antigravity: always-proceed is amber, parse error is red, missing is not set up", () => {
+    const src = [{ scope: "user", path: "/x", exists: true, allow: [], ask: [], deny: [] }];
+    expect(
+      antigravitySummary({
+        sources: src,
+        effective: { toolPermission: "always-proceed", allow: [], ask: [], deny: [] },
+      }),
+    ).toMatchObject({ level: "No limits", tone: "warn" });
+    expect(
+      antigravitySummary({
+        sources: src,
+        effective: { agentMode: "auto", allow: [], ask: [], deny: [] },
+      }),
+    ).toMatchObject({ level: "Decides itself", tone: "neutral" });
+    expect(
+      antigravitySummary({
+        sources: [{ ...src[0], error: "bad json" }],
+        effective: { allow: [], ask: [], deny: [] },
+      }),
+    ).toMatchObject({ level: "Not read", tone: "danger" });
+    expect(
+      antigravitySummary({
+        sources: [{ ...src[0], exists: false }],
+        effective: { allow: [], ask: [], deny: [] },
+      }).level,
     ).toBe("Not set up");
   });
 });

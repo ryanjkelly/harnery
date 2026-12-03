@@ -68,4 +68,24 @@ describe("semantic harness usage parsing", () => {
       },
     });
   });
+
+  test("reads Antigravity structured_output and native usage including thinking and cache_read tokens", () => {
+    const parsed = parseSemanticHarnessOutput(
+      "antigravity",
+      readFileSync(join(FIXTURES, "antigravity-result.json"), "utf8"),
+    );
+
+    expect(JSON.parse(parsed.text)).toEqual({ schema_version: 2, fixture: true });
+    expect(parsed.executedModelId).toBeUndefined();
+    expect(parsed.usage).toMatchObject({
+      source: "native",
+      tokens: {
+        input_tokens: { value: 10522, provenance: "native" },
+        cached_input_tokens: { value: 8112, provenance: "native" },
+        output_tokens: { value: 354, provenance: "native" },
+        reasoning_tokens: { value: 329, provenance: "native" },
+        total_tokens: { value: 10876, provenance: "native" },
+      },
+    });
+  });
 });

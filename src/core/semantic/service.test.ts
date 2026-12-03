@@ -254,7 +254,7 @@ describe("semantic service", () => {
           schema_version: 1,
           ledger_genesis_id: "gex_fixture",
           evidence_count: 1,
-          evidence_by_harness: { "claude-code": 0, codex: 1, cursor: 0 },
+          evidence_by_harness: { "claude-code": 0, codex: 1, cursor: 0, antigravity: 0 },
           model_calls: 1,
           cache_hits: 0,
           outcomes: [
@@ -471,7 +471,7 @@ describe("semantic service", () => {
           schema_version: 1,
           ledger_genesis_id: newCursor.genesis_id,
           evidence_count: 1,
-          evidence_by_harness: { "claude-code": 0, codex: 1, cursor: 0 },
+          evidence_by_harness: { "claude-code": 0, codex: 1, cursor: 0, antigravity: 0 },
           model_calls: 0,
           cache_hits: 1,
           outcomes: [],
@@ -558,7 +558,7 @@ describe("semantic service", () => {
           schema_version: 1,
           ledger_genesis_id: "gex_fixture",
           evidence_count: 1,
-          evidence_by_harness: { "claude-code": 0, codex: 1, cursor: 0 },
+          evidence_by_harness: { "claude-code": 0, codex: 1, cursor: 0, antigravity: 0 },
           model_calls: 1,
           cache_hits: 0,
           outcomes: [
@@ -609,7 +609,7 @@ describe("semantic service", () => {
           schema_version: 1,
           ledger_genesis_id: "gex_fixture",
           evidence_count: 1,
-          evidence_by_harness: { "claude-code": 0, codex: 1, cursor: 0 },
+          evidence_by_harness: { "claude-code": 0, codex: 1, cursor: 0, antigravity: 0 },
           model_calls: 0,
           cache_hits: 0,
           outcomes: [
@@ -1127,7 +1127,7 @@ describe("semantic service code changes", () => {
           return {
             schema_version: 1,
             evidence_count: 0,
-            evidence_by_harness: { "claude-code": 0, codex: 0, cursor: 0 },
+            evidence_by_harness: { "claude-code": 0, codex: 0, cursor: 0, antigravity: 0 },
             model_calls: 0,
             cache_hits: 0,
             outcomes: [],

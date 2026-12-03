@@ -27,4 +27,10 @@ export const SEMANTIC_READER_ROUTES: Record<SemanticHarness, SemanticReaderRoute
     configured_model: "composer-2.5",
     invocation_model_id: "composer-2.5",
   },
+  antigravity: {
+    harness: "antigravity",
+    binary: "agy",
+    configured_model: "gemini-4-hydrogen",
+    invocation_model_id: "gemini-4-hydrogen",
+  },
 };

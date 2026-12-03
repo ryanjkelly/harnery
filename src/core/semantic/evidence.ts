@@ -266,7 +266,9 @@ function observedHarness(
 ): SemanticHarness | undefined {
   if (observation.state !== "observed") return undefined;
   const id = observation.value.id;
-  return id === "claude-code" || id === "codex" || id === "cursor" ? id : undefined;
+  return id === "claude-code" || id === "codex" || id === "cursor" || id === "antigravity"
+    ? id
+    : undefined;
 }
 
 function latest<T extends EventV3["event_type"]>(
