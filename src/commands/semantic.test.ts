@@ -49,6 +49,7 @@ describe("semantic command", () => {
         "claude-code": { configured_model: "haiku-4.5" },
         codex: { configured_model: "gpt-5.6-luna" },
         cursor: { configured_model: "composer-2.5" },
+        antigravity: { configured_model: "gemini-4-hydrogen" },
       },
     });
   });
@@ -77,6 +78,7 @@ describe("semantic command", () => {
         { harness: "claude-code", configured_model: "haiku-4.5" },
         { harness: "codex", configured_model: "gpt-5.6-luna" },
         { harness: "cursor", configured_model: "composer-2.5" },
+        { harness: "antigravity", configured_model: "gemini-4-hydrogen" },
       ],
     });
   });
