@@ -283,6 +283,8 @@ function formatPlatformLabel(platform?: string | null): string {
   if (platform === "cursor") return "Cursor";
   if (platform === "codex") return "Codex";
   if (platform === "openclaw") return "OpenClaw";
+  if (platform === "opencode") return "OpenCode";
+  if (platform === "antigravity") return "Antigravity";
   return "CC";
 }
 

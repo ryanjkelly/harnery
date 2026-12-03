@@ -26,8 +26,16 @@
  */
 
 /** Adapter-binary comm names. CC's tool calls descend from `claude`, Codex's
- * from `codex`; matched directly so neither needs the `node` fallback. */
-const PRIMARY_COMM_TOKENS = new Set(["claude", "claude-code", "cursor", "codex"]);
+ * from `codex`, Antigravity's from `antigravity`/`agy`; matched directly so
+ * none of them needs the `node` fallback. */
+const PRIMARY_COMM_TOKENS = new Set([
+  "claude",
+  "claude-code",
+  "cursor",
+  "codex",
+  "antigravity",
+  "agy",
+]);
 
 /**
  * Adapter-exported pid environment variables, in precedence order.

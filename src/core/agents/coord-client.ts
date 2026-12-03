@@ -746,12 +746,20 @@ export function resolveSingleActiveOwner(root: string): string | null {
   return live.size === 1 ? [...live][0]! : null;
 }
 
-function adapterCandidatesFromEnv(): Array<"claude-code" | "codex" | "cursor" | "opencode"> {
+function adapterCandidatesFromEnv(): Array<
+  "claude-code" | "codex" | "cursor" | "opencode" | "antigravity"
+> {
   const value = process.env.HARNERY_AGENT_COORD_PLATFORM?.trim();
-  if (value === "claude-code" || value === "codex" || value === "cursor" || value === "opencode") {
+  if (
+    value === "claude-code" ||
+    value === "codex" ||
+    value === "cursor" ||
+    value === "opencode" ||
+    value === "antigravity"
+  ) {
     return [value];
   }
-  return ["claude-code", "codex", "cursor", "opencode"];
+  return ["claude-code", "codex", "cursor", "opencode", "antigravity"];
 }
 
 function nativeOwnerForV3Instance(root: string, instanceId: string): string {

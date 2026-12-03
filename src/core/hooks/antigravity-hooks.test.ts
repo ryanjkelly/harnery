@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
+import { resolveOwnerBySessionEnvDetailed } from "../agents/coord-client.ts";
 import { sha256V3 } from "../events/v3/canonical.ts";
 import { initializeEventLedgerV3 } from "../events/v3/index.ts";
 import { readHookProducerStateV3 } from "../events/v3/producers/recorder.ts";
@@ -101,31 +102,64 @@ describe("agent-hook --adapter antigravity end-to-end", () => {
       expect(start.json).toEqual({});
     }
 
+    // First PreInvocation of Turn 1: proto3 omits default value 0 on the wire.
     const firstPreInv = runAntigravityHook(
       "user-prompt-submit",
       {
         ...common,
         hookEventName: "PreInvocation",
-        invocationNum: 1,
         lastUserInput: "Run the unit tests",
       },
       agentsDir,
     );
     expect(firstPreInv.status).toBe(0);
 
-    // Mid-turn PreInvocation (invocationNum 2 while turn 1 is open) must be skipped cleanly.
-    const midTurnPreInv = runAntigravityHook(
-      "user-prompt-submit",
-      {
-        ...common,
-        hookEventName: "PreInvocation",
-        invocationNum: 2,
-        lastUserInput: "Run the unit tests",
-      },
-      agentsDir,
-    );
-    expect(midTurnPreInv.status).toBe(0);
-    expect(midTurnPreInv.json).toEqual({});
+    // Mid-turn PreInvocation calls (0-based: invocationNum 1 for the 2nd model
+    // call, 2 for the 3rd) must be skipped cleanly while Turn 1 is still open.
+    for (const invNum of [1, 2]) {
+      const midTurnPreInv = runAntigravityHook(
+        "user-prompt-submit",
+        {
+          ...common,
+          hookEventName: "PreInvocation",
+          invocationNum: invNum,
+          lastUserInput: "Run the unit tests",
+        },
+        agentsDir,
+      );
+      expect(midTurnPreInv.status).toBe(0);
+      expect(midTurnPreInv.json).toEqual({});
+    }
+
+    // Session-env owner resolution must match the live Antigravity V3 producer
+    // when ANTIGRAVITY_CONVERSATION_ID is exported into a run_command shell.
+    const savedEnv = new Map<string, string | undefined>();
+    for (const key of [
+      "HARNERY_AGENT_COORD_SESSION_ID",
+      "HARNERY_AGENT_COORD_PLATFORM",
+      "CLAUDE_CODE_SESSION_ID",
+      "CURSOR_SESSION_ID",
+      "CURSOR_CONVERSATION_ID",
+      "CODEX_SESSION_ID",
+      "CODEX_THREAD_ID",
+      "OPENCODE_SESSION_ID",
+      "ANTIGRAVITY_CONVERSATION_ID",
+    ]) {
+      savedEnv.set(key, process.env[key]);
+      delete process.env[key];
+    }
+    try {
+      process.env.ANTIGRAVITY_CONVERSATION_ID = convId;
+      expect(resolveOwnerBySessionEnvDetailed(root)).toEqual({
+        owner: convId,
+        adapters: ["antigravity"],
+      });
+    } finally {
+      for (const [key, val] of savedEnv) {
+        if (val === undefined) delete process.env[key];
+        else process.env[key] = val;
+      }
+    }
 
     const preTool = runAntigravityHook(
       "pre-tool-use",
@@ -170,18 +204,31 @@ describe("agent-hook --adapter antigravity end-to-end", () => {
     expect(stop.status).toBe(0);
     expect(stop.json).toEqual({ decision: "allow" });
 
-    // Next turn's PreInvocation (even with invocationNum 3) opens Turn 2 now that Turn 1 closed.
+    // Next turn's PreInvocation (omitted/0 invocationNum) opens Turn 2 after Stop closed Turn 1.
     const secondTurnPreInv = runAntigravityHook(
       "user-prompt-submit",
       {
         ...common,
         hookEventName: "PreInvocation",
-        invocationNum: 3,
+        invocationNum: 0,
         lastUserInput: "Now check status",
       },
       agentsDir,
     );
     expect(secondTurnPreInv.status).toBe(0);
+
+    // A fresh user prompt after an interrupted turn (no Stop fired; invocationNum
+    // resets to 0/omitted) still opens a new turn cleanly.
+    const interruptedNextTurn = runAntigravityHook(
+      "user-prompt-submit",
+      {
+        ...common,
+        hookEventName: "PreInvocation",
+        lastUserInput: "Actually do something else",
+      },
+      agentsDir,
+    );
+    expect(interruptedNextTurn.status).toBe(0);
 
     const producerState = readHookProducerStateV3(root, "antigravity", convId);
     expect(producerState?.adapter).toBe("antigravity");
@@ -190,8 +237,8 @@ describe("agent-hook --adapter antigravity end-to-end", () => {
     const events = readLedgerV3(root).events.map((row) => row.event);
     const types = events.map((e) => e.event_type);
     expect(types.filter((t) => t === "session.started")).toHaveLength(1);
-    // Exactly two turns started (mid-turn PreInvocation #2 did not start a duplicate turn).
-    expect(types.filter((t) => t === "turn.started")).toHaveLength(2);
+    // Exactly three turns started (mid-turn PreInvocation #1 and #2 did not open duplicate turns).
+    expect(types.filter((t) => t === "turn.started")).toHaveLength(3);
     expect(types.filter((t) => t === "turn.completed")).toHaveLength(1);
     expect(types.filter((t) => t === "tool.requested")).toHaveLength(1);
     const toolDone = events.find((e) => e.event_type === "tool.completed");

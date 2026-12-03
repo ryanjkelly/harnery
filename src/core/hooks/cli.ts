@@ -966,20 +966,30 @@ async function main(): Promise<number> {
 
   // Antigravity fires PreInvocation before EVERY model call inside a turn
   // (not only once per user prompt), and injected systemMessage steps persist
-  // permanently in conversation history. When a turn is already open and this
-  // is a continuation invocation inside that turn, treat it as a clean no-op
-  // so we never open duplicate turns or repeat prompt-context injections.
+  // permanently in conversation history. Its `invocationNum` is 0-based per
+  // turn (`0`, typically omitted on the wire by proto3 JSON, on the first
+  // model call; `1` on the second; `2` on the third; ...). When a turn is
+  // already open and this is a continuation invocation inside that turn,
+  // treat it as a clean no-op so we never open duplicate turns or repeat
+  // prompt-context injections.
   if (
     adapter === "antigravity" &&
     eventName === "user-prompt-submit" &&
     payload?.hook_event_name === "PreInvocation"
   ) {
-    const invNum = payload.raw.invocationNum;
+    const rawInv = payload.raw.invocationNum;
+    const invNum =
+      typeof rawInv === "number"
+        ? rawInv
+        : typeof rawInv === "string" && /^\d+$/.test(rawInv)
+          ? Number(rawInv)
+          : undefined;
     const producerState = readHookProducerStateV3(coordRoot, adapter, sessionId);
     if (
       producerState?.current_turn_id !== undefined &&
       producerState?.current_turn_span !== undefined &&
-      invNum !== 1
+      invNum !== undefined &&
+      invNum !== 0
     ) {
       appendDebug(coordRoot, {
         ...debugBase,
