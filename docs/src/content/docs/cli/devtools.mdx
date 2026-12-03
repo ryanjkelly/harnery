@@ -1,6 +1,6 @@
 ---
 title: harn devtools
-description: "Every signed-in Claude Code, Codex and Cursor account on this machine, with its plan usage."
+description: "Every signed-in Claude Code, Codex, Cursor and Antigravity account on this machine, with its plan usage."
 sidebar:
   order: 11
 ---
@@ -10,15 +10,17 @@ harn devtools [--tool <name>] [--usage] [--window-days <n>] [--no-api] [--format
 harn devtools doctor [--tool <name>] [--format table|json]
 ```
 
-Reports, in one place, every Claude Code, Codex and Cursor account signed in
-anywhere on this machine, and each account's plan usage: the 5-hour and weekly
-windows, Cursor's billing-cycle percentages, extra-usage or on-demand spend and
-Codex credits. It also shows each tool's session count, last activity and
-windowed token total.
+Reports, in one place, every Claude Code, Codex, Cursor and Antigravity account
+signed in anywhere on this machine, and each account's plan usage: the 5-hour
+and weekly windows, Cursor's billing-cycle percentages, extra-usage or on-demand
+spend and Codex credits. It also shows each tool's session count, last activity
+and windowed token total.
 
-Token strings are never printed or written to the report. Harnery reads access
-tokens only and never refreshes one, because a refresh token rotates on use and
-refreshing it would sign out every running session still holding the old one
+Token strings are never printed or written to the report. Harnery never
+refreshes rotating refresh tokens (Claude Code, Codex), because refreshing one
+would sign out running sessions still holding the old one. For Antigravity's
+1-hour Google access tokens, Harnery falls back to an in-memory exchange using
+Google's non-rotating OAuth2 refresh token without writing to disk
 ([ADR 0273](/decisions/0273-usage-from-every-signed-in-account/)).
 
 ## Where accounts come from
@@ -30,6 +32,7 @@ Discovery reads files only, with no network call:
 | Claude Code | `$CLAUDE_CONFIG_DIR`, `~/.claude`, every `~/.claude*` directory holding `.credentials.json`, and on macOS the Keychain item Claude Code writes (best effort). Email and account id come from the store's `.claude.json` (`~/.claude.json` for the default directory). |
 | Codex | `$CODEX_HOME`, `~/.codex`, every `~/.codex*` directory holding `auth.json`. Identity comes from the `id_token` claims and `account_id`. |
 | Cursor | The CLI's `~/.config/cursor/auth.json` (a JWT) and the IDE's `state.vscdb`. The IDE token is opaque; the user id comes from `cursorAuth/cachedScopedProfile`. |
+| Antigravity | Local Antigravity ACP stores (`~/.gemini/antigravity-acp` and `~/.t3/userdata/providers/antigravity/*/antigravity-acp`) holding `antigravity-oauth-token`. |
 | CLI Proxy API | `claude-*.json` and `codex-*.json` in `~/.cli-proxy-api` and in the `auth-dir` its `config.yaml` names. |
 
 Under WSL the same places under each `/mnt/c/Users/<name>/` are read too, but
@@ -51,13 +54,18 @@ that answers. The account's `source` field names it.
    Claude calls `api.anthropic.com/api/oauth/usage`; Codex calls
    `chatgpt.com/backend-api/wham/usage` with `ChatGPT-Account-Id`; Cursor calls
    `api2.cursor.sh` `DashboardService/GetCurrentPeriodUsage` with a bearer token
-   (CLI token first), then cursor.com's dashboard route with the session cookie.
-2. **`codex-app-server`** (Codex only): `codex app-server` with `CODEX_HOME` set
+   (CLI token first), then cursor.com's dashboard route with the session cookie;
+   Antigravity calls `cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary`
+   and `loadCodeAssist` with `User-Agent: antigravity/hub/<version>`.
+2. **`oauth-refresh`** (Antigravity only): when the 1-hour access token has
+   expired, mints a short-lived in-memory access token via Google's non-rotating
+   OAuth2 refresh token (never written to disk) and queries Cloud Code Assist.
+3. **`codex-app-server`** (Codex only): `codex app-server` with `CODEX_HOME` set
    to the account's store, asked `account/rateLimits/read` over JSON-RPC. Codex
    refreshes its own token here with its own code.
-3. **`cliproxy`**: CLI Proxy's management `api-call`, which makes the vendor
+4. **`cliproxy`**: CLI Proxy's management `api-call`, which makes the vendor
    request with the token the proxy holds for that account.
-4. **`snapshot`** (Codex only): the rate limits the newest local session
+5. **`snapshot`** (Codex only): the rate limits the newest local session
    recorded, shown with its time and marked `stale`. A last-known-good cached
    answer is used instead when it is newer.
 
@@ -142,7 +150,7 @@ signal to review the request builder or the parser. `rate_limited` and
 
 | Flag | Effect |
 | --- | --- |
-| `--tool <name>` | Restrict to a tool (repeatable): `claude-code`, `codex`, `cursor`. Default: all three. |
+| `--tool <name>` | Restrict to a tool (repeatable): `claude-code`, `codex`, `cursor`, `antigravity`. Default: all four. |
 | `--usage` | Force a fresh, cache-bypassing recount of Claude Code's token total (the card already shows it, memoized). |
 | `--window-days <n>` | Window for token totals: only count transcripts / rollouts modified within N days (default 7). |
 | `--no-api` | Skip every network source; accounts show local data only (Codex keeps its snapshot). |

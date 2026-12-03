@@ -62,6 +62,11 @@ const SOURCES: Record<
     sessions: "Chats recorded in Cursor's state.vscdb (composerHeaders).",
     plan: "Stripe membership from Cursor's state.vscdb.",
   },
+  antigravity: {
+    dir: "~/.gemini/antigravity and local Antigravity ACP stores",
+    sessions: "Conversations recorded under each local Antigravity store's brain/.",
+    plan: "Subscription tier reported by Google Cloud Code (e.g. Google AI Pro).",
+  },
 };
 
 export default async function DevtoolsPage() {
@@ -75,7 +80,7 @@ export default async function DevtoolsPage() {
     <PageShell>
       <PageHeader
         title="Tools"
-        description="Coding agents: every Claude Code, Codex, and Cursor account signed in on this machine, with plan details, sign-in state and usage. The at-a-glance view lives on the Usage page."
+        description="Coding agents: every Claude Code, Codex, Cursor, and Antigravity account signed in on this machine, with plan details, sign-in state and usage. The at-a-glance view lives on the Usage page."
       />
 
       {report.error ? (
@@ -84,7 +89,7 @@ export default async function DevtoolsPage() {
         </Notice>
       ) : (
         <Section title="Details">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             {report.tools.map((t) => (
               <ToolCard
                 key={t.tool}

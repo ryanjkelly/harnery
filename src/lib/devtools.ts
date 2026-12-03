@@ -21,11 +21,13 @@ import {
   cliproxyApiCall,
   cursorGlobalVscdb,
   type DevtoolName,
+  decodeJwtClaims,
   discoverStores,
   groupAccounts,
   listCliproxyAuthFiles,
   matchCliproxyEntry,
   numOr,
+  type OAuthRefreshConfig,
   readJson,
   readVscdbItems,
   resolveCliproxyConfigs,
@@ -50,15 +52,17 @@ export type { RecentRate } from "./devtools-history.ts";
 
 /**
  * `devtools`: read the state of the AI coding agents harnery supports —
- * Claude Code, Codex and Cursor — into one uniform status shape: login state,
- * plan/tier, auth expiry, session counts, and quota / rate-limit windows.
+ * Claude Code, Codex, Cursor and Antigravity — into one uniform status shape:
+ * login state, plan/tier, auth expiry, session counts, and quota / rate-limit
+ * windows.
  *
  * Every account signed in anywhere on the machine is reported (ADR 0273):
  * `readDevtools` discovers and groups account stores from local files only,
  * and `enrichFromApi` reads each account's live usage from the first source
- * that answers — the stored token, Codex's own `app-server`, a CLI Proxy API
- * server, and finally the last local snapshot. Token strings are never placed
- * on a report, and no token is ever refreshed here.
+ * that answers — the stored token, an in-memory Google OAuth2 refresh for
+ * Antigravity's non-rotating refresh token, Codex's own `app-server`, a CLI
+ * Proxy API server, and finally the last local snapshot. Token strings are
+ * never placed on a report, and rotating refresh tokens are never refreshed.
  *
  * Pure toolkit tier: depends only on `node:*`, never on `src/core/`.
  */
@@ -148,7 +152,7 @@ export interface ResetGrant {
 }
 
 /** Which source produced an account's usage figures (ADR 0273 §3). */
-export type UsageSource = "direct" | "codex-app-server" | "cliproxy" | "snapshot";
+export type UsageSource = "direct" | "oauth-refresh" | "codex-app-server" | "cliproxy" | "snapshot";
 
 /** One place an account's credential was found (no token). */
 export interface AccountStore {
@@ -240,7 +244,7 @@ export interface DevtoolsReport {
 /** One source's health, from `probeEndpoints` (the `devtools doctor` check). */
 export interface ProbeResult {
   tool: DevtoolName;
-  source: "direct" | "codex-app-server" | "cliproxy";
+  source: "direct" | "oauth-refresh" | "codex-app-server" | "cliproxy";
   endpoint: string;
   /** Client version we put in the request's User-Agent, else null. */
   clientVersion: string | null;
@@ -265,11 +269,11 @@ export interface ReadDevtoolsOpts {
   windowDays?: number;
   /** Clock injection for tests. Default Date.now(). */
   now?: number;
-  /** Restrict to a subset of tools. Default all three. */
+  /** Restrict to a subset of tools. Default all four. */
   only?: readonly DevtoolName[];
 }
 
-const ALL_TOOLS: readonly DevtoolName[] = ["claude-code", "codex", "cursor"];
+const ALL_TOOLS: readonly DevtoolName[] = ["claude-code", "codex", "cursor", "antigravity"];
 
 // ---------------------------------------------------------------------------
 // Cursor API key (Cloud Agents)
@@ -985,6 +989,223 @@ async function fetchCursorApi(
 }
 
 // ---------------------------------------------------------------------------
+// Antigravity usage (Google Cloud Code Assist)
+// ---------------------------------------------------------------------------
+
+const ANTIGRAVITY_LOAD_CODE_ASSIST_URL =
+  "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
+const ANTIGRAVITY_QUOTA_SUMMARY_URL =
+  "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary";
+const ANTIGRAVITY_DEFAULT_PROJECT = "aicode-consumers";
+/** Fallback desktop hub version; `antigravity/hub/<ver>` is required for Gemini buckets. */
+const ANTIGRAVITY_FALLBACK_VERSION = "44.9.1";
+
+function antigravityUserAgent(version: string | null): string {
+  return `antigravity/hub/${version ?? ANTIGRAVITY_FALLBACK_VERSION}`;
+}
+
+function antigravityHeaders(bearer: string, version: string | null): Record<string, string> {
+  return {
+    Authorization: `Bearer ${bearer}`,
+    "Content-Type": "application/json",
+    "User-Agent": antigravityUserAgent(version),
+  };
+}
+
+function antigravityQuotaRequest(
+  bearer: string,
+  projectId: string | null,
+  version: string | null,
+): RequestInit {
+  return {
+    method: "POST",
+    headers: antigravityHeaders(bearer, version),
+    body: JSON.stringify({ project: projectId ?? ANTIGRAVITY_DEFAULT_PROJECT }),
+  };
+}
+
+function antigravityLoadRequest(bearer: string, version: string | null): RequestInit {
+  return {
+    method: "POST",
+    headers: antigravityHeaders(bearer, version),
+    body: JSON.stringify({
+      metadata: {
+        ideType: "ANTIGRAVITY",
+        platform: "PLATFORM_UNSPECIFIED",
+        pluginType: "GEMINI",
+      },
+    }),
+  };
+}
+
+function parseAntigravityMeta(json: unknown): { plan: string | null; project: string | null } {
+  const raw = json as {
+    paidTier?: { name?: unknown } | null;
+    currentTier?: { name?: unknown } | null;
+    cloudaicompanionProject?: unknown;
+  } | null;
+  if (!raw || typeof raw !== "object") return { plan: null, project: null };
+  const plan = strOr(raw.paidTier?.name) ?? strOr(raw.currentTier?.name);
+  const proj =
+    typeof raw.cloudaicompanionProject === "string"
+      ? strOr(raw.cloudaicompanionProject)
+      : strOr((raw.cloudaicompanionProject as { id?: unknown } | null)?.id);
+  return { plan, project: proj };
+}
+
+/**
+ * Parse `retrieveUserQuotaSummary` into quota windows; null on a foreign shape.
+ * Gemini buckets map to `"5h"` / `"weekly"`; third-party pools map to
+ * `"5h · Claude/GPT"` / `"weekly · Claude/GPT"`.
+ */
+function parseAntigravityQuotaSummary(json: unknown): UsageData | null {
+  type Bucket = {
+    bucketId?: unknown;
+    window?: unknown;
+    resetTime?: unknown;
+    remainingFraction?: unknown;
+  };
+  type Group = {
+    displayName?: unknown;
+    buckets?: unknown;
+  };
+  const raw = json as { groups?: unknown } | null;
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.groups)) return null;
+
+  const entries: Array<{ rank: number; quota: QuotaWindow }> = [];
+  for (const g of raw.groups as Group[]) {
+    if (!g || typeof g !== "object" || !Array.isArray(g.buckets)) continue;
+    const groupName = strOr(g.displayName) ?? "";
+    for (const b of g.buckets as Bucket[]) {
+      if (!b || typeof b !== "object") continue;
+      const bucketId = strOr(b.bucketId) ?? "";
+      const rawWin = strOr(b.window);
+      const baseWin =
+        rawWin === "5h" || bucketId.endsWith("-5h")
+          ? "5h"
+          : rawWin === "weekly" || bucketId.endsWith("-weekly")
+            ? "weekly"
+            : (rawWin ?? (bucketId || "quota"));
+      const isGemini = bucketId.startsWith("gemini-") || /^gemini\b/i.test(groupName);
+      const isThirdParty = bucketId.startsWith("3p-") || /claude|gpt/i.test(groupName);
+      const window = isGemini
+        ? baseWin
+        : isThirdParty
+          ? `${baseWin} · Claude/GPT`
+          : groupName
+            ? `${baseWin} · ${groupName}`
+            : baseWin;
+      const rf = numOr(b.remainingFraction);
+      const clamped = rf != null ? Math.max(0, Math.min(1, rf)) : null;
+      const usedPercent = clamped != null ? roundPct((1 - clamped) * 100) : null;
+      const resetsAt = isoOrNull(strOr(b.resetTime) ?? undefined);
+      const rank =
+        (isGemini ? 0 : isThirdParty ? 2 : 4) +
+        (baseWin === "5h" ? 0 : baseWin === "weekly" ? 1 : 2);
+      entries.push({ rank, quota: { window, usedPercent, resetsAt } });
+    }
+  }
+  if (!entries.length) return null;
+  entries.sort((a, b) => a.rank - b.rank);
+  return { quota: entries.map((e) => e.quota) };
+}
+
+/**
+ * Fetch Antigravity's quota summary and (best-effort) plan tier. When the
+ * project id is already known, both calls run in parallel; otherwise
+ * `loadCodeAssist` resolves the project id first.
+ */
+async function fetchAntigravityUsage(
+  bearer: string,
+  projectId: string | null,
+  version: string | null,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<FetchOutcome<UsageData>> {
+  let plan: string | null = null;
+  let proj = projectId;
+  let metaP: Promise<FetchOutcome<unknown>> | null = null;
+  if (proj) {
+    metaP = httpJson(
+      fetchImpl,
+      ANTIGRAVITY_LOAD_CODE_ASSIST_URL,
+      antigravityLoadRequest(bearer, version),
+      timeoutMs,
+    );
+  } else {
+    const meta = await httpJson(
+      fetchImpl,
+      ANTIGRAVITY_LOAD_CODE_ASSIST_URL,
+      antigravityLoadRequest(bearer, version),
+      timeoutMs,
+    );
+    if (meta.kind === "ok") {
+      const m = parseAntigravityMeta(meta.data);
+      plan = m.plan;
+      proj = m.project;
+    }
+  }
+
+  const quota = await parsed(
+    httpJson(
+      fetchImpl,
+      ANTIGRAVITY_QUOTA_SUMMARY_URL,
+      antigravityQuotaRequest(bearer, proj, version),
+      timeoutMs,
+    ),
+    parseAntigravityQuotaSummary,
+  );
+  if (quota.kind !== "ok") return quota;
+  if (metaP) {
+    const meta = await metaP;
+    if (meta.kind === "ok") plan = parseAntigravityMeta(meta.data).plan;
+  }
+  if (plan) quota.data.plan = plan;
+  return quota;
+}
+
+/**
+ * Mint a short-lived in-memory access token via Google's non-rotating OAuth2
+ * refresh token (ADR 0273 amendment). Never writes to disk and checks that any
+ * returned `id_token` email matches the expected account.
+ */
+async function refreshGoogleAccessToken(
+  cfg: OAuthRefreshConfig,
+  expectedEmail: string | null,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<FetchOutcome<string>> {
+  const body = new URLSearchParams({
+    client_id: cfg.clientId,
+    client_secret: cfg.clientSecret,
+    refresh_token: cfg.refreshToken,
+    grant_type: "refresh_token",
+  }).toString();
+  const r = await httpJson(
+    fetchImpl,
+    cfg.tokenUri,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body,
+    },
+    timeoutMs,
+  );
+  if (r.kind !== "ok") return r;
+  const raw = r.data as { access_token?: unknown; id_token?: unknown } | null;
+  const token = strOr(raw?.access_token);
+  if (!token) return { kind: "fail", reason: "token exchange returned no access_token" };
+  const idToken = strOr(raw?.id_token);
+  if (idToken && expectedEmail) {
+    const email = strOr(decodeJwtClaims(idToken)?.email);
+    if (email && email.toLowerCase() !== expectedEmail.toLowerCase()) {
+      return { kind: "fail", reason: "refreshed token belonged to a different account" };
+    }
+  }
+  return { kind: "ok", data: token };
+}
+
+// ---------------------------------------------------------------------------
 // Network enrichment: the per-account source chain (ADR 0273 §3)
 // ---------------------------------------------------------------------------
 
@@ -1115,6 +1336,13 @@ export async function enrichFromApi(
     }
     if (t.tool === "cursor" && primary && primary.usage == null) {
       t.notes.push("Cursor usage unavailable (no usable token answered; sign in to Cursor again)");
+    }
+    if (t.tool === "antigravity" && primary) {
+      if (primary.quota != null) {
+        t.notes = t.notes.filter((n) => !n.includes("server-side via Cloud Code"));
+      } else if (primary.stores.some((s) => s.loggedIn)) {
+        t.notes.push("live usage unavailable (rate-limited or token stale; retries shortly)");
+      }
     }
   }
 
@@ -1292,7 +1520,7 @@ async function resolveAccountUsage(
           () => httpJson(ctx.fetchImpl, CODEX_RESETS_URL, init, ctx.timeoutMs),
         ),
       );
-    } else {
+    } else if (tool === "cursor") {
       ok = await tryOne("direct", label, `cursor-api-usage-${fp}`, () =>
         parsed(
           httpJson(
@@ -1304,8 +1532,50 @@ async function resolveAccountUsage(
           parseCursorUsage,
         ),
       );
+    } else {
+      ok = await tryOne("direct", label, `antigravity-usage-${fp}`, () =>
+        fetchAntigravityUsage(
+          token,
+          s.projectId ?? null,
+          s.clientVersion,
+          ctx.fetchImpl,
+          ctx.timeoutMs,
+        ),
+      );
     }
     if (ok) return done();
+  }
+
+  // Antigravity fallback: mint a short-lived in-memory access token via Google's
+  // non-rotating OAuth2 refresh token (never written back to disk).
+  if (tool === "antigravity") {
+    for (const s of group.stores) {
+      if (!s.oauthRefresh) continue;
+      const cfg = s.oauthRefresh;
+      const fp = tokenFingerprint(cfg.refreshToken);
+      const ok = await tryOne(
+        "oauth-refresh",
+        storeLabel(s),
+        `antigravity-refresh-${fp}`,
+        async () => {
+          const refreshed = await refreshGoogleAccessToken(
+            cfg,
+            group.identity.email,
+            ctx.fetchImpl,
+            ctx.timeoutMs,
+          );
+          if (refreshed.kind !== "ok") return refreshed;
+          return fetchAntigravityUsage(
+            refreshed.data,
+            cfg.projectId,
+            s.clientVersion,
+            ctx.fetchImpl,
+            ctx.timeoutMs,
+          );
+        },
+      );
+      if (ok) return done();
+    }
   }
 
   // Cursor's secondary direct route: the cursor.com session cookie.
@@ -1356,7 +1626,7 @@ async function resolveAccountUsage(
   }
 
   // 3. CLI Proxy management api-call.
-  if (tool !== "cursor") {
+  if (tool !== "cursor" && tool !== "antigravity") {
     if (!ctx.proxies.length) attempts.push("cliproxy: not configured");
     for (const { cfg, listing } of await ctx.listings()) {
       if (!listing.ok) {
@@ -1562,7 +1832,7 @@ export async function probeEndpoints(opts: ProbeOpts = {}): Promise<ProbeResult[
           ),
         );
       }
-    } else {
+    } else if (tool === "cursor") {
       out.push(
         usable?.accessToken
           ? await probeOne(
@@ -1577,6 +1847,77 @@ export async function probeEndpoints(opts: ProbeOpts = {}): Promise<ProbeResult[
             )
           : noCred(tool, "direct", CURSOR_API_USAGE_URL, null, "no unexpired Cursor token found"),
       );
+    } else {
+      const refreshable = stores.find((s) => s.tool === "antigravity" && s.oauthRefresh != null);
+      const clientVer =
+        usable?.clientVersion ?? refreshable?.clientVersion ?? ANTIGRAVITY_FALLBACK_VERSION;
+      if (usable?.accessToken) {
+        out.push(
+          await probeOne(
+            tool,
+            "direct",
+            ANTIGRAVITY_QUOTA_SUMMARY_URL,
+            antigravityQuotaRequest(usable.accessToken, usable.projectId ?? null, clientVer),
+            clientVer,
+            timeoutMs,
+            fetchImpl,
+            (j) => parseAntigravityQuotaSummary(j) != null,
+          ),
+        );
+      } else if (refreshable?.oauthRefresh) {
+        const refreshed = await refreshGoogleAccessToken(
+          refreshable.oauthRefresh,
+          refreshable.identity.email,
+          fetchImpl,
+          timeoutMs,
+        );
+        if (refreshed.kind === "ok") {
+          out.push(
+            await probeOne(
+              tool,
+              "oauth-refresh",
+              ANTIGRAVITY_QUOTA_SUMMARY_URL,
+              antigravityQuotaRequest(
+                refreshed.data,
+                refreshable.oauthRefresh.projectId,
+                clientVer,
+              ),
+              clientVer,
+              timeoutMs,
+              fetchImpl,
+              (j) => parseAntigravityQuotaSummary(j) != null,
+            ),
+          );
+        } else {
+          out.push({
+            tool,
+            source: "oauth-refresh",
+            endpoint: refreshable.oauthRefresh.tokenUri,
+            clientVersion: clientVer,
+            status: null,
+            outcome:
+              refreshed.kind === "cooldown"
+                ? "rate_limited"
+                : /HTTP 40[013]/.test(refreshed.reason)
+                  ? "auth_rejected"
+                  : "unreachable",
+            detail:
+              refreshed.kind === "cooldown"
+                ? `429; retry after ${Math.round(refreshed.retryAfterMs / 1000)}s`
+                : refreshed.reason,
+          });
+        }
+      } else {
+        out.push(
+          noCred(
+            tool,
+            "direct",
+            ANTIGRAVITY_QUOTA_SUMMARY_URL,
+            clientVer,
+            "no usable Antigravity token found",
+          ),
+        );
+      }
     }
 
     // codex app-server
@@ -1603,7 +1944,7 @@ export async function probeEndpoints(opts: ProbeOpts = {}): Promise<ProbeResult[
     }
 
     // CLI Proxy
-    if (tool !== "cursor") {
+    if (tool !== "cursor" && tool !== "antigravity") {
       const endpoint = "CLI Proxy /v0/management/api-call";
       if (!proxies.length) {
         out.push(noCred(tool, "cliproxy", endpoint, null, "no CLI Proxy server configured"));
@@ -1759,6 +2100,7 @@ export function readDevtools(opts: ReadDevtoolsOpts = {}): DevtoolsReport {
     tools.push(readClaudeCode(home, now, usage, windowDays, forTool("claude-code")));
   if (only.includes("codex")) tools.push(readCodex(home, now, windowDays, forTool("codex")));
   if (only.includes("cursor")) tools.push(readCursor(home, now, forTool("cursor")));
+  if (only.includes("antigravity")) tools.push(readAntigravity(home, now, forTool("antigravity")));
 
   return {
     generatedAt: new Date(now).toISOString(),
@@ -2233,6 +2575,62 @@ function readCursor(home: string, _now: number, groups: AccountGroup[]): ToolSta
   status.notes.push(
     "usage + billing come from Cursor's servers (api2.cursor.sh / cursor.com), fetched during the enrichment step",
   );
+  return status;
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity
+// ---------------------------------------------------------------------------
+
+function readAntigravity(home: string, _now: number, groups: AccountGroup[]): ToolStatus {
+  const status: ToolStatus = base("antigravity");
+  const localDirs = [
+    join(home, ".gemini", "antigravity"),
+    join(home, ".gemini", "antigravity-acp"),
+    join(home, ".gemini", "antigravity-ide"),
+  ];
+  status.installed = localDirs.some((d) => existsSync(d)) || groups.length > 0;
+  if (!status.installed) {
+    status.notes.push("Antigravity not found (no ~/.gemini/antigravity or ACP store)");
+    return status;
+  }
+
+  buildAccounts(status, groups);
+  rollUp(status);
+  if (!status.accounts.length) {
+    status.loggedIn = false;
+    status.notes.push("no credential found (not logged in)");
+  }
+
+  // Sessions: per-conversation brain dirs on this side of a WSL machine only.
+  const brainDirs: string[] = [];
+  const seenRoots = new Set<string>();
+  const addBrain = (root: string) => {
+    const r = resolve(root);
+    if (seenRoots.has(r) || onWindowsMount(r)) return;
+    seenRoots.add(r);
+    const brain = join(r, "brain");
+    if (!existsSync(brain)) return;
+    try {
+      for (const e of readdirSync(brain, { withFileTypes: true })) {
+        if (e.isDirectory()) brainDirs.push(join(brain, e.name));
+      }
+    } catch {
+      // unreadable
+    }
+  };
+  for (const g of groups) {
+    for (const s of g.stores) {
+      if (s.storeKind === "antigravity-acp") addBrain(s.path);
+    }
+  }
+  for (const d of localDirs) addBrain(d);
+  status.sessions = brainDirs.length || null;
+  status.lastActivity = latestMtimeIso(brainDirs);
+
+  status.quota = null;
+  status.tokensUsed = null;
+  status.notes.push("live quota (5h/weekly resets) is server-side via Cloud Code");
   return status;
 }
 

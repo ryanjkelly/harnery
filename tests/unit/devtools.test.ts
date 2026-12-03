@@ -54,7 +54,7 @@ afterEach(() => {
 describe("readDevtools — empty home", () => {
   test("all tools report not installed", () => {
     const { tools } = readDevtools({ home, now: NOW });
-    expect(tools).toHaveLength(3);
+    expect(tools).toHaveLength(4);
     for (const t of tools) {
       expect(t.installed).toBe(false);
       expect(t.notes.join(" ")).toContain("not found");

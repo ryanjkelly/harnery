@@ -9,7 +9,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { enrichFromApi, readDevtools, type ToolStatus } from "../../src/lib/devtools.ts";
+import {
+  enrichFromApi,
+  probeEndpoints,
+  readDevtools,
+  type ToolStatus,
+} from "../../src/lib/devtools.ts";
 import {
   type CliproxyConfig,
   discoverStores,
@@ -460,5 +465,225 @@ describe("Cursor", () => {
     await enrichFromApi(report, { home, fetch: fn, cacheTtlMs: 0, cursorKey: null });
     expect(calls[0]?.headers.Authorization).toBe("Bearer opaque-ide-token");
     expect(tool(report.tools, "cursor").accounts[0]?.loggedIn).toBe(true);
+  });
+});
+
+describe("Antigravity", () => {
+  const AGY_QUOTA_OK = {
+    groups: [
+      {
+        displayName: "Gemini Models",
+        buckets: [
+          {
+            bucketId: "gemini-weekly",
+            window: "weekly",
+            remainingFraction: 0.975,
+            resetTime: "2099-01-08T00:00:00Z",
+          },
+          {
+            bucketId: "gemini-5h",
+            window: "5h",
+            remainingFraction: 0.9,
+            resetTime: "2099-01-01T05:00:00Z",
+          },
+        ],
+      },
+      {
+        displayName: "Claude and GPT models",
+        buckets: [
+          { bucketId: "3p-weekly", window: "weekly", remainingFraction: 1 },
+          { bucketId: "3p-5h", window: "5h", remainingFraction: 0.8 },
+        ],
+      },
+    ],
+  };
+  const AGY_META_OK = {
+    cloudaicompanionProject: "aicode-consumers",
+    paidTier: { id: "g1-pro-tier", name: "Google AI Pro" },
+  };
+
+  function seedAgy(
+    rel: string,
+    opts: {
+      email: string;
+      accessToken: string;
+      expiry: string;
+      refreshToken?: string;
+      acp?: { clientId: string; clientSecret: string; staleRefresh?: string; projectId?: string };
+    },
+  ) {
+    write(`${rel}/antigravity-oauth-token`, {
+      token: {
+        access_token: opts.accessToken,
+        token_type: "Bearer",
+        refresh_token: opts.refreshToken ?? "rtok-live",
+        expiry: opts.expiry,
+      },
+      auth_method: "consumer",
+      id_token_email: opts.email,
+    });
+    if (opts.acp) {
+      write(`${rel}/acp_token.json`, {
+        client_id: opts.acp.clientId,
+        client_secret: opts.acp.clientSecret,
+        refresh_token: opts.acp.staleRefresh ?? "rtok-stale-other-account",
+        token_uri: "https://oauth2.googleapis.com/token",
+        project_id: opts.acp.projectId ?? "aicode-consumers",
+      });
+    }
+  }
+
+  test("discovers ACP stores, groups by email, reads live quota + plan with hub User-Agent", async () => {
+    seedAgy(".t3/userdata/providers/antigravity/inst-1/antigravity-acp", {
+      email: "a@example.com",
+      accessToken: "ya29.secret-A",
+      expiry: "2099-01-01T00:00:00.123456789-06:00",
+      acp: { clientId: "cid-1", clientSecret: "csec-secret-1" },
+    });
+    seedAgy(".gemini/antigravity-acp", {
+      email: "a@example.com",
+      accessToken: "ya29.secret-A-dup",
+      expiry: "2099-01-01T00:00:00Z",
+    });
+    seedAgy(".t3/userdata/providers/antigravity/inst-2/antigravity-acp", {
+      email: "b@example.com",
+      accessToken: "ya29.secret-B",
+      expiry: "2099-01-01T00:00:00Z",
+    });
+    write(".gemini/antigravity/version", "44.9.1\n");
+
+    const report = readDevtools({ home, now: NOW, only: ["antigravity"] });
+    const agy = tool(report.tools, "antigravity");
+    expect(agy.installed).toBe(true);
+    expect(agy.accounts).toHaveLength(2);
+    expect(agy.accounts[0]?.email).toBe("a@example.com");
+    expect(agy.accounts[0]?.stores).toHaveLength(2);
+
+    const { fn, calls } = recordingFetch((c) => {
+      if (c.url.includes("retrieveUserQuotaSummary")) return { status: 200, body: AGY_QUOTA_OK };
+      if (c.url.includes("loadCodeAssist")) return { status: 200, body: AGY_META_OK };
+      return { status: 404, body: {} };
+    });
+    await enrichFromApi(report, { home, fetch: fn, cacheTtlMs: 0, cliproxy: [] });
+
+    const acctA = agy.accounts.find((a) => a.email === "a@example.com");
+    expect(acctA?.source).toBe("direct");
+    expect(acctA?.plan).toBe("Google AI Pro");
+    expect(
+      acctA?.quota?.map(({ window, usedPercent, resetsAt }) => ({ window, usedPercent, resetsAt })),
+    ).toEqual([
+      { window: "5h", usedPercent: 10, resetsAt: "2099-01-01T05:00:00.000Z" },
+      { window: "weekly", usedPercent: 2.5, resetsAt: "2099-01-08T00:00:00.000Z" },
+      { window: "5h · Claude/GPT", usedPercent: 20, resetsAt: null },
+      { window: "weekly · Claude/GPT", usedPercent: 0, resetsAt: null },
+    ]);
+    expect(acctA?.quota?.[2]?.recent?.lookbackMs).toBe(90 * 60_000);
+    const quotaCall = calls.find((c) => c.url.includes("retrieveUserQuotaSummary"));
+    expect(quotaCall?.headers["User-Agent"]).toBe("antigravity/hub/44.9.1");
+    expect(JSON.stringify(report)).not.toContain("ya29.secret");
+    expect(JSON.stringify(report)).not.toContain("csec-secret");
+    expect(JSON.stringify(report)).not.toContain("rtok-live");
+  });
+
+  test("expired access token falls back to in-memory Google OAuth2 refresh using oauth-token refresh_token", async () => {
+    seedAgy(".t3/userdata/providers/antigravity/inst-1/antigravity-acp", {
+      email: "a@example.com",
+      accessToken: "ya29.expired",
+      expiry: "2000-01-01T00:00:00Z",
+      refreshToken: "rtok-real-account-a",
+      acp: {
+        clientId: "cid-1",
+        clientSecret: "csec-secret-1",
+        staleRefresh: "rtok-wrong-stale-account",
+      },
+    });
+
+    const { fn, calls } = recordingFetch((c) => {
+      if (c.url === "https://oauth2.googleapis.com/token") {
+        expect(c.body).toContain("refresh_token=rtok-real-account-a");
+        expect(c.body).not.toContain("rtok-wrong-stale-account");
+        return {
+          status: 200,
+          body: {
+            access_token: "ya29.fresh-in-memory",
+            expires_in: 3599,
+            id_token: jwt({ email: "a@example.com" }),
+          },
+        };
+      }
+      if (c.url.includes("retrieveUserQuotaSummary")) {
+        expect(c.headers.Authorization).toBe("Bearer ya29.fresh-in-memory");
+        return { status: 200, body: AGY_QUOTA_OK };
+      }
+      if (c.url.includes("loadCodeAssist")) return { status: 200, body: AGY_META_OK };
+      return { status: 404, body: {} };
+    });
+
+    const report = readDevtools({ home, now: NOW, only: ["antigravity"] });
+    await enrichFromApi(report, { home, fetch: fn, cacheTtlMs: 0, cliproxy: [] });
+    const acct = tool(report.tools, "antigravity").accounts[0];
+    expect(acct?.source).toBe("oauth-refresh");
+    expect(acct?.stale).toBe(false);
+    expect(acct?.plan).toBe("Google AI Pro");
+    expect(acct?.quota?.[0]?.usedPercent).toBe(10);
+    expect(calls.some((c) => c.url === "https://oauth2.googleapis.com/token")).toBe(true);
+    expect(JSON.stringify(report)).not.toContain("ya29.fresh-in-memory");
+    expect(JSON.stringify(report)).not.toContain("rtok-real-account-a");
+  });
+
+  test("rejects in-memory refresh if id_token email mismatches expected account", async () => {
+    seedAgy(".t3/userdata/providers/antigravity/inst-1/antigravity-acp", {
+      email: "a@example.com",
+      accessToken: "ya29.expired",
+      expiry: "2000-01-01T00:00:00Z",
+      refreshToken: "rtok-mismatch",
+      acp: { clientId: "cid-1", clientSecret: "csec-1" },
+    });
+
+    const { fn, calls } = recordingFetch((c) => {
+      if (c.url === "https://oauth2.googleapis.com/token") {
+        return {
+          status: 200,
+          body: {
+            access_token: "ya29.other",
+            id_token: jwt({ email: "someone-else@example.com" }),
+          },
+        };
+      }
+      return { status: 200, body: AGY_QUOTA_OK };
+    });
+
+    const report = readDevtools({ home, now: NOW, only: ["antigravity"] });
+    await enrichFromApi(report, { home, fetch: fn, cacheTtlMs: 0, cliproxy: [] });
+    const acct = tool(report.tools, "antigravity").accounts[0];
+    expect(acct?.quota).toBeNull();
+    expect(acct?.notes.some((n) => n.includes("different account"))).toBe(true);
+    expect(calls.some((c) => c.url.includes("retrieveUserQuotaSummary"))).toBe(false);
+  });
+
+  test("probeEndpoints checks Antigravity direct and oauth-refresh fallback", async () => {
+    seedAgy(".t3/userdata/providers/antigravity/inst-1/antigravity-acp", {
+      email: "a@example.com",
+      accessToken: "ya29.expired",
+      expiry: "2000-01-01T00:00:00Z",
+      refreshToken: "rtok-probe",
+      acp: { clientId: "cid-1", clientSecret: "csec-1" },
+    });
+
+    const { fn } = recordingFetch((c) => {
+      if (c.url === "https://oauth2.googleapis.com/token") {
+        return {
+          status: 200,
+          body: { access_token: "ya29.probed", id_token: jwt({ email: "a@example.com" }) },
+        };
+      }
+      return { status: 200, body: AGY_QUOTA_OK };
+    });
+
+    const results = await probeEndpoints({ home, only: ["antigravity"], fetch: fn, cliproxy: [] });
+    expect(results).toHaveLength(1);
+    expect(results[0]?.tool).toBe("antigravity");
+    expect(results[0]?.source).toBe("oauth-refresh");
+    expect(results[0]?.outcome).toBe("ok");
   });
 });

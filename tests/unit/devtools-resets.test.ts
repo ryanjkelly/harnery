@@ -16,6 +16,7 @@ import {
   recentFor,
   recordSamples,
   type UsageSample,
+  windowDurationMs,
 } from "../../src/lib/devtools-history.ts";
 import { removeDir } from "../helpers/remove-dir.ts";
 
@@ -418,6 +419,7 @@ describe("usage history", () => {
 
   test("lookbacks by window", () => {
     expect(lookbackFor("5h", 5 * HOUR)).toBe(90 * MIN);
+    expect(lookbackFor("5h · Claude/GPT", windowDurationMs("5h · Claude/GPT"))).toBe(90 * MIN);
     expect(lookbackFor("weekly · Fable", 7 * DAY)).toBe(DAY);
     expect(lookbackFor("cursor:api", null)).toBe(3 * DAY);
     expect(lookbackFor("2h", 2 * HOUR)).toBe(30 * MIN);

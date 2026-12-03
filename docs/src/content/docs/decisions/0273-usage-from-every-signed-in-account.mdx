@@ -176,3 +176,43 @@ two or more signed-in accounts, the account with the most room left.
 Rejected: a separate history service or database (a JSON-lines file beside the
 existing cache is enough for one machine), and recording cached reads (they
 would repeat old figures under new times and flatten the rate).
+
+## Amendment 2026-12-03: Antigravity usage and non-rotating Google OAuth2 refresh
+
+**Scope.** `devtools` adds `antigravity` alongside `claude-code`, `codex` and
+`cursor`.
+
+**Discovery.** Local Antigravity ACP stores are discovered under
+`~/.gemini/antigravity-acp` and
+`~/.t3/userdata/providers/antigravity/*/antigravity-acp` (plus the Windows-side
+copies under WSL), grouped by `id_token_email` from `antigravity-oauth-token`.
+The installed Antigravity desktop version is read from its local `version` file
+when present.
+
+**Usage and plan endpoints.** Live figures come from two Google Cloud Code
+Assist `POST` calls on `https://cloudcode-pa.googleapis.com` with
+`User-Agent: antigravity/hub/<version>` (required so the response includes the
+Gemini pool alongside third-party models):
+
+- `v1internal:retrieveUserQuotaSummary` — returns `groups[]` with 5-hour and
+  weekly `remainingFraction` and `resetTime` for Gemini models (`5h`, `weekly`)
+  and third-party Claude/GPT models (`5h · Claude/GPT`, `weekly · Claude/GPT`).
+- `v1internal:loadCodeAssist` — best-effort read of the subscription tier
+  (`paidTier.name`, e.g. `Google AI Pro`) and Cloud Code project id.
+
+**Narrow exception to §4 for Google OAuth2.** Google access tokens expire after
+one hour, so idle or secondary Antigravity accounts would go stale quickly
+without a fallback. Unlike Claude Code and Codex, Google OAuth2 refresh tokens
+are **non-rotating**: exchanging a refresh token for a short-lived access token
+does not invalidate existing refresh or access tokens held by running sessions.
+When `antigravity-oauth-token`'s access token is expired and a sibling
+`acp_token.json` provides OAuth client credentials (`client_id`,
+`client_secret`, and `token_uri` verified to be
+`https://oauth2.googleapis.com/token`), `devtools` exchanges
+`antigravity-oauth-token`'s own `token.refresh_token` in memory (never
+`acp_token.json`'s own refresh token, which may belong to an older login),
+verifies any returned `id_token` email matches the expected account, and uses
+the minted access token only for the current read — never writing back to any
+Antigravity file. The five-minute cache and 429 cooldown apply as usual, and the
+account reports `source: "oauth-refresh"` when this path answers. Rotating
+refresh tokens (Claude Code, Codex) remain strictly untouched.

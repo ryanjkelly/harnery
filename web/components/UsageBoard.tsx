@@ -20,12 +20,17 @@ export const TOOL_LABELS: Record<ToolStatus["tool"], string> = {
   "claude-code": "Claude Code",
   codex: "Codex",
   cursor: "Cursor",
+  antigravity: "Antigravity",
 };
 
 export const SOURCE_LABELS: Record<UsageSource, { label: string; hint: string }> = {
   direct: {
     label: "direct",
     hint: "Read from the vendor's usage endpoint with the account's own stored token.",
+  },
+  "oauth-refresh": {
+    label: "OAuth refresh",
+    hint: "Minted a short-lived in-memory access token via Google's non-rotating refresh token; nothing was written to disk.",
   },
   "codex-app-server": {
     label: "codex app-server",
@@ -103,9 +108,9 @@ export function windowName(window: string): string {
   return w.charAt(0).toUpperCase() + w.slice(1);
 }
 
-/** Window length from its label: "5h", "45m", "3d", "weekly…" (7 days). */
+/** Window length from its label: "5h", "5h · …", "45m", "3d", "weekly…" (7 days). */
 export function windowDuration(window: string): number | null {
-  const m = /^(\d+)\s*(m|h|d)$/.exec(window.trim());
+  const m = /^(\d+)\s*(m|h|d)(?:\s*·|$)/i.exec(window.trim());
   if (m) return Number(m[1]) * (m[2] === "m" ? 60_000 : m[2] === "h" ? HOUR : DAY);
   if (/^weekly/i.test(window)) return 7 * DAY;
   if (/^monthly/i.test(window)) return 30 * DAY;
@@ -128,8 +133,13 @@ export function accountMeters(a: AccountUsage): Meter[] {
   };
   for (const q of a.quota ?? []) {
     const durationMs = windowDuration(q.window);
+    const scoped = q.window.includes("·");
     const slot: Slot =
-      durationMs != null && durationMs < DAY ? 0 : /^weekly$/i.test(q.window) ? 1 : nextExtra();
+      !scoped && durationMs != null && durationMs < DAY
+        ? 0
+        : /^weekly$/i.test(q.window)
+          ? 1
+          : nextExtra();
     out.push({
       label: windowName(q.window),
       left: toLeft(q.usedPercent),

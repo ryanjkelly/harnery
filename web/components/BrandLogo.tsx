@@ -5,7 +5,7 @@
  * themselves remain their owners' trademarks and identify the tools only.
  */
 
-type Brand = "claude-code" | "codex" | "cursor";
+type Brand = "claude-code" | "codex" | "cursor" | "antigravity";
 
 const MARKS: Record<Brand, { paths: string[]; color?: string; evenOdd?: boolean; label: string }> =
   {
@@ -27,6 +27,13 @@ const MARKS: Record<Brand, { paths: string[]; color?: string; evenOdd?: boolean;
       evenOdd: true,
       paths: [
         "M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z",
+      ],
+    },
+    antigravity: {
+      label: "Antigravity",
+      color: "#4285F4",
+      paths: [
+        "M12 1C12.35 6.85 17.15 11.65 23 12C17.15 12.35 12.35 17.15 12 23C11.65 17.15 6.85 12.35 1 12C6.85 11.65 11.65 6.85 12 1Z",
       ],
     },
   };

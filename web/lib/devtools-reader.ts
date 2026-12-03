@@ -69,7 +69,7 @@ export interface ResetGrant {
   unavailableReason: string | null;
 }
 
-export type UsageSource = "direct" | "codex-app-server" | "cliproxy" | "snapshot";
+export type UsageSource = "direct" | "oauth-refresh" | "codex-app-server" | "cliproxy" | "snapshot";
 
 export interface AccountStore {
   kind:
@@ -78,6 +78,7 @@ export interface AccountStore {
     | "codex-home"
     | "cursor-cli"
     | "cursor-ide"
+    | "antigravity-acp"
     | "cliproxy-file";
   path: string;
   loggedIn: boolean;
@@ -108,7 +109,7 @@ export interface AccountUsage {
 }
 
 export interface ToolStatus {
-  tool: "claude-code" | "codex" | "cursor";
+  tool: "claude-code" | "codex" | "cursor" | "antigravity";
   installed: boolean;
   loggedIn: boolean | null;
   account: string | null;

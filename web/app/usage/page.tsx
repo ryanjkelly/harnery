@@ -14,7 +14,7 @@ export default async function UsagePage() {
     <PageShell>
       <PageHeader
         title="Usage"
-        description="How much each Claude Code, Codex, and Cursor account on this machine has left, its pace, and its resets. Plan and sign-in details are on the Tools page."
+        description="How much each Claude Code, Codex, Cursor, and Antigravity account on this machine has left, its pace, and its resets. Plan and sign-in details are on the Tools page."
       />
       {report.error ? (
         <Notice tone="danger" title="Could not read agent usage">

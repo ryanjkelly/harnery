@@ -28,7 +28,7 @@ import { type HelperCommandDeps, registerHelpersCommand } from "./devtools-helpe
  * is configured (`devtools cursor-key set`), it also pulls Cloud Agent activity.
  */
 
-const VALID: readonly DevtoolName[] = ["claude-code", "codex", "cursor"];
+const VALID: readonly DevtoolName[] = ["claude-code", "codex", "cursor", "antigravity"];
 
 interface DevtoolsOpts {
   format: string;
@@ -45,10 +45,10 @@ export function registerDevtoolsCommand(
 ): void {
   const cmd = program
     .command("devtools")
-    .description("Local status of the AI coding agents (Claude Code, Codex, Cursor)")
+    .description("Local status of the AI coding agents (Claude Code, Codex, Cursor, Antigravity)")
     .option(
       "--tool <name>",
-      "Restrict to a tool (repeatable): claude-code | codex | cursor",
+      "Restrict to a tool (repeatable): claude-code | codex | cursor | antigravity",
       collect,
       [],
     )
@@ -110,7 +110,7 @@ function registerDoctorCommand(parent: Command, emit: EmitContext): void {
     .description("Probe each usage source once per tool to detect header/schema drift")
     .option(
       "--tool <name>",
-      "Restrict to a tool (repeatable): claude-code | codex | cursor",
+      "Restrict to a tool (repeatable): claude-code | codex | cursor | antigravity",
       collect,
       [],
     )

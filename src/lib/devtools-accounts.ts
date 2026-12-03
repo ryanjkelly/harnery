@@ -12,14 +12,17 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
 /**
- * Account discovery for `devtools` (ADR 0273): find every Claude Code, Codex
- * and Cursor account signed in anywhere on the machine, group the copies of
- * each account, and expose the access tokens needed to read its plan usage.
+ * Account discovery for `devtools` (ADR 0273): find every Claude Code, Codex,
+ * Cursor and Antigravity account signed in anywhere on the machine, group the
+ * copies of each account, and expose the access tokens needed to read its plan
+ * usage.
  *
  * Discovery reads files only (no network). Tokens stay on the in-memory
  * `StoreCandidate` objects and must never be copied onto a report. Nothing here
- * writes to any tool's store, and nothing here refreshes a token: a token past
- * its expiry is skipped so the caller can fall through to the next source.
+ * writes to any tool's store. Rotating refresh tokens (Claude, Codex) are never
+ * refreshed; Antigravity stores with a non-rotating Google OAuth2 refresh token
+ * expose an in-memory-only refresh config for fallback use when the 1-hour
+ * access token has expired.
  *
  * Also hosts the CLI Proxy API client (configuration resolution, the
  * management `auth-files` listing and `api-call`) and the Codex `app-server`
@@ -29,7 +32,7 @@ import { basename, join, resolve } from "node:path";
  * `bun:sqlite`), never on `src/core/`.
  */
 
-export type DevtoolName = "claude-code" | "codex" | "cursor";
+export type DevtoolName = "claude-code" | "codex" | "cursor" | "antigravity";
 
 export type StoreKind =
   | "claude-dir"
@@ -37,7 +40,20 @@ export type StoreKind =
   | "codex-home"
   | "cursor-cli"
   | "cursor-ide"
+  | "antigravity-acp"
   | "cliproxy-file";
+
+/**
+ * In-memory-only OAuth2 refresh parameters for stores with non-rotating refresh
+ * tokens (Google OAuth2 for Antigravity). Never written to disk or reports.
+ */
+export interface OAuthRefreshConfig {
+  clientId: string;
+  clientSecret: string;
+  refreshToken: string;
+  tokenUri: string;
+  projectId: string | null;
+}
 
 export interface AccountIdentity {
   /** Stable grouping key: `<tool>:<account id>`, else `<tool>:<email>|<org>`, else per store. */
@@ -64,8 +80,12 @@ export interface StoreCandidate {
   /** A credential is present and its refresh window is still open. */
   loggedIn: boolean;
   rateLimitTier: string | null;
-  /** Local client version where the store records one (Cursor IDE). */
+  /** Local client version where the store records one (Cursor IDE, Antigravity). */
   clientVersion: string | null;
+  /** Cloud Code project id for Antigravity stores, when present. */
+  projectId?: string | null;
+  /** In-memory-only Google OAuth2 refresh params for Antigravity, never serialized. */
+  oauthRefresh?: OAuthRefreshConfig | null;
   /** Free-form caveats found while reading the store. */
   notes: string[];
 }
@@ -90,7 +110,7 @@ export interface DiscoverOpts {
   only?: readonly DevtoolName[];
 }
 
-const ALL: readonly DevtoolName[] = ["claude-code", "codex", "cursor"];
+const ALL: readonly DevtoolName[] = ["claude-code", "codex", "cursor", "antigravity"];
 
 /** List every candidate account store without network calls (ADR 0273 §1). */
 export function discoverStores(opts: DiscoverOpts): StoreCandidate[] {
@@ -125,6 +145,7 @@ export function discoverStores(opts: DiscoverOpts): StoreCandidate[] {
   }
   if (only.has("codex")) out.push(...discoverCodex(home, winHomes, env, now));
   if (only.has("cursor")) out.push(...discoverCursor(home, includeHost, now));
+  if (only.has("antigravity")) out.push(...discoverAntigravity(home, winHomes, now));
 
   const proxyDirs = cliproxyAuthDirs(home, winHomes);
   for (const dir of proxyDirs) {
@@ -502,6 +523,122 @@ export function cursorGlobalVscdb(home: string, includeHost = home === homedir()
     }
   }
   return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity (Google Cloud Code / ACP)
+// ---------------------------------------------------------------------------
+
+const GOOGLE_OAUTH_TOKEN_URI = "https://oauth2.googleapis.com/token";
+
+/** Read the installed Antigravity desktop version when present, else null. */
+export function antigravityClientVersion(home: string, winHomes: string[]): string | null {
+  const candidates = [join(home, ".gemini", "antigravity", "version")];
+  for (const h of winHomes) {
+    candidates.push(join(h, "AppData", "Local", "Programs", "Antigravity", "version"));
+  }
+  for (const p of candidates) {
+    try {
+      const v = readFileSync(p, "utf8").trim();
+      if (/^\d+\.\d+(\.\d+)?$/.test(v)) return v;
+    } catch {
+      // absent or unreadable
+    }
+  }
+  return null;
+}
+
+/** Parse an ISO timestamp that may carry Go-style nanosecond fractional digits. */
+function parseIsoMs(raw: string | null): number | null {
+  if (!raw) return null;
+  const normalized = raw.replace(/(\.\d{3})\d+/, "$1");
+  const ms = Date.parse(normalized);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function discoverAntigravity(home: string, winHomes: string[], now: number): StoreCandidate[] {
+  const dirs: string[] = [];
+  const add = (dir: string) => {
+    const r = resolve(dir);
+    if (!dirs.includes(r) && existsSync(join(r, "antigravity-oauth-token"))) dirs.push(r);
+  };
+  for (const h of [home, ...winHomes]) {
+    add(join(h, ".gemini", "antigravity-acp"));
+    const providersRoot = join(h, ".t3", "userdata", "providers", "antigravity");
+    for (const name of safeReaddir(providersRoot).sort()) {
+      add(join(providersRoot, name, "antigravity-acp"));
+    }
+  }
+  if (!dirs.length) return [];
+
+  const version = antigravityClientVersion(home, winHomes);
+  const out: StoreCandidate[] = [];
+  for (const dir of dirs) {
+    const oauth = readJson<{
+      token?: {
+        access_token?: unknown;
+        refresh_token?: unknown;
+        expiry?: unknown;
+      };
+      id_token_email?: unknown;
+    }>(join(dir, "antigravity-oauth-token"));
+    if (!oauth) continue;
+    const accessToken = strOr(oauth.token?.access_token);
+    const refreshToken = strOr(oauth.token?.refresh_token);
+    const expiresAt = parseIsoMs(strOr(oauth.token?.expiry));
+    const email = strOr(oauth.id_token_email);
+    if (!accessToken && !refreshToken && !email) continue;
+
+    // Sibling `acp_token.json` carries the OAuth client credentials + project id.
+    // Never use `acp_token.json`'s own `refresh_token` — it may belong to an older
+    // login; always pair its client id/secret with `antigravity-oauth-token`'s
+    // `token.refresh_token`.
+    const acp = readJson<{
+      client_id?: unknown;
+      client_secret?: unknown;
+      token_uri?: unknown;
+      project_id?: unknown;
+    }>(join(dir, "acp_token.json"));
+    const projectId = strOr(acp?.project_id);
+    const clientId = strOr(acp?.client_id);
+    const clientSecret = strOr(acp?.client_secret);
+    const rawTokenUri = strOr(acp?.token_uri) ?? GOOGLE_OAUTH_TOKEN_URI;
+    const tokenUri = rawTokenUri === GOOGLE_OAUTH_TOKEN_URI ? rawTokenUri : null;
+    const oauthRefresh: OAuthRefreshConfig | null =
+      refreshToken && clientId && clientSecret && tokenUri
+        ? { clientId, clientSecret, refreshToken, tokenUri, projectId }
+        : null;
+
+    const liveAccess = Boolean(accessToken && (expiresAt == null || expiresAt > now));
+    const loggedIn = liveAccess || Boolean(refreshToken);
+    const notes: string[] = [];
+    if (!accessToken && !refreshToken) notes.push(`${dir}: signed out`);
+    else if (!liveAccess && loggedIn && !oauthRefresh) {
+      notes.push("access token expired; Antigravity refreshes it on next use");
+    }
+
+    out.push({
+      tool: "antigravity",
+      storeKind: "antigravity-acp",
+      path: dir,
+      identity: {
+        key: identityKey("antigravity", null, email, null, dir),
+        email,
+        accountId: null,
+        org: null,
+        plan: null,
+      },
+      accessToken,
+      expiresAt,
+      loggedIn,
+      rateLimitTier: null,
+      clientVersion: version,
+      projectId,
+      oauthRefresh,
+      notes,
+    });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
