@@ -1,13 +1,18 @@
 import { writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import type { Command } from "commander";
 import type { EmitContext, HarneryProgramContext } from "../commander.ts";
 import { resolveUserAgent } from "../lib/browser/user-agent.js";
 import { CookieJar } from "../lib/cookies/index.ts";
 import {
+  assessBlockedResponse,
+  type BlockedResponse,
   createImpersonateTransport,
   DEFAULT_IMPERSONATE_PROFILE,
+  decodeTextBody,
+  detectBinaryContent,
   fetchWithJar,
 } from "../lib/http/index.ts";
 import { commandPaceGate } from "../lib/pace/index.ts";
@@ -26,6 +31,17 @@ import {
  */
 
 const DEFAULT_STORE = resolve(homedir(), ".cache", "harnery", "cookies.json");
+
+/** A refusal with a stable error code and a next-step hint. */
+class FetchRefusal extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly hint?: string,
+  ) {
+    super(message);
+  }
+}
 
 interface FetchOpts {
   method: string;
@@ -83,7 +99,9 @@ export function registerFetchCommand(
     )
     .option(
       "--read",
-      "Extract HTML response to clean markdown and flag scripted pages that appear to need browser rendering",
+      "Extract HTML response to clean markdown and flag scripted pages that appear to need browser rendering. " +
+        "Fails (exit 1) on binary bodies (PDF, office files, images, archives), bot challenges, and HTTP 4xx/5xx; " +
+        "--json still prints the response with a `blocked` field.",
     )
     .option("--selector <css>", "CSS selector for --read extraction (bypasses Readability)")
     .option(
@@ -101,6 +119,14 @@ export function registerFetchCommand(
       try {
         await runFetch(url, opts, emit, context, binName);
       } catch (err: unknown) {
+        if (err instanceof FetchRefusal) {
+          emit.error({
+            code: err.code,
+            message: err.message,
+            ...(err.hint ? { hint: err.hint } : {}),
+          });
+          process.exit(1);
+        }
         const msg = err instanceof Error ? err.message : String(err);
         emit.error({ code: "fetch_error", message: msg });
         process.exit(1);
@@ -190,12 +216,42 @@ async function runFetch(
   }
 
   if (opts.read) {
-    const rawText = new TextDecoder().decode(result.body);
-    const contentType = (result.headers["content-type"] ?? "").toLowerCase();
+    const pageUrl = result.url || url;
+    const contentType = result.headers["content-type"] ?? "";
+    const bytes = decodeContentEncoding(result.body, result.headers["content-encoding"]);
+    const binary = detectBinaryContent(bytes, contentType);
+    if (binary) {
+      const why =
+        binary.evidence === "magic" ? "by its leading bytes" : `Content-Type: ${contentType}`;
+      throw new FetchRefusal(
+        "binary_content",
+        `${pageUrl} returned a ${binary.kind} (${why}); --read converts only HTML and text.`,
+        `Save the file with \`${binName} fetch ${pageUrl} -o file.${binary.extension}\` and open it with a tool for that format.`,
+      );
+    }
+    const rawText = decodeTextBody(bytes, contentType).text;
+    const normalizedType = contentType.toLowerCase();
     const isHtml =
-      !contentType ||
-      contentType.includes("text/html") ||
-      contentType.includes("application/xhtml+xml");
+      !normalizedType ||
+      normalizedType.includes("text/html") ||
+      normalizedType.includes("application/xhtml+xml");
+    const blocked = assessBlockedResponse({
+      status: result.status,
+      headers: result.headers,
+      body: isHtml ? rawText : "",
+    });
+    const blockedHint = blocked ? blockedNextStep(blocked, pageUrl, binName) : undefined;
+    if (blocked && !opts.json) {
+      if (opts.status) emit.log(`${result.status} ${result.statusText}  ${result.url}`, "info");
+      if (opts.headers) {
+        for (const [k, v] of Object.entries(result.headers)) emit.log(`${k}: ${v}`, "info");
+      }
+      throw new FetchRefusal(
+        blocked.kind === "bot-challenge" ? "fetch_blocked" : "fetch_http_error",
+        `${blocked.reason}; the body was not printed as page content (${pageUrl}).`,
+        blockedHint,
+      );
+    }
 
     let bodyOut = rawText;
     let title: string | null = null;
@@ -203,7 +259,6 @@ async function runFetch(
     let escalationHint: string | undefined;
 
     if (isHtml && rawText.trim()) {
-      const pageUrl = result.url || url;
       const query = opts.query?.trim();
       const maxChars =
         opts.maxChars !== undefined ? Number.parseInt(opts.maxChars, 10) : query ? 4_000 : 100_000;
@@ -234,6 +289,9 @@ async function runFetch(
           escalationHint =
             `Page has scripts and no extractable main content (${assessment.pageLinks} links) and likely needs JavaScript rendering; ` +
             `retry with \`${binName} webview ${pageUrl}\` or \`${binName} browse ${pageUrl} --html | ${binName} read -\`.`;
+        } else if (blocked) {
+          // --json on a blocked page: keep the raw body for inspection.
+          bodyOut = rawText;
         } else {
           throw err;
         }
@@ -247,7 +305,9 @@ async function runFetch(
         title,
         sparseScripted,
         ...(escalationHint ? { escalationHint } : {}),
+        ...(blocked ? { blocked: { ...blocked, hint: blockedHint } } : {}),
       });
+      if (blocked) emit.setExitCode(1);
       return;
     }
     if (opts.status) {
@@ -272,7 +332,10 @@ async function runFetch(
   }
 
   if (opts.json) {
-    emit.data({ ...result, body: new TextDecoder().decode(result.body) });
+    emit.data({
+      ...result,
+      body: decodeTextBody(result.body, result.headers["content-type"]).text,
+    });
     return;
   }
   if (opts.status) {
@@ -294,7 +357,7 @@ async function runFetch(
   } else {
     // Text destinations decode at the presentation boundary. File output
     // above keeps the response bytes intact regardless of MIME type.
-    emit.text(new TextDecoder().decode(result.body));
+    emit.text(decodeTextBody(result.body, result.headers["content-type"]).text);
   }
 
   if (jar && result.cookiesSaved > 0) {
@@ -303,4 +366,47 @@ async function runFetch(
       "info",
     );
   }
+}
+
+/** Next step for a blocked --read response. Never escalates on its own. */
+function blockedNextStep(blocked: BlockedResponse, pageUrl: string, binName: string): string {
+  const inspect = `add --json to inspect the status and body`;
+  switch (blocked.kind) {
+    case "bot-challenge":
+      return (
+        `The page needs a real browser; retry with \`${binName} browse ${pageUrl}\` ` +
+        `or \`${binName} browse ${pageUrl} --html | ${binName} read -\`.`
+      );
+    case "auth":
+      return (
+        `If the page needs a signed-in session, sign in with \`${binName} browse --login ${pageUrl}\` ` +
+        `so cookies reach the shared jar, then retry; or ${inspect}.`
+      );
+    case "rate-limit":
+      return `Wait before retrying this site; ${inspect}.`;
+    case "not-found":
+      return `Check the URL; ${inspect}.`;
+    case "server-error":
+      return `Retry later; ${inspect}.`;
+    default:
+      return `Check the request; ${inspect}.`;
+  }
+}
+
+/**
+ * Byte-mode fetches ask for identity encoding, but a server may compress
+ * anyway. Undo gzip, deflate, or brotli so --read sees the document; any
+ * other encoding, or a body that fails to decompress, passes through as is.
+ */
+function decodeContentEncoding(body: Uint8Array, encoding: string | undefined): Uint8Array {
+  const enc = (encoding ?? "").trim().toLowerCase();
+  if (!enc || enc === "identity" || body.byteLength === 0) return body;
+  try {
+    if (enc === "gzip" || enc === "x-gzip") return new Uint8Array(gunzipSync(body));
+    if (enc === "deflate") return new Uint8Array(inflateSync(body));
+    if (enc === "br") return new Uint8Array(brotliDecompressSync(body));
+  } catch {
+    return body;
+  }
+  return body;
 }

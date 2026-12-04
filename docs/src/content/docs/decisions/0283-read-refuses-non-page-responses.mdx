@@ -1,0 +1,79 @@
+---
+title: "0283: Reading refuses responses that are not page content"
+description: "ADR: `fetch --read` and `read` refuse binary bodies instead of converting them, report bot challenges and HTTP errors with exit code 1 instead of printing them as content, and never open a browser on their own."
+---
+
+**Status:** accepted (2026-12-04) · **Scope:** `harn fetch --read`, `harn read`, `lib/http` (`detectBinaryContent`, `decodeTextBody`, `assessBlockedResponse`), `lib/readability`
+
+## Context
+
+`fetch --read` and `read` exist so an agent can turn a URL or an HTML file
+into markdown it can reason about. Until now they treated every response as a
+page. A PDF printed as a screen of binary garbage, a bot challenge page came
+back as a few lines of "verify you are human" text, and a 404 or 500 error page
+was extracted as if it were the article. Each of these exited 0, so an agent
+or script had no signal that what it read was not the page it asked for, and
+binary output wasted its context window. Bodies in another charset were also
+decoded as UTF-8, which turned accented text into replacement characters.
+
+## Decision
+
+1. **Refuse binary input; do not convert it.** Both commands identify binary
+   bodies by their leading bytes (PDF, ZIP and the Office formats built on it,
+   legacy OLE2 Office files, gzip, common image formats, and other archives),
+   then by `Content-Type` when the body does not look like text. They fail with
+   the `binary_content` error code, name the type, and point at the next step:
+   `fetch -o file.<ext>` and a tool for that format. Text, JSON, markdown, XML,
+   and SVG pass through unchanged.
+2. **Report blocked pages; never escalate on our own.** `fetch --read`
+   classifies a bot challenge (challenge header, challenge page title, or
+   challenge script markers, on any status) as `fetch_blocked` and any HTTP
+   status of 400 or more as `fetch_http_error`. The hint names
+   `<bin> browse <url>` (or `browse --login` for 401 and 403) as the next step.
+   The command does not open a browser itself.
+3. **Exit-code policy.** A blocked or failed page exits with code 1. In text
+   mode the body is not printed to stdout, so a pipeline cannot mistake an
+   error page for content. With `--json`, the full result still prints,
+   including `status`, the extracted or raw `body`, and a `blocked` object with
+   `kind`, `status`, `reason`, and `hint`, and the exit code is still 1. A 404
+   follows the same rule as any other 4xx: an agent that asked to read a page
+   did not get it, and `--json` keeps the error page available to scripts that
+   want it.
+4. **Decode text by its declared charset.** Byte-order mark, then the
+   `Content-Type` `charset`, then a `<meta charset>` or
+   `<meta http-equiv="content-type">` sniff of the first 2 KB of HTML or XML,
+   then UTF-8. An unknown label falls through to the next source. The HTTP
+   client's text mode uses the same decoder.
+5. **Smaller extraction fixes in the same pass.** Inline base64 images are cut
+   before parsing and replaced by their alt text, so one embedded image cannot
+   spend the character budget. `<img srcset>` points `src` at its largest
+   candidate. When Readability finds no article, a fallback removes page chrome
+   from the body while keeping main-content landmarks; a page with no readable
+   text left still fails, and the scripted-shell escalation hint still applies.
+
+## Alternatives considered
+
+- **Bundle PDF and Office converters.** Rejected: they are heavy
+  dependencies for a toolkit command, they pull native or WASM code into every
+  install, and each format has dedicated tools that do the job better. A clear
+  refusal costs the caller one extra step.
+- **Open a browser automatically on a challenge.** Rejected: a browser launch
+  is slow, uses a shared resource, and may run under a signed-in profile. The
+  caller should choose it, and the hint makes that one command.
+- **Warn on stderr but keep printing the body with exit code 0.** Rejected:
+  agents and pipelines read stdout and the exit code, not warnings, so the
+  error page would still be treated as the article.
+- **Treat 404 as success and print the body.** Rejected: a missing page is the
+  most common way a read fails silently. `--json` covers callers that want the
+  404 body.
+
+## Consequences
+
+- Scripts that ran `fetch --read` against URLs answering 4xx or 5xx and relied
+  on exit code 0 now see exit code 1; they can add `--json` to read the status
+  and body.
+- Plain `fetch` without `--read` keeps its behavior: it prints any body and
+  exits 0 for any HTTP status. Only its text decoding changed.
+- Challenge detection uses generic markers. A challenge vendor that changes
+  its markup can slip through; it then falls back to the existing sparse
+  scripted page hint.

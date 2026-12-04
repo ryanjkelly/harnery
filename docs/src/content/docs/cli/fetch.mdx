@@ -26,7 +26,7 @@ An HTTP request that writes the response body to stdout and speaks to the **shar
 | `--timeout <ms>` | Request timeout in milliseconds. Default `30000`. |
 | `--impersonate` | Mimic a browser TLS and HTTP/2 fingerprint (default profile: `safari`) using the built-in `wreq-js` transport. |
 | `--impersonate-profile <profile>` | Choose a browser TLS fingerprint profile (implies `--impersonate`, for example `safari`, `chrome`, `firefox`, or `edge`). |
-| `--read` | Extract an HTML response to clean markdown and warn when a scripted page looks sparse enough to need a real browser. |
+| `--read` | Extract an HTML response to clean markdown and warn when a scripted page looks sparse enough to need a real browser. Fails with exit code 1 on a binary body, a bot challenge, or an HTTP error status; see [Reading pages](#reading-pages). |
 | `--selector <css>` | CSS selector for `--read` extraction (bypasses Readability). |
 | `--query <terms>` | With `--read`, return only passages matching these query terms within `--max-chars` (default `4000`). |
 | `--max-chars <n>` | Character budget for `--read` (`0` disables; defaults to `100000`, or `4000` with `--query`). |
@@ -52,7 +52,23 @@ A redirect within the same origin keeps every header you passed. A redirect to a
 
 ## Output
 
-The body goes to stdout by default. With `--output`, Harnery writes the HTTP representation bytes exactly as received, before content decoding, regardless of the file extension or `Content-Type`. Byte-mode requests ask the server for identity encoding and do not automatically decompress a response that still carries `Content-Encoding`, so `--headers` continues to describe the saved file. The Bun runtime supports this directly. The Node fallback fails instead of saving altered bytes if a server ignores the identity request and returns content-encoded data. Stdout and `--json` decode the body as UTF-8 text, so use `--output` for binary files and text in another encoding. `--json` emits the whole `FetchResult` (`{ status, statusText, url, headers, body, cookiesSaved }`) as a single JSON object. When cookies are saved back to the jar, a note is logged to stderr.
+The body goes to stdout by default. With `--output`, Harnery writes the HTTP representation bytes exactly as received, before content decoding, regardless of the file extension or `Content-Type`. Byte-mode requests ask the server for identity encoding and do not automatically decompress a response that still carries `Content-Encoding`, so `--headers` continues to describe the saved file. The Bun runtime supports this directly. The Node fallback fails instead of saving altered bytes if a server ignores the identity request and returns content-encoded data. Stdout and `--json` decode the body as text using the `charset` in `Content-Type`, then a `<meta charset>` or `<meta http-equiv="content-type">` declaration in the first 2 KB of an HTML or XML body, then UTF-8; an unknown label falls back to UTF-8. Use `--output` for binary files. `--json` emits the whole `FetchResult` (`{ status, statusText, url, headers, body, cookiesSaved }`) as a single JSON object. When cookies are saved back to the jar, a note is logged to stderr.
+
+## Reading pages
+
+`--read` turns an HTML response into markdown, using the same extraction as [`harn read`](/cli/read/). Text, JSON, markdown, and XML responses pass through unchanged. A response that is not page content stops the run with exit code 1 and an error on stderr instead of printing the body:
+
+| Response | Error code | What `--read` does |
+| --- | --- | --- |
+| PDF, Word, Excel, PowerPoint, ZIP, gzip, image, audio, or video body | `binary_content` | Refuses, naming the type, and suggests saving it with `-o file.<ext>`. The leading bytes decide first, so a PDF served as `text/html` is still refused. A binary `Content-Type` alone refuses only when the body does not look like text. |
+| Bot challenge (`cf-mitigated: challenge`, a challenge title such as "Just a moment...", or challenge script markers), on any status | `fetch_blocked` | Refuses and names `harn browse <url>` as the next step. It never opens a browser on its own. |
+| HTTP 401 or 403 | `fetch_http_error` | Refuses and suggests signing in with `harn browse --login <url>` so cookies reach the shared jar. |
+| HTTP 429 | `fetch_http_error` | Refuses and quotes `Retry-After` when the server sent one. |
+| Any other HTTP 4xx (including 404) or 5xx | `fetch_http_error` | Refuses; add `--json` to inspect the body. |
+
+With `--json`, a blocked or failed page still prints the whole result, including `status` and the extracted (or raw) `body`, plus a `blocked` object (`{ kind, status, reason, hint }`), and the process exits with code 1. Scripts can read the status and body while the exit code still marks the failure. Binary bodies are refused in `--json` mode too.
+
+A server that compresses a byte-mode response despite the identity request is decompressed (gzip, deflate, or brotli) before `--read` inspects it.
 
 ## Examples
 
@@ -74,4 +90,7 @@ harn fetch https://example.com --no-cookies --json
 
 # Save a binary response to a file
 harn fetch https://example.com/image.png -o /path/to/image.png
+
+# Read a page as markdown; exits 1 on a challenge, an HTTP error, or a PDF
+harn fetch https://example.com/article --read
 ```

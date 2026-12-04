@@ -6,6 +6,7 @@ import {
   type ExtraCookies,
   violatesCookiePrefix,
 } from "../cookies/index.ts";
+import { decodeTextBody } from "./content.ts";
 
 /**
  * Simple cookie-aware HTTP client.
@@ -245,7 +246,9 @@ async function fetchOnce<TResponseType extends FetchResponseType = "text">(
       }
     }
     const body =
-      opts.responseType === "bytes" ? response.body : new TextDecoder().decode(response.body);
+      opts.responseType === "bytes"
+        ? response.body
+        : decodeTextBody(response.body, response.headers["content-type"]).text;
     return {
       status: response.status,
       statusText: response.statusText,
@@ -303,10 +306,11 @@ async function fetchOnce<TResponseType extends FetchResponseType = "text">(
     headerObj[key] = value;
   });
 
+  // Text mode honours the declared charset (header, then HTML meta sniff)
+  // instead of Response.text(), which always decodes as UTF-8.
+  const bytes = new Uint8Array(await response.arrayBuffer());
   const body =
-    opts.responseType === "bytes"
-      ? new Uint8Array(await response.arrayBuffer())
-      : await response.text();
+    opts.responseType === "bytes" ? bytes : decodeTextBody(bytes, headerObj["content-type"]).text;
 
   return {
     status: response.status,

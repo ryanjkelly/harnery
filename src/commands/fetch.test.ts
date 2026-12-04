@@ -19,16 +19,19 @@ function captureEmit(): {
   files: Array<{ path: string; summary: Record<string, unknown> }>;
   text: string[];
   logs: Array<{ msg: string; level?: string }>;
+  exitCodes: number[];
 } {
   const data: unknown[] = [];
   const files: Array<{ path: string; summary: Record<string, unknown> }> = [];
   const text: string[] = [];
   const logs: Array<{ msg: string; level?: string }> = [];
+  const exitCodes: number[] = [];
   return {
     data,
     files,
     text,
     logs,
+    exitCodes,
     emit: {
       config: () => {},
       data: (payload) => data.push(payload),
@@ -39,7 +42,7 @@ function captureEmit(): {
         throw error;
       },
       log: (msg, level) => logs.push({ msg, level }),
-      setExitCode: () => {},
+      setExitCode: (n) => exitCodes.push(n),
     },
   };
 }
@@ -389,5 +392,118 @@ describe("fetch command --read and sparseScripted escalation", () => {
         { from: "user" },
       ),
     ).rejects.toMatchObject({ code: "fetch_error", message: expect.stringContaining("--output") });
+  });
+});
+
+describe("fetch command --read refusals and decoding", () => {
+  const run = (emit: EmitContext, args: string[]) =>
+    createHarneryProgram({ binName: "mycli", emit }).parseAsync(
+      ["fetch", ...args, "--read", "--no-cookies", "--no-pace"],
+      { from: "user" },
+    );
+
+  test("refuses a PDF body with a save-to-file hint and prints nothing", async () => {
+    globalThis.fetch = (async () =>
+      new Response(new TextEncoder().encode("%PDF-1.7\n%\xe2\xe3\n1 0 obj"), {
+        headers: { "content-type": "application/pdf" },
+      })) as unknown as typeof fetch;
+    const captured = captureEmit();
+    await expect(run(captured.emit, ["https://example.com/report.pdf"])).rejects.toMatchObject({
+      code: "binary_content",
+      message: expect.stringContaining("PDF document"),
+      hint: expect.stringContaining("mycli fetch https://example.com/report.pdf -o file.pdf"),
+    });
+    expect(captured.text).toEqual([]);
+  });
+
+  test("refuses a ZIP-based office file even when mislabeled as HTML", async () => {
+    globalThis.fetch = (async () =>
+      new Response(Uint8Array.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00]), {
+        headers: { "content-type": "text/html" },
+      })) as unknown as typeof fetch;
+    const captured = captureEmit();
+    await expect(run(captured.emit, ["https://example.com/sheet"])).rejects.toMatchObject({
+      code: "binary_content",
+    });
+  });
+
+  test("passes JSON and plain text through unchanged", async () => {
+    globalThis.fetch = (async () =>
+      new Response('{"ok":true}', {
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+    const captured = captureEmit();
+    await run(captured.emit, ["https://example.com/api"]);
+    expect(captured.text).toEqual(['{"ok":true}']);
+  });
+
+  test("refuses a bot challenge page and names the browse command", async () => {
+    globalThis.fetch = (async () =>
+      new Response(
+        "<html><head><title>Just a moment...</title></head><body><script src='/cdn-cgi/challenge-platform/h/b/orchestrate/jsch/v1'></script></body></html>",
+        { status: 403, headers: { "content-type": "text/html", "cf-mitigated": "challenge" } },
+      )) as unknown as typeof fetch;
+    const captured = captureEmit();
+    await expect(run(captured.emit, ["https://example.com/guarded"])).rejects.toMatchObject({
+      code: "fetch_blocked",
+      message: expect.stringContaining("bot challenge"),
+      hint: expect.stringContaining("mycli browse https://example.com/guarded"),
+    });
+    expect(captured.text).toEqual([]);
+  });
+
+  test("fails on HTTP errors in text mode; --json keeps the status and body with exit code 1", async () => {
+    const html =
+      "<html><head><title>Not found</title></head><body><article><h1>Not found</h1><p>" +
+      "That page moved or never existed. ".repeat(20) +
+      "</p></article></body></html>";
+    globalThis.fetch = (async () =>
+      new Response(html, {
+        status: 404,
+        statusText: "Not Found",
+        headers: { "content-type": "text/html" },
+      })) as unknown as typeof fetch;
+
+    const textOut = captureEmit();
+    await expect(run(textOut.emit, ["https://example.com/gone"])).rejects.toMatchObject({
+      code: "fetch_http_error",
+      message: expect.stringContaining("HTTP 404"),
+    });
+    expect(textOut.text).toEqual([]);
+
+    const jsonOut = captureEmit();
+    await run(jsonOut.emit, ["https://example.com/gone", "--json"]);
+    expect(jsonOut.data[0]).toMatchObject({
+      status: 404,
+      blocked: { kind: "not-found", status: 404 },
+    });
+    expect((jsonOut.data[0] as { body: string }).body).toContain("never existed");
+    expect(jsonOut.exitCodes).toEqual([1]);
+  });
+
+  test("429 names the Retry-After value", async () => {
+    globalThis.fetch = (async () =>
+      new Response("slow down", {
+        status: 429,
+        headers: { "content-type": "text/plain", "retry-after": "60" },
+      })) as unknown as typeof fetch;
+    const captured = captureEmit();
+    await expect(run(captured.emit, ["https://example.com/busy"])).rejects.toMatchObject({
+      code: "fetch_http_error",
+      message: expect.stringContaining("Retry-After: 60"),
+    });
+  });
+
+  test("decodes a windows-1252 page declared only in <meta charset>", async () => {
+    const before = new TextEncoder().encode(
+      `<html><head><meta charset="windows-1252"><title>Menu</title></head><body><article><h1>Menu</h1><p>${"Fresh bread and soup every day of the week. ".repeat(12)}Caf`,
+    );
+    const after = new TextEncoder().encode(" au lait</p></article></body></html>");
+    const body = new Uint8Array([...before, 0xe9, ...after]);
+    globalThis.fetch = (async () =>
+      new Response(body, { headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+    const captured = captureEmit();
+    await run(captured.emit, ["https://example.com/menu"]);
+    expect(captured.text.join("")).toContain("Caf\u00e9 au lait");
   });
 });

@@ -50,6 +50,10 @@ harn read /path/to/page.html --raw
 
 ## Notes
 
-Readability works best on article-shaped pages. When a page's real content lives outside what Readability picks (an app shell, a dashboard, a narrow content pane), pass `--selector` to target it directly, or use `--raw` to see what the cleaner kept before converting.
+Readability works best on article-shaped pages. When a page's real content lives outside what Readability picks (an app shell, a dashboard, a narrow content pane), pass `--selector` to target it directly, or use `--raw` to see what the cleaner kept before converting. When Readability finds no article at all, `harn read` falls back to the page body with its chrome removed: headers, footers, navigation, sidebars, ads, cookie banners, modals and popups, share widgets, and language pickers. Any element that is or contains `main`, `article`, `#main`, `#content`, or `[role="main"]` is kept. If nothing readable is left, the command still fails and suggests `--selector`.
+
+`harn read` reads its input as bytes. A PDF, Office document, ZIP, gzip file, or image fails with the `binary_content` error code and exit code 1 instead of printing garbage; convert it to HTML or text with a tool for that format first. Text is decoded using a byte-order mark or a `<meta charset>` declaration in the first 2 KB, then UTF-8.
+
+Inline base64 images (`data:image/...;base64,`) are replaced by their alt text, shown as `[Image: alt]`, or dropped when they have none, so a page with embedded images does not use up the character budget. An `<img>` with `srcset` points at its largest candidate (highest `w`, else highest `x`), resolved against `--url`.
 
 Before running Readability or selector extraction, `harn read` stitches React streaming server-rendered chunks (`$RC` Suspense boundaries and `$RS` segment replacements) into their placeholders and removes the loading fallbacks. Pages streamed by Next.js App Router or React 18+ therefore extract their resolved content directly from raw HTML without launching a browser.

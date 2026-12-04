@@ -115,13 +115,18 @@ export async function htmlToMarkdown(
   // inject a <base> tag, which sets doc.baseURI to the same effect. Only when
   // the HTML doesn't already carry its own <base>.
   const baseUrl = opts.url ?? "http://local/";
-  const htmlWithBase = /<base\b/i.test(html)
-    ? html
-    : html.replace(/<head\b[^>]*>/i, (m) => `${m}<base href="${baseUrl}">`);
+  // Inline base64 images can run to megabytes and would swamp the character
+  // budget, so cut their payloads before the DOM parse; preprocessDom then
+  // swaps each such <img> for its alt text.
+  const stripped = stripBase64Images(html);
+  const htmlWithBase = /<base\b/i.test(stripped)
+    ? stripped
+    : stripped.replace(/<head\b[^>]*>/i, (m) => `${m}<base href="${baseUrl}">`);
   // If there's no <head> to anchor the <base> into, fall back to the raw HTML
   // (relative links stay relative, matching a document with no base).
-  const { document: doc } = parseHTML(htmlWithBase.includes("<base") ? htmlWithBase : html);
-  preprocessDom(doc);
+  const parseSource = htmlWithBase.includes("<base") ? htmlWithBase : stripped;
+  const { document: doc } = parseHTML(parseSource);
+  preprocessDom(doc, baseUrl);
 
   let contentHtml: string;
   let title: string | null = null;
@@ -133,14 +138,25 @@ export async function htmlToMarkdown(
     }
     contentHtml = el.outerHTML;
   } else {
+    const pageTitle = doc.title?.trim() || null;
     const article = new Readability(doc).parse();
-    if (!article) {
-      throw new Error(
-        "Readability found no main content. Try a CSS selector via the `selector` option.",
-      );
+    if (article) {
+      contentHtml = article.content ?? "";
+      title = article.title ?? null;
+    } else {
+      // Readability mutates the document it scores, so the fallback works on
+      // a fresh parse of the same source.
+      const { document: fresh } = parseHTML(parseSource);
+      preprocessDom(fresh, baseUrl);
+      const fallback = excludeBoilerplate(fresh);
+      if (!fallback) {
+        throw new Error(
+          "Readability found no main content. Try a CSS selector via the `selector` option.",
+        );
+      }
+      contentHtml = fallback;
+      title = pageTitle;
     }
-    contentHtml = article.content ?? "";
-    title = article.title ?? null;
   }
 
   const maxChars = opts.maxChars ?? DEFAULT_MAX_CHARS;
@@ -278,7 +294,156 @@ function stitchReactStreamingSsr(doc: Document): void {
   }
 }
 
-function preprocessDom(doc: Document): void {
+const BASE64_IMAGE_RE = /data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=%\s]+/gi;
+const BASE64_IMAGE_STUB = "data:image/removed;base64,";
+
+/** Replace every inline base64 image payload with a short stub. */
+function stripBase64Images(html: string): string {
+  return html.includes(";base64,") ? html.replace(BASE64_IMAGE_RE, BASE64_IMAGE_STUB) : html;
+}
+
+/** Split an `srcset` value into URL + descriptor pairs (URLs may contain commas). */
+function parseSrcset(srcset: string): Array<{ url: string; descriptor: string }> {
+  const out: Array<{ url: string; descriptor: string }> = [];
+  let i = 0;
+  while (i < srcset.length) {
+    while (i < srcset.length && /[\s,]/.test(srcset.charAt(i))) i++;
+    let start = i;
+    while (i < srcset.length && !/\s/.test(srcset.charAt(i))) i++;
+    let url = srcset.slice(start, i);
+    let descriptor = "";
+    if (url.endsWith(",")) {
+      url = url.replace(/,+$/, "");
+    } else {
+      start = i;
+      while (i < srcset.length && srcset.charAt(i) !== ",") i++;
+      descriptor = srcset.slice(start, i).trim();
+    }
+    if (url) out.push({ url, descriptor: descriptor || "1x" });
+  }
+  return out;
+}
+
+/**
+ * Pick the largest candidate from an `srcset` value: highest `w` descriptor
+ * when any candidate has one, else highest `x` density (a bare URL counts as 1x).
+ */
+export function largestSrcsetCandidate(srcset: string): string | null {
+  let best: { url: string; w: number; x: number } | null = null;
+  for (const { url, descriptor } of parseSrcset(srcset)) {
+    if (url.startsWith("data:")) continue;
+    const value = Number.parseFloat(descriptor);
+    const candidate = {
+      url,
+      w: descriptor.endsWith("w") && Number.isFinite(value) ? value : 0,
+      x: descriptor.endsWith("x") && Number.isFinite(value) ? value : 1,
+    };
+    if (!best || candidate.w > best.w || (candidate.w === best.w && candidate.x > best.x)) {
+      best = candidate;
+    }
+  }
+  return best?.url ?? null;
+}
+
+function resolveUrl(url: string, base: string): string {
+  try {
+    return new URL(url, base).href;
+  } catch {
+    return url;
+  }
+}
+
+const BOILERPLATE_SELECTORS = [
+  "header",
+  "footer",
+  "nav",
+  "aside",
+  "script",
+  "style",
+  "noscript",
+  "template",
+  "iframe",
+  "[role='banner']",
+  "[role='navigation']",
+  "[role='contentinfo']",
+  "[role='complementary']",
+  "[role='dialog']",
+  "[aria-modal='true']",
+  "#header",
+  "#footer",
+  "#nav",
+  "#sidebar",
+  ".header",
+  ".footer",
+  ".nav",
+  ".navbar",
+  ".menu",
+  ".sidebar",
+  ".breadcrumb",
+  ".breadcrumbs",
+  ".ad",
+  ".ads",
+  ".advert",
+  ".advertisement",
+  ".sponsored",
+  ".cookie",
+  ".cookies",
+  ".cookie-banner",
+  ".cookie-consent",
+  "#cookie-banner",
+  "#cookie-consent",
+  ".consent",
+  ".modal",
+  ".popup",
+  ".overlay",
+  ".newsletter",
+  ".social",
+  ".share",
+  ".social-share",
+  ".lang-selector",
+  ".language-selector",
+  ".language-switcher",
+].join(",");
+const MAIN_CONTENT_SELECTORS = "main, article, #main, #content, [role='main']";
+
+/**
+ * Fallback main-content selection when Readability finds no article: remove
+ * page chrome (headers, footers, navigation, sidebars, ads, cookie banners,
+ * modals, share widgets, language pickers) while keeping any element that is
+ * or contains a main-content landmark. Returns body HTML, or null when no
+ * text is left.
+ */
+function excludeBoilerplate(doc: Document): string | null {
+  const body = doc.body;
+  if (!body) return null;
+  for (const el of Array.from(body.querySelectorAll(BOILERPLATE_SELECTORS))) {
+    if (!el.parentNode) continue;
+    if (el.matches(MAIN_CONTENT_SELECTORS) || el.querySelector(MAIN_CONTENT_SELECTORS)) continue;
+    el.parentNode.removeChild(el);
+  }
+  const main = body.querySelector(MAIN_CONTENT_SELECTORS);
+  const root = main && (main.textContent ?? "").trim() ? main : body;
+  if (!(root.textContent ?? "").trim()) return null;
+  return root.innerHTML;
+}
+
+function preprocessDom(doc: Document, baseUrl: string): void {
+  // (0) Inline base64 images (payloads already cut to a stub) become their
+  //     alt text, and an <img srcset> points src at its largest candidate.
+  for (const img of Array.from(doc.querySelectorAll("img"))) {
+    const src = img.getAttribute("src") ?? "";
+    if (src.startsWith("data:image/") && src.includes(";base64,")) {
+      const alt = (img.getAttribute("alt") ?? "").trim();
+      if (alt) img.replaceWith(doc.createTextNode(`[Image: ${alt}]`));
+      else img.parentNode?.removeChild(img);
+      continue;
+    }
+    const srcset = img.getAttribute("srcset");
+    if (srcset) {
+      const largest = largestSrcsetCandidate(srcset);
+      if (largest) img.setAttribute("src", resolveUrl(largest, baseUrl));
+    }
+  }
   // (1) Stitch React streaming SSR chunks into their placeholders first so
   //     the table and <pre> fixups below also clean streamed markup.
   stitchReactStreamingSsr(doc);
