@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import { Command } from "commander";
 import { removeDir } from "../../tests/helpers/remove-dir.ts";
 import { createHarneryProgram, type EmitContext } from "../commander.ts";
 import { coordRootId } from "../lib/coord-root-id.ts";
+import { writePresence } from "../lib/presence.ts";
 import type { TunnelState } from "../lib/tunnel/state.ts";
 import {
   FILES_ORIGIN_HOST,
@@ -18,10 +19,23 @@ import {
 
 const roots: string[] = [];
 const servers: Array<ReturnType<typeof Bun.serve>> = [];
+const savedHome = process.env.HOME;
+const savedUserProfile = process.env.USERPROFILE;
+
+beforeEach(() => {
+  const home = mkdtempSync(join(tmpdir(), "harnery-files-home-"));
+  roots.push(home);
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+});
 
 afterEach(() => {
   for (const root of roots.splice(0)) removeDir(root);
   for (const server of servers.splice(0)) server.stop(true);
+  if (savedHome === undefined) delete process.env.HOME;
+  else process.env.HOME = savedHome;
+  if (savedUserProfile === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = savedUserProfile;
 });
 
 function fixture(): string {
@@ -339,5 +353,66 @@ describe("tunnelFileUrl", () => {
     expect(tunnelFileUrl(local, 4276, states, alive)).toBe(
       "https://new.example/docs/page%20name.html",
     );
+  });
+
+  test("automatically uses a live tunnel when presence is mobile, and honors --local override", async () => {
+    const root = fixture();
+    const port = serveRootIdentity(root);
+    writePresence("mobile", "cli");
+    const tunnelDir = join(root, ".cache", "tunnel");
+    mkdirSync(tunnelDir, { recursive: true });
+    writeFileSync(
+      join(tunnelDir, "state-pages.json"),
+      JSON.stringify(
+        tunnelState({
+          name: "pages",
+          url: "https://mobile-pages.example",
+          target: `127.0.0.1:${port}`,
+          vhost: FILES_ORIGIN_HOST,
+          gate_pid: process.pid,
+          cloudflared_pid: process.pid,
+        }),
+      ),
+    );
+
+    const mobileOut = captureEmit();
+    const mobileProgram = createHarneryProgram({
+      emit: mobileOut.emit,
+      context: { repoRoot: root },
+      skipCommands: ["web"],
+    });
+    await mobileProgram.parseAsync(
+      ["files", "url", "docs/page name.html", "--port", String(port)],
+      { from: "user" },
+    );
+    expect(mobileOut.errors).toEqual([]);
+    expect(mobileOut.text).toEqual(["https://mobile-pages.example/docs/page%20name.html\n"]);
+
+    const localOut = captureEmit();
+    const localProgram = createHarneryProgram({
+      emit: localOut.emit,
+      context: { repoRoot: root },
+      skipCommands: ["web"],
+    });
+    await localProgram.parseAsync(
+      ["files", "url", "docs/page name.html", "--port", String(port), "--local"],
+      { from: "user" },
+    );
+    expect(localOut.errors).toEqual([]);
+    expect(localOut.text).toEqual([
+      `http://harnery-files.localhost:${port}/docs/page%20name.html\n`,
+    ]);
+
+    const conflictOut = captureEmit();
+    const conflictProgram = createHarneryProgram({
+      emit: conflictOut.emit,
+      context: { repoRoot: root },
+      skipCommands: ["web"],
+    });
+    await conflictProgram.parseAsync(
+      ["files", "url", "docs/page name.html", "--port", String(port), "--tunnel", "--local"],
+      { from: "user" },
+    );
+    expect(conflictOut.errors[0]).toMatchObject({ code: "conflicting_url_modes" });
   });
 });

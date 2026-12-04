@@ -33,7 +33,18 @@ describe("events latency command", () => {
       command?.commands
         .find((candidate) => candidate.name() === "latency")
         ?.options.map(({ long }) => long),
-    ).toEqual(["--root", "--candidate", "--by-tool", "--by-generation", "--json"]);
+    ).toEqual([
+      "--root",
+      "--since",
+      "--until",
+      "--session",
+      "--limit",
+      "--candidate",
+      "--by-tool",
+      "--by-generation",
+      "--full",
+      "--json",
+    ]);
   });
 
   test("snapshots turn, generation, and tool views from one candidate ledger", async () => {
@@ -70,13 +81,38 @@ describe("events latency command", () => {
       `);
   }, 15_000);
 
-  test("JSON preserves unknown metrics instead of coercing them to zero", async () => {
+  test("JSON preserves unknown metrics, omits full projections by default, and includes them with --full", async () => {
     const root = fixtureLedger({ unknownToolDuration: true });
-    const output = captureEmit();
-    await run(root, ["--json"], output.emit);
-    const parsed = JSON.parse(output.text()) as Record<string, unknown>;
-    const latency = parsed.latency as { turns: Array<{ tool_ms: Record<string, unknown> }> };
+    const compact = captureEmit();
+    await run(root, ["--json"], compact.emit);
+    const parsed = JSON.parse(compact.text()) as Record<string, unknown>;
+    expect(parsed.latency).toBeUndefined();
+    expect(parsed.economics).toBeUndefined();
+    const view = parsed.view as { kind: string; rows: Array<{ tool_ms: Record<string, unknown> }> };
+    expect(view.rows[0]?.tool_ms).toMatchObject({ state: "unknown", known_ms: 0 });
+    expect(parsed.meta).toMatchObject({ total_turns: 1, matched_turns: 1, shown: 1 });
+
+    const full = captureEmit();
+    await run(root, ["--json", "--full"], full.emit);
+    const parsedFull = JSON.parse(full.text()) as Record<string, unknown>;
+    const latency = parsedFull.latency as { turns: Array<{ tool_ms: Record<string, unknown> }> };
     expect(latency.turns[0]?.tool_ms).toMatchObject({ state: "unknown", known_ms: 0 });
+    expect(parsedFull.economics).toBeDefined();
+  });
+
+  test("filters turns by --since, --until, --session, and --limit", async () => {
+    const root = fixtureLedger();
+    const futureOut = captureEmit();
+    await run(root, ["--since", "2099-01-01T00:00:00Z", "--json"], futureOut.emit);
+    expect((JSON.parse(futureOut.text()) as { view: { rows: unknown[] } }).view.rows).toHaveLength(
+      0,
+    );
+
+    const matchedOut = captureEmit();
+    await run(root, ["--since", "2020-01-01T00:00:00Z", "--limit", "1", "--json"], matchedOut.emit);
+    expect((JSON.parse(matchedOut.text()) as { view: { rows: unknown[] } }).view.rows).toHaveLength(
+      1,
+    );
   });
 });
 

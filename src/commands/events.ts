@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { EmitContext, HarneryProgramContext } from "../commander.ts";
+import { readLiveCoordinationRows } from "../core/agents/state/live-coordination-view.ts";
 import { resolveBinName } from "../core/config.ts";
 import {
   attachToolFailureDetailsV3,
@@ -24,7 +25,12 @@ import { TOOL_FAILURE_DETAILS_MAX_AGE_DAYS } from "../core/events/v3/tool-failur
 
 interface LatencyOptions {
   root?: string;
+  since?: string;
+  until?: string;
+  session?: string;
+  limit?: string;
   json?: boolean;
+  full?: boolean;
   candidate?: boolean;
   byTool?: boolean;
   byGeneration?: boolean;
@@ -41,6 +47,7 @@ interface QueryOptions {
   countBy?: string;
   limit?: string;
   tz?: string;
+  epochs?: boolean;
   json?: boolean;
 }
 
@@ -121,14 +128,29 @@ export function registerEventsCommand(
     .command("latency")
     .description("Project turn latency, token economics, and attribution from Event Ledger V3")
     .option("--root <path>", "Explicit coordination root")
+    .option("--since <when>", "Start: 30d, 12h, 90m, or an ISO date/time")
+    .option("--until <when>", "End (exclusive): same forms as --since")
+    .option("--session <id-or-name>", "Instance id prefix or agent name (e.g. Xuxa or agent-Xuxa)")
+    .option("--limit <n>", "Maximum rows to return in turn view (default 50; 0 = all)")
     .option("--candidate", "Read a pre-activation candidate ledger instead of active authority")
     .option("--by-tool", "Aggregate inclusive tool latency")
     .option("--by-generation", "Aggregate latency by generation")
-    .option("--json", "Emit the complete projections and selected view as JSON")
+    .option("--full", "With --json, also include the full latency and economics projections")
+    .option("--json", "Emit the selected view (or full projections with --full) as JSON")
     .action((options: LatencyOptions) => {
       try {
         if (options.byTool && options.byGeneration) {
           throw new Error("--by-tool and --by-generation are mutually exclusive");
+        }
+        let limit: number | null;
+        if (options.limit !== undefined) {
+          if (!/^\d+$/.test(options.limit.trim())) {
+            throw new Error("--limit must be a whole number (0 for all)");
+          }
+          const parsed = Number.parseInt(options.limit.trim(), 10);
+          limit = parsed === 0 ? null : parsed;
+        } else {
+          limit = options.byTool || options.byGeneration ? null : 50;
         }
         const root = resolve(options.root ?? coordRoot(context));
         const authority = options.candidate ? "candidate" : "active";
@@ -137,22 +159,80 @@ export function registerEventsCommand(
           const diagnostics = read.diagnostics.map(({ code }) => code).join(", ") || "unknown";
           throw new Error(`V3 ledger read is incomplete: ${diagnostics}`);
         }
+        const now = new Date();
+        const sinceMs = options.since
+          ? parseHistoryInstantV3(options.since, now).getTime()
+          : undefined;
+        const untilMs = options.until
+          ? parseHistoryInstantV3(options.until, now).getTime()
+          : undefined;
+        const sessionFilter = resolveSessionFilter(root, options.session);
+
+        const recordedAtByEventId = new Map<string, number>();
+        const instanceByGeneration = new Map<string, string>();
+        for (const { event } of read.events) {
+          const at = Date.parse(event.time.recorded_at);
+          if (Number.isFinite(at)) recordedAtByEventId.set(event.event_id, at);
+          if (
+            "generation_id" in event.scope &&
+            event.scope.generation_id &&
+            event.scope.instance_id
+          ) {
+            instanceByGeneration.set(event.scope.generation_id, event.scope.instance_id);
+          }
+        }
+
         const latency = projectLatencyV3(read);
-        const economics = projectEconomicsV3(read);
+        const economics = options.full ? projectEconomicsV3(read) : undefined;
+        const filteredTurns = latency.turns.filter((turn) => {
+          const at = recordedAtByEventId.get(turn.terminal_event_id);
+          if (sinceMs !== undefined && (at === undefined || at < sinceMs)) return false;
+          if (untilMs !== undefined && (at === undefined || at >= untilMs)) return false;
+          if (sessionFilter) {
+            const inst = instanceByGeneration.get(turn.generation_id) ?? "";
+            if (!inst.startsWith(sessionFilter)) return false;
+          }
+          return true;
+        });
+
+        const totalTurns = latency.turns.length;
+        const matchedTurns = filteredTurns.length;
+        const turnRows =
+          !options.byTool && !options.byGeneration && limit !== null && filteredTurns.length > limit
+            ? filteredTurns.slice(-limit)
+            : filteredTurns;
         const view = options.byTool
-          ? { kind: "tool" as const, rows: summarizeByTool(latency.turns) }
+          ? { kind: "tool" as const, rows: summarizeByTool(filteredTurns) }
           : options.byGeneration
-            ? { kind: "generation" as const, rows: summarizeByGeneration(latency.turns) }
-            : { kind: "turn" as const, rows: latency.turns };
+            ? { kind: "generation" as const, rows: summarizeByGeneration(filteredTurns) }
+            : { kind: "turn" as const, rows: turnRows };
 
         if (options.json) {
           emit.config({ format: "json" });
-          emit.data({ root, authority, view, latency, economics });
+          emit.data({
+            root,
+            authority,
+            view,
+            meta: {
+              total_turns: totalTurns,
+              matched_turns: matchedTurns,
+              shown: view.rows.length,
+              limit,
+              truncated: view.kind === "turn" && view.rows.length < matchedTurns,
+            },
+            ...(options.full ? { latency, economics } : {}),
+          });
           return;
         }
         if (view.kind === "tool") emit.text(renderTools(view.rows));
         else if (view.kind === "generation") emit.text(renderGenerations(view.rows));
-        else emit.text(renderTurns(view.rows));
+        else {
+          const note =
+            view.rows.length < matchedTurns
+              ? `Showing the latest ${view.rows.length} of ${matchedTurns} matching turns (--limit 0 for all).\n`
+              : "";
+          emit.text(`${renderTurns(view.rows)}${note}`);
+        }
       } catch (error) {
         emit.error({
           code: "event_v3_latency_failed",
@@ -190,12 +270,13 @@ export function registerEventsCommand(
     .option("--since <when>", "Start: 30d, 12h, 90m, or an ISO date/time")
     .option("--until <when>", "End (exclusive): same forms as --since")
     .option("--type <types...>", "Event types; exact, or a prefix ending in . or * (tool. coord.*)")
-    .option("--session <id>", "Instance id or prefix, with or without inst_")
+    .option("--session <id-or-name>", "Instance id/prefix (with or without inst_) or agent name")
     .option("--tool <name>", "Tool name or command executable (Bash, Edit, git, ...)")
     .option("--outcome <outcome>", "Completion outcome (succeeded, failed, ...)")
     .option("--count-by <field>", `Count matches instead of listing them: ${GROUPS.join(", ")}`)
     .option("--limit <n>", "Rows to list, most recent kept (default 50; 0 = all)")
     .option("--tz <zone>", "IANA time zone for printed times and day/hour groups")
+    .option("--epochs", "With --json, include the per-epoch metadata array (omitted by default)")
     .option("--json", "Emit JSON")
     .action((options: QueryOptions) => {
       try {
@@ -208,11 +289,12 @@ export function registerEventsCommand(
         if (!Number.isInteger(limit) || limit < 0)
           throw new Error("--limit must be a whole number");
         const now = new Date();
+        const sessionFilter = resolveSessionFilter(root, options.session);
         const scan = scanEventHistoryV3(root, {
           since: options.since ? parseHistoryInstantV3(options.since, now) : undefined,
           until: options.until ? parseHistoryInstantV3(options.until, now) : undefined,
           types: options.type,
-          session: options.session,
+          session: sessionFilter,
           subject: options.tool,
           outcome: options.outcome,
         });
@@ -226,7 +308,9 @@ export function registerEventsCommand(
               matches: scan.rows.length,
               count_by: countBy,
               counts,
-              epochs: scan.epochs,
+              epochs_scanned: scan.epochs.length,
+              skipped_epochs: scan.skipped_epochs,
+              ...(options.epochs ? { epochs: scan.epochs } : {}),
             });
             return;
           }
@@ -244,7 +328,14 @@ export function registerEventsCommand(
         );
         if (options.json) {
           emit.config({ format: "json" });
-          emit.data({ root, matches: scan.rows.length, rows: shown, epochs: scan.epochs });
+          emit.data({
+            root,
+            matches: scan.rows.length,
+            rows: shown,
+            epochs_scanned: scan.epochs.length,
+            skipped_epochs: scan.skipped_epochs,
+            ...(options.epochs ? { epochs: scan.epochs } : {}),
+          });
           return;
         }
         const note =
@@ -351,6 +442,27 @@ function renderEpochs(
   const events = epochs.reduce((total, epoch) => total + epoch.events, 0);
   const bytes = epochs.reduce((total, epoch) => total + epoch.bytes, 0);
   return `${table}${events} events in ${epochs.length} epochs, ${(bytes / 1_048_576).toFixed(1)} MB. The active epoch rotates into the archives by size; search all of them with \`${resolveBinName()} events query\`.\n`;
+}
+
+function resolveSessionFilter(root: string, raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("inst_")) return trimmed;
+  const stripped = trimmed.replace(/^agent-/i, "");
+  try {
+    const match = readLiveCoordinationRows(root).find(
+      (row) => (row.name ?? "").replace(/^agent-/i, "").toLowerCase() === stripped.toLowerCase(),
+    );
+    if (match?.instance_id) {
+      return match.instance_id.startsWith("inst_")
+        ? match.instance_id
+        : `inst_${match.instance_id}`;
+    }
+  } catch {
+    // Fall through to raw instance_id prefix matching when coordination view is unavailable.
+  }
+  return `inst_${trimmed}`;
 }
 
 function coordRoot(context: HarneryProgramContext | undefined): string {

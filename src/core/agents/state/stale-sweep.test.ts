@@ -288,6 +288,49 @@ describe("staleSweep V3 audit fallback", () => {
     expect(staleSweep(root).heartbeatsRemoved).toEqual([]);
     expect(existsSync(heartbeat)).toBeTrue();
   });
+
+  test("observes silent open V3 generations without a heartbeat file and prunes empty old .set-task-leases dirs", async () => {
+    const root = fixtureRoot();
+    const { recordHookSignalV3 } = await import("../../events/v3/producers/recorder.ts");
+    const route = resolveLiveEventLedgerRouteV3(root);
+    if (route.state !== "v3") throw new Error("expected V3 route");
+    expect(
+      recordHookSignalV3({
+        coordRoot: root,
+        mode: route.mode,
+        signal: "session-start",
+        payload: { session_id: "silent-old-session", raw: {} },
+        adapter: "antigravity",
+        instance_id: "inst_silent-old",
+        producer_id: "prd_stale-sweep-test",
+        build_id: route.build_id,
+        platform: "linux",
+        observed_at: "2020-01-01T00:00:00.000Z",
+      }).state,
+    ).toBe("recorded");
+    const leasesDir = join(root, ".harnery", "active", ".set-task-leases");
+    const oldEmpty = join(leasesDir, "old-owner.lease");
+    const oldHeld = join(leasesDir, "held-owner.lease");
+    mkdirSync(oldEmpty, { recursive: true });
+    mkdirSync(oldHeld, { recursive: true });
+    writeFileSync(join(oldHeld, "owner.json"), "{}\n");
+    const longAgo = new Date("2020-01-01T00:00:00.000Z");
+    utimesSync(oldEmpty, longAgo, longAgo);
+    utimesSync(oldHeld, longAgo, longAgo);
+
+    const swept = staleSweep(root);
+    expect(swept.silentGenerationsSwept).toBe(1);
+    expect(swept.leaseDirsRemoved).toBe(1);
+    expect(existsSync(oldEmpty)).toBeFalse();
+    expect(existsSync(oldHeld)).toBeTrue();
+    expect(
+      sweepObservations(root).some(
+        (event) =>
+          event.payload.observation === "stale_heartbeat" &&
+          event.payload.subject_instance_id === "inst_silent-old",
+      ),
+    ).toBeTrue();
+  });
 });
 
 function sweepObservations(root: string) {

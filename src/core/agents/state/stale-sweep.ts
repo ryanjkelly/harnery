@@ -10,15 +10,17 @@
  * `coord.freshness_seconds` (see `coordFreshnessSeconds`).
  */
 
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { coordFreshnessSeconds } from "../../config.ts";
 import { type EventAdapterIdV3, eventAdapterIdV3FromPlatform } from "../../events/v3/adapter-id.ts";
+import { readCoordinationViewV3 } from "../../events/v3/coordination-view.ts";
 import { writeProducerDiagnosticV3 } from "../../events/v3/producers/intake.ts";
 import {
   liveSubjectGenerationWaitingV3,
   recordLiveSweepObservationV3,
 } from "../live-lifecycle-v3.ts";
+import { listSessionFinalizationRequestsV3 } from "../session-finalization-state-v3.ts";
 import { pruneSessionTitleMemory } from "./session-title-memory.ts";
 
 /**
@@ -82,16 +84,20 @@ function mtimeSecs(path: string): number {
 
 export function staleSweep(coordRoot: string): {
   heartbeatsRemoved: string[];
+  silentGenerationsSwept: number;
   pidmapsRemoved: number;
   peerHashesRemoved: number;
   resourceHashesRemoved: number;
   sessionStampsRemoved: number;
+  leaseDirsRemoved: number;
 } {
   const heartbeatsRemoved: string[] = [];
+  let silentGenerationsSwept = 0;
   let pidmapsRemoved = 0;
   let peerHashesRemoved = 0;
   let resourceHashesRemoved = 0;
   let sessionStampsRemoved = 0;
+  let leaseDirsRemoved = 0;
 
   const freshness = coordFreshnessSeconds(coordRoot);
   const nowSec = Math.floor(Date.now() / 1000);
@@ -194,6 +200,73 @@ export function staleSweep(coordRoot: string): {
     }
   }
 
+  // 1b. Observe silent open V3 generations that no longer have a disposable
+  // heartbeat file under `.harnery/active/` (for example subagents that never
+  // wrote a cache file, or sessions whose cache file was deleted before a
+  // wake-up cancelled an earlier stale_sweep request). Skipping generations
+  // that already have a pending stale_sweep request keeps repeated sweeps
+  // idempotent.
+  try {
+    const view = readCoordinationViewV3(coordRoot);
+    if (view.source_complete && view.authority_safe) {
+      const pendingStaleGenerations = new Set(
+        listSessionFinalizationRequestsV3(coordRoot)
+          .filter((req) => req.status === "pending" && req.trigger === "stale_sweep")
+          .map((req) => req.generation_id),
+      );
+      for (const row of Object.values(view.instances)) {
+        const rawId = row.instance_id.replace(/^inst_/, "");
+        if (liveInstanceIds.has(rawId) || existsSync(join(d, `${rawId}.json`))) continue;
+        if (pendingStaleGenerations.has(row.generation_id as `gen_${string}`)) continue;
+        const lastObservedMs = Date.parse(row.last_observed_at);
+        if (!Number.isFinite(lastObservedMs)) continue;
+        const lastObservedSec = Math.floor(lastObservedMs / 1000);
+        if (lastObservedSec >= cutoff) continue;
+        const platform =
+          row.runtime_attestation.adapter.state === "observed"
+            ? row.runtime_attestation.adapter.value.id
+            : "claude-code";
+        const adapter = eventAdapterIdV3FromPlatform(platform, { context: "stale-sweep" });
+        if (
+          emitSwept(
+            coordRoot,
+            rawId,
+            adapter,
+            row.session_id || rawId,
+            "stale",
+            nowSec - lastObservedSec,
+          )
+        ) {
+          silentGenerationsSwept += 1;
+        }
+      }
+    }
+  } catch {
+    /* swallow: silent V3 sweep is best-effort and never blocks cache cleanup */
+  }
+
+  // 1c. Prune empty `.harnery/active/.set-task-leases/*.lease` directories left
+  // behind after set-task leases release. `rmdirSync` atomically refuses any
+  // non-empty directory if another process just acquired that owner's lease.
+  const setTaskLeasesDir = join(d, ".set-task-leases");
+  if (existsSync(setTaskLeasesDir)) {
+    for (const f of readdirSync(setTaskLeasesDir)) {
+      if (!f.endsWith(".lease")) continue;
+      const owner = f.slice(0, -".lease".length);
+      if (liveInstanceIds.has(owner)) continue;
+      const leasePath = join(setTaskLeasesDir, f);
+      if (mtimeSecs(leasePath) >= cutoff) continue;
+      try {
+        if (readdirSync(leasePath).length === 0) {
+          rmdirSync(leasePath);
+          leaseDirsRemoved += 1;
+        }
+      } catch {
+        /* swallow: concurrent acquisition or non-empty dir */
+      }
+    }
+  }
+
   // Title memory outlives the cache on purpose: an idle session whose cache
   // was just deleted above recalls its title from it on the next hook. Only
   // memories unchanged for the retention window are removed.
@@ -288,9 +361,11 @@ export function staleSweep(coordRoot: string): {
 
   return {
     heartbeatsRemoved,
+    silentGenerationsSwept,
     pidmapsRemoved,
     peerHashesRemoved,
     resourceHashesRemoved,
     sessionStampsRemoved,
+    leaseDirsRemoved,
   };
 }

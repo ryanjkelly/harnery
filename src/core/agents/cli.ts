@@ -8,7 +8,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, rmdirSync } from "node:fs";
 import { appendFile, mkdir } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -342,6 +342,11 @@ async function handleStateAction(root: string, action: string, rest: string[]): 
         return 0;
       } finally {
         setTaskLease.release();
+        try {
+          rmdirSync(join(root, ".harnery", "active", ".set-task-leases", `${owner}.lease`));
+        } catch {
+          // Non-empty (concurrent contender) or already removed — safe to ignore.
+        }
       }
     }
     case "release-claim": {

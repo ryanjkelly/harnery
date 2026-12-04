@@ -12,6 +12,7 @@ import {
   localFilesOriginUrl,
   localFileViewerUrl,
 } from "../lib/local-file-url.ts";
+import { readPresence } from "../lib/presence.ts";
 import { isPathAllowed } from "../lib/tunnel/path-scope.ts";
 import {
   isTunnelStateLive,
@@ -331,8 +332,9 @@ export function registerFilesCommand(
     .option("--no-start", "Do not run files.start_command when the dashboard is not running")
     .option(
       "--tunnel",
-      "Print the file's URL on a live tunnel instead of localhost (HTML uses a files-origin tunnel)",
+      "Print the file's URL on a live tunnel instead of localhost (HTML uses a files-origin tunnel); automatic when operator presence is mobile",
     )
+    .option("--local", "Force a localhost URL even when operator presence is mobile")
     .action(
       async (
         filePath: string,
@@ -344,12 +346,21 @@ export function registerFilesCommand(
           verify?: boolean;
           start?: boolean;
           tunnel?: boolean;
+          local?: boolean;
         },
       ) => {
         if (opts.raw && opts.viewer) {
           emit.error({
             code: "conflicting_url_modes",
             message: "--raw and --viewer cannot be used together",
+          });
+          emit.setExitCode(1);
+          return;
+        }
+        if (opts.tunnel && opts.local) {
+          emit.error({
+            code: "conflicting_url_modes",
+            message: "--tunnel and --local cannot be used together",
           });
           emit.setExitCode(1);
           return;
@@ -384,7 +395,9 @@ export function registerFilesCommand(
               onProgress: (message) => emit.log(message, "info"),
             });
           }
-          const url = opts.tunnel ? tunnelFileUrl(result, port, listStates(coordRoot)) : result.url;
+          const useTunnel =
+            opts.tunnel === true || (opts.local !== true && readPresence().state === "mobile");
+          const url = useTunnel ? tunnelFileUrl(result, port, listStates(coordRoot)) : result.url;
           emit.text(`${url}\n`);
         } catch (error) {
           if (error instanceof TunnelLinkError) {
