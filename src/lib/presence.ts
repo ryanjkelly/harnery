@@ -31,7 +31,11 @@ export interface PresenceRead {
 const DEFAULT_STATE: PresenceState = "office";
 
 export function presenceFilePath(): string {
-  return join(homedir(), ".claude", "presence");
+  const home =
+    process.platform === "win32"
+      ? process.env.USERPROFILE || process.env.HOME || homedir()
+      : process.env.HOME || homedir();
+  return join(home, ".claude", "presence");
 }
 
 export function readPresence(): PresenceRead {
