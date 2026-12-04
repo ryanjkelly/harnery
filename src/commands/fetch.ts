@@ -5,7 +5,11 @@ import type { Command } from "commander";
 import type { EmitContext, HarneryProgramContext } from "../commander.ts";
 import { resolveUserAgent } from "../lib/browser/user-agent.js";
 import { CookieJar } from "../lib/cookies/index.ts";
-import { fetchWithJar } from "../lib/http/index.ts";
+import {
+  createImpersonateTransport,
+  DEFAULT_IMPERSONATE_PROFILE,
+  fetchWithJar,
+} from "../lib/http/index.ts";
 import { commandPaceGate } from "../lib/pace/index.ts";
 
 /**
@@ -61,11 +65,11 @@ export function registerFetchCommand(
     .option("--timeout <ms>", "Request timeout in milliseconds", "30000")
     .option(
       "--impersonate",
-      "Mimic a browser TLS and HTTP/2 fingerprint (default profile: safari) via the host's configured TLS transport",
+      `Mimic a browser TLS and HTTP/2 fingerprint (default profile: ${DEFAULT_IMPERSONATE_PROFILE})`,
     )
     .option(
       "--impersonate-profile <profile>",
-      "Browser TLS fingerprint profile to mimic (implies --impersonate; e.g. safari, chrome, firefox)",
+      "Browser TLS fingerprint profile to mimic (implies --impersonate; e.g. safari, chrome, firefox, edge)",
     )
     .option("--status", "Print status to stderr")
     .option("--headers", "Print response headers to stderr")
@@ -88,12 +92,10 @@ async function runFetch(
   context: HarneryProgramContext | undefined,
 ): Promise<void> {
   const impersonateProfile =
-    opts.impersonateProfile?.trim() || (opts.impersonate ? "safari" : undefined);
-  if (impersonateProfile && !context?.impersonateTransport) {
-    throw new Error(
-      "--impersonate requires a TLS-impersonating transport, which is not configured for this CLI.",
-    );
-  }
+    opts.impersonateProfile?.trim() || (opts.impersonate ? DEFAULT_IMPERSONATE_PROFILE : undefined);
+  const transport = impersonateProfile
+    ? (context?.impersonateTransport ?? createImpersonateTransport())
+    : undefined;
 
   const headers: Record<string, string> = {};
   // Skip the synthetic Chrome User-Agent when impersonating a browser TLS
@@ -144,7 +146,7 @@ async function runFetch(
       extraHeaders: context?.extraHeaders,
       extraCookies: context?.extraCookies,
       responseType: "bytes",
-      transport: impersonateProfile ? context?.impersonateTransport : undefined,
+      transport,
       impersonate: impersonateProfile,
     });
   } finally {

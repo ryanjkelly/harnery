@@ -2,4 +2,4 @@
 "harnery": minor
 ---
 
-Stitch React streaming SSR chunks (`$RC` / `$RS`) in `htmlToMarkdown` (`read`) before Readability and selector extraction, and add a `FetchTransport` hook plus `--impersonate` / `--impersonate-profile` options on `fetch` so host CLIs can plug in a browser TLS-impersonating transport.
+Stitch React streaming SSR chunks (`$RC` / `$RS`) in `htmlToMarkdown` (`read`) before Readability and selector extraction, and add built-in browser TLS/HTTP2 impersonation (`--impersonate` / `--impersonate-profile`, backed by optional `wreq-js` with a `FetchTransport` host override hook) on `fetch`.

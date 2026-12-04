@@ -175,17 +175,27 @@ describe("fetch command header policy", () => {
 });
 
 describe("fetch command --impersonate", () => {
-  test("fails cleanly when no impersonateTransport is configured", async () => {
-    const captured = captureEmit();
-    await expect(
-      createHarneryProgram({ emit: captured.emit }).parseAsync(
-        ["fetch", "https://example.com/", "--impersonate", "--no-cookies", "--no-pace"],
-        { from: "user" },
-      ),
-    ).rejects.toMatchObject({
-      code: "fetch_error",
-      message: expect.stringContaining("--impersonate requires a TLS-impersonating transport"),
+  test("works standalone through the built-in wreq-js transport when no host override is set", async () => {
+    let receivedUa: string | null = null;
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        receivedUa = req.headers.get("user-agent");
+        return new Response("native-wreq-ok");
+      },
     });
+    const captured = captureEmit();
+    try {
+      await createHarneryProgram({ emit: captured.emit }).parseAsync(
+        ["fetch", `${server.url}probe`, "--impersonate", "--no-cookies", "--no-pace"],
+        { from: "user" },
+      );
+      expect(captured.text).toEqual(["native-wreq-ok"]);
+      expect(receivedUa ?? "").toContain("Safari/");
+    } finally {
+      server.stop(true);
+    }
   });
 
   test("uses context.impersonateTransport with safari default, omits synthetic UA, and accepts flag before URL", async () => {

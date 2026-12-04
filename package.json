@@ -297,6 +297,9 @@
     "turndown-plugin-gfm": "^1.0.2",
     "uuid": "^14.0.1"
   },
+  "optionalDependencies": {
+    "wreq-js": "^3.3.0"
+  },
   "devDependencies": {
     "@biomejs/biome": "^2.5.0",
     "@changesets/cli": "^2.27.0",
