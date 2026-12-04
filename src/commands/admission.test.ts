@@ -441,4 +441,21 @@ describe("admission jobs", () => {
     const payload = data[0] as { dir: string; jobs: { job_id: string }[] };
     expect(payload.jobs.map((job) => job.job_id).sort()).toEqual(["job-first", "job-second"]);
   });
+
+  test("collapses newlines in default admission run labels", async () => {
+    fixtureBaseDir();
+    const { emit } = captureEmit();
+    process.exitCode = undefined;
+    await buildProgram(emit).parseAsync(
+      ["admission", "run", "--resource", "build", "--", "/bin/sh", "-c", "true\n# second line"],
+      { from: "user" },
+    );
+    expect(process.exitCode ?? 0).toBe(0);
+
+    const hist = captureEmit();
+    await buildProgram(hist.emit).parseAsync(["admission", "history", "--json"], { from: "user" });
+    const payload = hist.data[0] as { groups: Array<{ label: string }> };
+    expect(payload.groups[0]?.label).toBe("/bin/sh -c true # second line");
+    expect(payload.groups[0]?.label).not.toContain("\n");
+  });
 });

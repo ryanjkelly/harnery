@@ -163,6 +163,11 @@ function parseLookback(raw: string): number | undefined {
   return parseDurationMs(raw) ?? undefined;
 }
 
+function formatSingleLineLabel(raw: string | undefined): string {
+  const flat = (raw ?? "").replace(/\s+/g, " ").trim();
+  return flat || "(no label)";
+}
+
 function describeHistoryGroup(group: AdmissionHistoryGroup): string {
   const outcomes = Object.entries(group.outcomes)
     .filter(([outcome]) => outcome !== "released")
@@ -172,7 +177,7 @@ function describeHistoryGroup(group: AdmissionHistoryGroup): string {
       ? `held p50 ${formatJobAge(group.hold_ms.p50)}, p90 ${formatJobAge(group.hold_ms.p90)}`
       : "no completed holds";
   return (
-    `  ${group.label || "(no label)"}: ${group.count} run(s), ${group.queued} queued; ` +
+    `  ${formatSingleLineLabel(group.label)}: ${group.count} run(s), ${group.queued} queued; ` +
     `waited p50 ${formatJobAge(group.wait_ms.p50)}, p90 ${formatJobAge(group.wait_ms.p90)}, ` +
     `max ${formatJobAge(group.wait_ms.max)}, total ${formatJobAge(group.wait_ms.total)}; ${hold}` +
     (outcomes.length > 0 ? `; ${outcomes.join(", ")}` : "")
@@ -190,9 +195,9 @@ function describeHistoryRecord(record: AdmissionHistoryRecord): string {
     ...(record.signal ? [`signal ${record.signal}`] : []),
   ];
   const behind = record.waited_behind?.length
-    ? ` (behind: ${record.waited_behind.join(", ")})`
+    ? ` (behind: ${record.waited_behind.map((b) => formatSingleLineLabel(b)).join(", ")})`
     : "";
-  return `  ${record.ended_at} ${record.resource} ${record.label || "(no label)"}: ${bits.join(", ")}${behind}`;
+  return `  ${record.ended_at} ${record.resource} ${formatSingleLineLabel(record.label)}: ${bits.join(", ")}${behind}`;
 }
 
 /** Parse an integer flag with a bounded range; undefined means invalid. */
@@ -396,10 +401,13 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
         process.exitCode = 1;
         return;
       }
-      const joined = commandArgs.join(" ");
+      const joined = commandArgs.join(" ").replace(/\s+/g, " ").trim();
       const label =
-        opts.label ??
-        (joined.length > LABEL_MAX_CHARS ? `${joined.slice(0, LABEL_MAX_CHARS - 3)}...` : joined);
+        opts.label !== undefined
+          ? opts.label.replace(/\s+/g, " ").trim()
+          : joined.length > LABEL_MAX_CHARS
+            ? `${joined.slice(0, LABEL_MAX_CHARS - 3)}...`
+            : joined;
 
       // A nested run on a resource this process tree already holds would wait
       // on its own parent forever, and HARNERY_ADMISSION_SKIP=1 opts one

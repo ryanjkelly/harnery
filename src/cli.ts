@@ -6,12 +6,14 @@
  * compose their own commands on top. See examples/extending-with-commander.ts.
  */
 
+import { configureCompactRootHelp } from "./cli-help.ts";
 import { createHarneryProgram } from "./commander.ts";
 
 async function main(): Promise<void> {
   const program = createHarneryProgram({
     binName: "harn",
   });
+  configureCompactRootHelp(program);
 
   await program.parseAsync(process.argv);
 }

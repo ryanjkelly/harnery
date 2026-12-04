@@ -160,6 +160,7 @@ describe("schedule list", () => {
     await run("list");
     const text = out.text.join("");
     expect(text).toContain("backup");
+    expect(text).toContain("nightly-check");
     expect(text).toContain("Nightly check");
     expect(text).toContain("Coverage");
     for (const source of SCHEDULE_SOURCES) expect(text).toContain(source);

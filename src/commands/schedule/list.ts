@@ -227,6 +227,7 @@ export function registerScheduleListCommands(
       } else {
         const rows = records.map((r) => ({
           source: r.source,
+          id: r.id,
           title: r.title || r.id,
           trigger: formatTrigger(r.trigger, zone),
           "next run": formatWhen(r.next_run_at, zone),
