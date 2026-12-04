@@ -492,11 +492,19 @@ lists them.
    you need to see the window, pass \`screenshot_out_file\` with a file path
    and read that file. Inline screenshots are redacted from the output unless
    you pass \`--keep-screenshot\`, because they flood your context.
-3. **Act by element token** \`"<snapshot_id>:<row>"\` from the latest state:
-   click, \`set_value\`, or invoke, batched through \`run_steps\` when several
-   actions belong together.
-4. **Read back** the state after acting. Confirm the change landed before you
-   retry anything; never repeat an action blind.
+3. **Check visibility before clicking a row in a scrollable list or picker.**
+   Get the token and screenshot from the same \`get_window_state\` call with
+   \`include_screenshot: true\` and \`screenshot_out_file\`. A token can still
+   name a clipped row, and cua can send its click to the control at those
+   coordinates. Click only if the screenshot shows the intended row at the
+   click point inside the visible list, with no other control covering it.
+   If you cannot confirm that, scroll or filter first, then get a fresh
+   screenshot and token. Send the click as its own call.
+4. **Act by element token** \`"<snapshot_id>:<row>"\` from the latest state:
+   click, \`set_value\`, or invoke. Use \`run_steps\` only for actions that do
+   not need a fresh read between them.
+5. **Read back** the state after acting. Stop the sequence if the click opens
+   an unexpected screen. Confirm the result before retrying anything.
 
 ## Rules
 
