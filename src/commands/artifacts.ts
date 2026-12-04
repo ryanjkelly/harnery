@@ -177,49 +177,107 @@ export function registerArtifactsCommand(
 
   root
     .command("list")
-    .description("Inventory every artifact workspace with its cleanup classification.")
+    .description("Inventory artifact workspaces with their cleanup classification (newest first).")
     .option("--json", "Output as JSON")
     .option("--mine", "Only workspaces owned by the current agent session")
     .option(
       "--min-bytes <n>",
       "Only workspaces whose allocated disk use is at least n bytes; unknown sizes stay listed",
     )
+    .option(
+      "--classification <type>",
+      "Only workspaces with this cleanup classification (e.g. managed-current, managed-held, managed-expired, unmanaged)",
+    )
+    .option(
+      "--slug <text>",
+      "Only workspaces whose slug or directory name contains this text (case-insensitive)",
+    )
+    .option("--limit <n>", "Maximum rows to return (default 50; 0 = all)")
+    .option(
+      "--deletions",
+      "Include the last 7 days of recent_deletions records (omitted by default; count stays in meta)",
+    )
     .option("--actor <instance-id>", "Owner identity for --mine; defaults to the current agent")
-    .action((opts: { mine?: boolean; minBytes?: string; actor?: string; json?: boolean }) => {
-      run(emit, () => {
-        if (opts.json) emit.config({ format: "json" });
-        const repoRoot = requireRepoRoot(context);
-        const minBytes = opts.minBytes === undefined ? undefined : parseMinBytes(opts.minBytes);
-        let owner: string | undefined;
-        if (opts.mine) {
-          owner = opts.actor ?? currentActor(repoRoot)?.instance_id;
-          if (!owner) throw new Error("--mine needs a resolvable agent session; none was found");
-        }
-        const allRows = inventoryArtifacts(repoRoot, {
-          freshnessSeconds: coordFreshnessSeconds(repoRoot),
+    .action(
+      (opts: {
+        mine?: boolean;
+        minBytes?: string;
+        classification?: string;
+        slug?: string;
+        limit?: string;
+        deletions?: boolean;
+        actor?: string;
+        json?: boolean;
+      }) => {
+        run(emit, () => {
+          if (opts.json) emit.config({ format: "json" });
+          const repoRoot = requireRepoRoot(context);
+          const minBytes = opts.minBytes === undefined ? undefined : parseMinBytes(opts.minBytes);
+          const limit = parseListLimit(opts.limit, 50);
+          let owner: string | undefined;
+          if (opts.mine) {
+            owner = opts.actor ?? currentActor(repoRoot)?.instance_id;
+            if (!owner) throw new Error("--mine needs a resolvable agent session; none was found");
+          }
+          const slugNeedle = opts.slug?.trim().toLowerCase() || undefined;
+          const classification = opts.classification?.trim() || undefined;
+          const allRows = inventoryArtifacts(repoRoot, {
+            freshnessSeconds: coordFreshnessSeconds(repoRoot),
+          });
+          const matched = allRows
+            .filter(
+              (row) =>
+                (owner === undefined || row.owner_instance_id === owner) &&
+                (minBytes === undefined || row.bytes === null || row.bytes >= minBytes) &&
+                (classification === undefined || row.classification === classification) &&
+                (slugNeedle === undefined ||
+                  (row.slug ?? "").toLowerCase().includes(slugNeedle) ||
+                  row.name.toLowerCase().includes(slugNeedle)),
+            )
+            .sort((left, right) => {
+              const leftTs = Date.parse(left.last_modified_at ?? left.created_at ?? "");
+              const rightTs = Date.parse(right.last_modified_at ?? right.created_at ?? "");
+              const leftValid = Number.isFinite(leftTs);
+              const rightValid = Number.isFinite(rightTs);
+              if (leftValid && rightValid && rightTs !== leftTs) return rightTs - leftTs;
+              if (leftValid !== rightValid) return rightValid ? 1 : -1;
+              return right.name.localeCompare(left.name);
+            });
+          const rows = limit !== null && matched.length > limit ? matched.slice(0, limit) : matched;
+          const recentDeletions = readArtifactDeletions(repoRoot, {
+            since: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
+          });
+          const filtered =
+            opts.mine === true ||
+            minBytes !== undefined ||
+            classification !== undefined ||
+            slugNeedle !== undefined;
+          emit.data({
+            rows,
+            // Totals and budget warnings always describe the whole inventory.
+            meta: {
+              ...inventoryMeta(emit, repoRoot, allRows),
+              matched: matched.length,
+              shown: rows.length,
+              limit,
+              truncated: rows.length < matched.length,
+              recent_deletions_count: recentDeletions.length,
+              ...(filtered
+                ? {
+                    filters: {
+                      owner_instance_id: owner ?? null,
+                      min_bytes: minBytes ?? null,
+                      ...(classification !== undefined ? { classification } : {}),
+                      ...(opts.slug?.trim() ? { slug: opts.slug.trim() } : {}),
+                    },
+                  }
+                : {}),
+            },
+            ...(opts.deletions ? { recent_deletions: recentDeletions } : {}),
+          });
         });
-        const rows = allRows.filter(
-          (row) =>
-            (owner === undefined || row.owner_instance_id === owner) &&
-            (minBytes === undefined || row.bytes === null || row.bytes >= minBytes),
-        );
-        const recentDeletions = readArtifactDeletions(repoRoot, {
-          since: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
-        });
-        const filtered = opts.mine === true || minBytes !== undefined;
-        emit.data({
-          rows,
-          // Totals and budget warnings always describe the whole inventory.
-          meta: {
-            ...inventoryMeta(emit, repoRoot, allRows),
-            ...(filtered
-              ? { filters: { owner_instance_id: owner ?? null, min_bytes: minBytes ?? null } }
-              : {}),
-          },
-          recent_deletions: recentDeletions,
-        });
-      });
-    });
+      },
+    );
 
   root
     .command("show <ref>")
@@ -550,6 +608,16 @@ function inventoryMeta(
   const report = artifactUsageReport(repoRoot, rows);
   for (const warning of report.warnings) emit.log(warning, "warn");
   return { ...summarize(rows), ...report };
+}
+
+function parseListLimit(raw: string | undefined, fallback: number): number | null {
+  if (raw === undefined) return fallback;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error("--limit must be a non-negative integer (0 for all)");
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  return parsed === 0 ? null : parsed;
 }
 
 function collect(value: string, previous: string[]): string[] {

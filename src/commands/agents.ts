@@ -1605,8 +1605,16 @@ async function runShow(name: string, opts: { json?: boolean }): Promise<void> {
   // Match authority-safe V3 generations by resolved display name.
   const nowSec = Math.floor(Date.now() / 1000);
   const cutoff = nowSec - freshnessCutoffSecs();
+  const wanted = name
+    .trim()
+    .replace(/^agent-/i, "")
+    .toLowerCase();
   const matches = readLiveCoordinationRows(root).filter((row) => {
-    if ((row.name ?? "").toLowerCase() !== name.toLowerCase()) return false;
+    const candidate = (row.name ?? "")
+      .trim()
+      .replace(/^agent-/i, "")
+      .toLowerCase();
+    if (!wanted || candidate !== wanted) return false;
     const ts = Date.parse(row.last_heartbeat);
     return Number.isFinite(ts) && ts / 1000 >= cutoff;
   });
@@ -5515,9 +5523,16 @@ function formatDuration(ms: number): string {
 }
 
 export function describeParentReference(reference: AgentParentReference): string {
-  return reference.state === "verified"
-    ? `${reference.parent_name ?? "unnamed"} (${reference.parent_instance_id}; ${reference.source}; ${reference.addressable ? "addressable" : "not addressable"})`
-    : `${reference.state}: ${reference.reason}`;
+  if (reference.state === "verified") {
+    return `${reference.parent_name ?? "unnamed"} (${reference.parent_instance_id}; ${reference.source}; ${reference.addressable ? "addressable" : "not addressable"})`;
+  }
+  if (
+    reference.state === "none" ||
+    (reference.state === "unknown" && reference.reason === "native_child_identity_unavailable")
+  ) {
+    return "none";
+  }
+  return `${reference.state}: ${reference.reason}`;
 }
 
 /**

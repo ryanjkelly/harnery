@@ -274,6 +274,37 @@ describe("decision list --limit", () => {
   });
 });
 
+describe("decision search --limit and filters", () => {
+  test("limits rows, filters by --open/--status/--tier, and supports --limit 0", async () => {
+    const root = fixture();
+    const d1 = fileDecision(root, { question: "Cache strategy alpha?", tier: 1, stakes: "small" });
+    fileDecision(root, { question: "Cache strategy beta?", tier: 2, stakes: "medium" });
+    fileDecision(root, { question: "Cache strategy gamma?", tier: 1, stakes: "small" });
+    resolveDecision(root, d1.manifest!.decision_id, {
+      recommendation: "Use LRU",
+      evidence: ["benchmarked"],
+      resolved_by: "tester",
+    });
+
+    const capped = await run(["decision", "search", "cache", "--limit", "2"]);
+    const cappedData = capped.data as {
+      rows: Row[];
+      meta: { total: number; shown: number; limit: number | null; truncated: boolean };
+    };
+    expect(cappedData.rows).toHaveLength(2);
+    expect(cappedData.meta).toMatchObject({ total: 3, shown: 2, limit: 2, truncated: true });
+
+    const all = await run(["decision", "search", "cache", "--limit", "0"]);
+    expect((all.data as { rows: Row[] }).rows).toHaveLength(3);
+
+    const tier2 = await run(["decision", "search", "cache", "--tier", "2"]);
+    expect((tier2.data as { rows: Row[] }).rows).toHaveLength(1);
+
+    const resolvedOnly = await run(["decision", "search", "cache", "--status", "resolved"]);
+    expect((resolvedOnly.data as { rows: Row[] }).rows).toHaveLength(1);
+  });
+});
+
 function liveV3Fixture(owner: string, nativeSession: string): string {
   const root = fixture();
   for (const key of coordinationEnvKeys) {

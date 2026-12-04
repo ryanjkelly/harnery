@@ -464,4 +464,90 @@ describe("artifacts command", () => {
       removeDir(repoRoot);
     }
   });
+
+  test("list omits recent_deletions by default, supports --deletions, --limit, --classification, and --slug", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "harnery-artifact-list-filters-"));
+    Bun.spawnSync(["git", "init", "-q"], { cwd: repoRoot });
+    try {
+      const invoke = async (args: string[]) => {
+        const data: Record<string, unknown>[] = [];
+        const errors: { message?: string }[] = [];
+        const program = createHarneryProgram({
+          context: { repoRoot },
+          emit: {
+            config() {},
+            data: (value) => {
+              data.push(value as Record<string, unknown>);
+            },
+            rows() {},
+            text() {},
+            file() {},
+            log() {},
+            error: (value) => {
+              errors.push(value as { message?: string });
+            },
+            setExitCode() {},
+          },
+        });
+        await program.parseAsync(["artifacts", ...args], { from: "user" });
+        return { data, errors };
+      };
+      expect((await invoke(["create", "alpha-report", "--purpose", "Alpha"])).errors).toEqual([]);
+      expect(
+        (
+          await invoke([
+            "create",
+            "beta-held",
+            "--purpose",
+            "Beta",
+            "--hold",
+            "review",
+            "--hold-reason",
+            "Pending review",
+            "--actor",
+            "binding_actor_1",
+          ])
+        ).errors,
+      ).toEqual([]);
+      expect((await invoke(["create", "gamma-report", "--purpose", "Gamma"])).errors).toEqual([]);
+
+      const defaultList = await invoke(["list"]);
+      expect(defaultList.errors).toEqual([]);
+      expect(defaultList.data[0]?.recent_deletions).toBeUndefined();
+      expect(defaultList.data[0]?.meta).toMatchObject({
+        total: 3,
+        matched: 3,
+        shown: 3,
+        limit: 50,
+        truncated: false,
+        recent_deletions_count: 0,
+      });
+
+      const withDeletions = await invoke(["list", "--deletions"]);
+      expect(withDeletions.data[0]?.recent_deletions).toEqual([]);
+
+      const limited = await invoke(["list", "--limit", "2"]);
+      expect(limited.data[0]?.rows).toHaveLength(2);
+      expect(limited.data[0]?.meta).toMatchObject({
+        total: 3,
+        matched: 3,
+        shown: 2,
+        limit: 2,
+        truncated: true,
+      });
+
+      const bySlug = await invoke(["list", "--slug", "REPORT"]);
+      expect(bySlug.data[0]?.rows).toHaveLength(2);
+      expect(bySlug.data[0]?.meta).toMatchObject({ total: 3, matched: 2, shown: 2 });
+
+      const byClass = await invoke(["list", "--classification", "managed-held"]);
+      expect(byClass.data[0]?.rows).toHaveLength(1);
+      expect((byClass.data[0]?.rows as Array<{ slug: string }>)[0]?.slug).toBe("beta-held");
+
+      const badLimit = await invoke(["list", "--limit", "-1"]);
+      expect(badLimit.errors).toHaveLength(1);
+    } finally {
+      removeDir(repoRoot);
+    }
+  });
 });

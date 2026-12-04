@@ -17,6 +17,7 @@ import {
   lintJournal,
   listArchives,
   loadJournal,
+  normalizeJournalPeerName,
   parseJournal,
   pruneArchives,
   resolveOwnerByName,
@@ -76,43 +77,84 @@ export function registerJournalCommand(program: Command, emitParam: EmitContext)
   // ── read ──────────────────────────────────────────────────────────────
   root
     .command("read")
-    .description("Render a journal to stdout. No --name: my own. With --name: a peer's.")
-    .option("--name <name>", "Read the named peer's journal (case-insensitive)")
+    .description(
+      "Render a journal to stdout. No --name: my own. With --name: a peer's (falls back to their latest archive if ended).",
+    )
+    .option(
+      "--name <name>",
+      "Read the named peer's journal (case-insensitive; agent- prefix optional)",
+    )
     .option("--owner <id>", "Read by instance_id directly")
     .option("--archive <basename>", "Read an archive file (e.g. <owner>-<ts>.md)")
+    .option(
+      "--archived",
+      "Read the latest archive for --name or --owner instead of the active file",
+    )
     .option("--limit <n>", "Cap entries rendered (newest first)", "50")
-    .action((opts: { name?: string; owner?: string; archive?: string; limit: string }) => {
-      try {
-        runRead(opts);
-      } catch (err) {
-        emit.error({ code: "read_failed", message: (err as Error).message });
-        process.exit(1);
-      }
-    });
+    .action(
+      (opts: {
+        name?: string;
+        owner?: string;
+        archive?: string;
+        archived?: boolean;
+        limit: string;
+      }) => {
+        try {
+          runRead(opts);
+        } catch (err) {
+          emit.error({ code: "read_failed", message: (err as Error).message });
+          process.exit(1);
+        }
+      },
+    );
 
   // ── list ──────────────────────────────────────────────────────────────
   root
     .command("list")
-    .description("Summarize all active journals + archive count")
+    .description("Summarize active journals or archived journals (newest first)")
     .option("--archives", "List archive files instead of active journals")
-    .action((opts: { archives?: boolean }) => {
+    .option("--name <name>", "Filter to one agent name (case-insensitive; agent- prefix optional)")
+    .option(
+      "--limit <n>",
+      "Maximum rows to return (default 30 for --archives, all for active; 0 = all)",
+    )
+    .action((opts: { archives?: boolean; name?: string; limit?: string }) => {
       try {
+        const nameFilter = opts.name ? normalizeJournalPeerName(opts.name).toLowerCase() : null;
+        const limit = parseNonNegativeLimit(opts.limit, opts.archives ? 30 : null);
         if (opts.archives) {
-          const items = listArchives().map((a) => {
-            const doc = parseSafe(a.path);
-            const lastEntry = doc?.entries[0];
-            const ageMin = Math.floor((Date.now() - a.mtimeMs) / 60000);
-            return {
-              basename: a.basename,
-              name: doc?.header.name ?? "unknown",
-              entries: doc?.entries.length ?? 0,
-              bytes: a.bytes,
-              archived_min_ago: ageMin,
-              last_category: lastEntry?.category ?? null,
-              last_ts: lastEntry?.ts_display ?? null,
-            };
+          const allItems = listArchives()
+            .map((a) => {
+              const doc = parseSafe(a.path);
+              const lastEntry = doc?.entries[0];
+              const ageMin = Math.floor((Date.now() - a.mtimeMs) / 60000);
+              return {
+                basename: a.basename,
+                name: doc?.header.name ?? "unknown",
+                entries: doc?.entries.length ?? 0,
+                bytes: a.bytes,
+                archived_min_ago: ageMin,
+                last_category: lastEntry?.category ?? null,
+                last_ts: lastEntry?.ts_display ?? null,
+              };
+            })
+            .filter(
+              (row) =>
+                !nameFilter || normalizeJournalPeerName(row.name).toLowerCase() === nameFilter,
+            );
+          const total = allItems.length;
+          const rows =
+            limit !== null && allItems.length > limit ? allItems.slice(0, limit) : allItems;
+          emit.data({
+            rows,
+            meta: {
+              total,
+              shown: rows.length,
+              limit,
+              truncated: rows.length < total,
+              ...(nameFilter ? { name: normalizeJournalPeerName(opts.name!) } : {}),
+            },
           });
-          emit.data({ rows: items });
           return;
         }
         const dir = journalDir();
@@ -130,6 +172,12 @@ export function registerJournalCommand(program: Command, emitParam: EmitContext)
           const instanceId = f.replace(/\.md$/, "");
           const doc = loadJournal(instanceId);
           if (!doc) continue;
+          if (
+            nameFilter &&
+            normalizeJournalPeerName(doc.header.name).toLowerCase() !== nameFilter
+          ) {
+            continue;
+          }
           rows.push({
             instance_id: instanceId,
             name: doc.header.name,
@@ -143,12 +191,166 @@ export function registerJournalCommand(program: Command, emitParam: EmitContext)
         const instant = (row: (typeof rows)[number]) =>
           row.last_ts_iso ? Date.parse(row.last_ts_iso) : Number.NEGATIVE_INFINITY;
         rows.sort((a, b) => instant(b) - instant(a));
-        emit.data({ rows });
+        const total = rows.length;
+        const shownRows = limit !== null && rows.length > limit ? rows.slice(0, limit) : rows;
+        emit.data({
+          rows: shownRows,
+          meta: {
+            total,
+            shown: shownRows.length,
+            limit,
+            truncated: shownRows.length < total,
+            ...(nameFilter ? { name: normalizeJournalPeerName(opts.name!) } : {}),
+          },
+        });
       } catch (err) {
         emit.error({ code: "list_failed", message: (err as Error).message });
         process.exit(1);
       }
     });
+
+  // ── search ────────────────────────────────────────────────────────────
+  root
+    .command("search <query...>")
+    .description(
+      "Case-insensitive substring search across active and archived journals (newest first)",
+    )
+    .option("--name <name>", "Filter to one agent name (case-insensitive; agent- prefix optional)")
+    .option("--category <category>", `Filter to one category: ${JOURNAL_CATEGORIES.join(" | ")}`)
+    .option("--active-only", "Search only active journals")
+    .option("--archives-only", "Search only archived journals")
+    .option("--limit <n>", "Maximum matching entries to return (default 25; 0 = all)")
+    .action(
+      (
+        query: string[],
+        opts: {
+          name?: string;
+          category?: string;
+          activeOnly?: boolean;
+          archivesOnly?: boolean;
+          limit?: string;
+        },
+      ) => {
+        try {
+          if (opts.activeOnly && opts.archivesOnly) {
+            emit.error({
+              code: "conflicting_flags",
+              message: "--active-only and --archives-only cannot be used together",
+            });
+            process.exit(1);
+          }
+          const q = query.join(" ").trim();
+          if (!q) {
+            emit.error({ code: "empty_query", message: "journal search: query is empty" });
+            process.exit(1);
+          }
+          const catFilter = opts.category ? validateCategory(opts.category) : null;
+          const nameFilter = opts.name ? normalizeJournalPeerName(opts.name).toLowerCase() : null;
+          const limit = parseNonNegativeLimit(opts.limit, 25);
+          const needle = q.toLowerCase();
+
+          type SearchHit = {
+            source: "active" | "archived";
+            name: string;
+            instance_id: string | null;
+            archive: string | null;
+            category: string;
+            ts_display: string;
+            ts_iso: string;
+            snippet: string;
+            _sortMs: number;
+          };
+          const hits: SearchHit[] = [];
+
+          const scanDoc = (
+            doc: JournalDoc,
+            meta: {
+              source: "active" | "archived";
+              instanceId: string | null;
+              archive: string | null;
+            },
+          ) => {
+            if (
+              nameFilter &&
+              normalizeJournalPeerName(doc.header.name).toLowerCase() !== nameFilter
+            ) {
+              return;
+            }
+            for (const entry of doc.entries) {
+              if (catFilter && entry.category !== catFilter) continue;
+              const haystack = `${entry.category}\n${entry.body}`.toLowerCase();
+              const idx = haystack.indexOf(needle);
+              if (idx === -1) continue;
+              const compact = entry.body.replace(/\s+/g, " ").trim();
+              const bodyIdx = compact.toLowerCase().indexOf(needle);
+              let snippet: string;
+              if (compact.length <= 180) {
+                snippet = compact;
+              } else if (bodyIdx === -1) {
+                snippet = `${compact.slice(0, 179)}…`;
+              } else {
+                const start = Math.max(0, bodyIdx - 60);
+                const end = Math.min(compact.length, start + 180);
+                snippet = `${start > 0 ? "…" : ""}${compact.slice(start, end)}${end < compact.length ? "…" : ""}`;
+              }
+              const tsMs = Date.parse(entry.ts_iso);
+              hits.push({
+                source: meta.source,
+                name: doc.header.name,
+                instance_id: meta.instanceId,
+                archive: meta.archive,
+                category: entry.category,
+                ts_display: entry.ts_display,
+                ts_iso: entry.ts_iso,
+                snippet,
+                _sortMs: Number.isFinite(tsMs) ? tsMs : 0,
+              });
+            }
+          };
+
+          if (!opts.archivesOnly) {
+            const dir = journalDir();
+            for (const f of readdirSync(dir)) {
+              if (!f.endsWith(".md")) continue;
+              const instanceId = f.replace(/\.md$/, "");
+              const doc = loadJournal(instanceId);
+              if (!doc) continue;
+              scanDoc(doc, { source: "active", instanceId, archive: null });
+            }
+          }
+          if (!opts.activeOnly) {
+            for (const a of listArchives()) {
+              const doc = parseSafe(a.path);
+              if (!doc) continue;
+              scanDoc(doc, {
+                source: "archived",
+                instanceId: doc.header.session_id || null,
+                archive: a.basename,
+              });
+            }
+          }
+
+          hits.sort((left, right) => right._sortMs - left._sortMs);
+          const total = hits.length;
+          const sliced = limit !== null && hits.length > limit ? hits.slice(0, limit) : hits;
+          emit.data({
+            rows: sliced.map(({ _sortMs: _, ...row }) => row),
+            meta: {
+              total,
+              shown: sliced.length,
+              limit,
+              truncated: sliced.length < total,
+              query: q,
+              ...(nameFilter ? { name: normalizeJournalPeerName(opts.name!) } : {}),
+              ...(catFilter ? { category: catFilter } : {}),
+            },
+          });
+        } catch (err) {
+          emit.error({ code: "search_failed", message: (err as Error).message });
+          process.exit(1);
+        }
+      },
+    );
 
   // ── tail ──────────────────────────────────────────────────────────────
   root
@@ -349,7 +551,13 @@ export function registerJournalCommand(program: Command, emitParam: EmitContext)
 
 // ─── runRead ──────────────────────────────────────────────────────────────
 
-function runRead(opts: { name?: string; owner?: string; archive?: string; limit: string }): void {
+function runRead(opts: {
+  name?: string;
+  owner?: string;
+  archive?: string;
+  archived?: boolean;
+  limit: string;
+}): void {
   const limit = Number.parseInt(opts.limit, 10);
   if (opts.archive) {
     const dir = journalDir();
@@ -363,9 +571,67 @@ function runRead(opts: { name?: string; owner?: string; archive?: string; limit:
     return;
   }
 
+  if (opts.archived) {
+    const found = findLatestArchive({ name: opts.name, owner: opts.owner });
+    if (!found) {
+      const label = opts.name ?? opts.owner ?? "current agent";
+      emit.error({
+        code: "no_archive",
+        message: `no archived journal found for "${label}". Try \`${resolveBinName()} journal list --archives\`.`,
+      });
+      process.exit(1);
+    }
+    process.stdout.write(
+      `${formatArchiveBanner(found.archive) + renderJournal(found.doc, limit)}\n`,
+    ); // lint-ok-emission: archived journal render
+    return;
+  }
+
+  if (opts.name) {
+    const liveOwner = resolveOwnerByName(opts.name);
+    if (liveOwner) {
+      const liveDoc = loadJournal(liveOwner);
+      if (liveDoc) {
+        const root = monorepoRoot();
+        const hb = root ? readLiveCoordinationRow(root, liveOwner) : null;
+        const staleBanner = renderStaleBannerIfNeeded(hb?.last_heartbeat);
+        process.stdout.write(`${staleBanner + renderJournal(liveDoc, limit)}\n`); // lint-ok-emission: pretty render, multi-line markdown for direct TTY/pipe consumption
+        return;
+      }
+    }
+    const archived = findLatestArchive({ name: opts.name, owner: liveOwner ?? undefined });
+    if (archived) {
+      process.stdout.write(
+        `${formatArchiveBanner(archived.archive) + renderJournal(archived.doc, limit)}\n`,
+      ); // lint-ok-emission: archived fallback render
+      return;
+    }
+    if (liveOwner) {
+      emit.error({
+        code: "no_journal",
+        message: `no active or archived journal for ${normalizeJournalPeerName(opts.name)} (owner=${liveOwner.slice(0, 8)}…)`,
+      });
+      process.exit(1);
+    }
+    emit.error({
+      code: "no_match",
+      message: `no live or archived journal named "${opts.name}". Try \`${resolveBinName()} journal list --archives\`.`,
+    });
+    process.exit(1);
+  }
+
   const owner = resolveTargetOwner(opts);
   const doc = loadJournal(owner);
   if (!doc) {
+    if (opts.owner) {
+      const archived = findLatestArchive({ owner });
+      if (archived) {
+        process.stdout.write(
+          `${formatArchiveBanner(archived.archive) + renderJournal(archived.doc, limit)}\n`,
+        ); // lint-ok-emission: archived fallback render
+        return;
+      }
+    }
     emit.error({
       code: "no_journal",
       message: `no journal for owner=${owner.slice(0, 8)}… (file not created yet)`,
@@ -377,6 +643,43 @@ function runRead(opts: { name?: string; owner?: string; archive?: string; limit:
   const hb = root ? readLiveCoordinationRow(root, owner) : null;
   const staleBanner = renderStaleBannerIfNeeded(hb?.last_heartbeat);
   process.stdout.write(`${staleBanner + renderJournal(doc, limit)}\n`); // lint-ok-emission: pretty render, multi-line markdown for direct TTY/pipe consumption
+}
+
+function parseNonNegativeLimit(raw: string | undefined, fallback: number | null): number | null {
+  if (raw === undefined) return fallback;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error("--limit must be a non-negative integer (0 for all)");
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  return parsed === 0 ? null : parsed;
+}
+
+function formatArchiveBanner(archive: { basename: string; mtimeMs: number }): string {
+  const ageMin = Math.max(0, Math.floor((Date.now() - archive.mtimeMs) / 60_000));
+  const ageStr = ageMin < 60 ? `${ageMin}m` : `${Math.floor(ageMin / 60)}h ${ageMin % 60}m`;
+  return `[ARCHIVED: ${archive.basename} (${ageStr} ago)]\n\n`;
+}
+
+function findLatestArchive(target: { name?: string; owner?: string }): {
+  archive: { path: string; basename: string; mtimeMs: number; bytes: number };
+  doc: JournalDoc;
+} | null {
+  const wantedName = target.name ? normalizeJournalPeerName(target.name).toLowerCase() : null;
+  const wantedOwner = target.owner?.trim() || null;
+  for (const archive of listArchives()) {
+    if (wantedOwner && archive.basename.startsWith(`${wantedOwner}-`)) {
+      const doc = parseSafe(archive.path);
+      if (doc) return { archive, doc };
+    }
+    if (wantedName) {
+      const doc = parseSafe(archive.path);
+      if (doc && normalizeJournalPeerName(doc.header.name).toLowerCase() === wantedName) {
+        return { archive, doc };
+      }
+    }
+  }
+  return null;
 }
 
 function runLint(opts: { all?: boolean; owner?: string }): void {

@@ -229,22 +229,74 @@ export function registerDecisionCommand(program: Command, emitParam: EmitContext
   root
     .command("search <query...>")
     .description("Substring search over questions, context, resolutions, bodies (incl. archive).")
-    .action((query: string[]) => {
-      const coordRoot = coordRootOrExit();
-      const q = query.join(" ");
-      const hits: Record<string, unknown>[] = searchDecisions(coordRoot, q).map((h) => ({
-        ...summarize(h.manifest),
-        where: h.where,
-        snippet: h.snippet,
-      }));
-      const localIds = new Set(hits.map((h) => String(h.decision_id)));
-      const dockets = loadRemoteDockets(coordRoot);
-      for (const h of searchRemoteDecisions(dockets, q)) {
-        if (localIds.has(h.decision.decision_id)) continue;
-        hits.push({ ...summarizeRemote(h.decision, h.source), where: h.where, snippet: h.snippet });
-      }
-      emit.data({ rows: hits, meta: { total: hits.length, query: q } });
-    });
+    .option("--status <status>", "Filter by status")
+    .option("--tier <0|1|2>", "Filter by tier")
+    .option("--open", "Only non-terminal decisions (the live queue)")
+    .option("--limit <n>", "Maximum rows to return (default 50; 0 = all)")
+    .action(
+      (
+        query: string[],
+        opts: { status?: string; tier?: string; open?: boolean; limit?: string },
+      ) => {
+        const coordRoot = coordRootOrExit();
+        const status = opts.status ? parseStatus(opts.status) : undefined;
+        const tier = opts.tier !== undefined ? parseTier(opts.tier) : undefined;
+        let limit: number | null;
+        if (opts.limit !== undefined) {
+          if (!/^\d+$/.test(opts.limit.trim())) {
+            return fail("bad_request", "--limit must be a non-negative integer (0 for all)");
+          }
+          const parsed = Number.parseInt(opts.limit.trim(), 10);
+          limit = parsed === 0 ? null : parsed;
+        } else {
+          limit = 50;
+        }
+        const q = query.join(" ");
+        const matchesFilter = (row: Record<string, unknown>): boolean => {
+          const rowStatus = String(row.status ?? "");
+          if (status && rowStatus !== status) return false;
+          if (tier !== undefined && row.tier !== tier) return false;
+          if (opts.open && TERMINAL.has(rowStatus as DecisionStatus)) return false;
+          return true;
+        };
+        const hits: Record<string, unknown>[] = searchDecisions(coordRoot, q)
+          .map((h) => ({
+            ...summarize(h.manifest),
+            where: h.where,
+            snippet: h.snippet,
+          }))
+          .filter(matchesFilter);
+        const localIds = new Set(hits.map((h) => String(h.decision_id)));
+        const dockets = loadRemoteDockets(coordRoot);
+        for (const h of searchRemoteDecisions(dockets, q)) {
+          if (localIds.has(h.decision.decision_id)) continue;
+          const row = {
+            ...summarizeRemote(h.decision, h.source),
+            where: h.where,
+            snippet: h.snippet,
+          };
+          if (!matchesFilter(row)) continue;
+          hits.push(row);
+        }
+        const total = hits.length;
+        const shownRows = limit !== null && hits.length > limit ? hits.slice(0, limit) : hits;
+        emit.data({
+          rows: shownRows,
+          meta: {
+            total,
+            shown: shownRows.length,
+            limit,
+            truncated: shownRows.length < total,
+            query: q,
+            filter: {
+              status: status ?? null,
+              tier: tier ?? null,
+              open: !!opts.open,
+            },
+          },
+        });
+      },
+    );
 
   // ── claim ────────────────────────────────────────────────────────────────
   root

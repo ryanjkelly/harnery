@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { plainStatusAttention, plainStatusOverlaps, statusBoxRows } from "./agents.ts";
+import {
+  describeParentReference,
+  plainStatusAttention,
+  plainStatusOverlaps,
+  statusBoxRows,
+} from "./agents.ts";
 
 const base = {
   full: false,
@@ -154,5 +159,17 @@ describe("plain style problem rows", () => {
       ),
     ).toEqual([{ name: "Owen", sharedFiles: ["b.ts"] }]);
     expect(plainStatusOverlaps([], [{ name: "Owen", files: ["/r/a.ts"] }])).toEqual([]);
+  });
+});
+
+describe("describeParentReference", () => {
+  test("renders top-level sessions without native child identity as none while keeping conflicts explicit", () => {
+    expect(
+      describeParentReference({ state: "unknown", reason: "native_child_identity_unavailable" }),
+    ).toBe("none");
+    expect(describeParentReference({ state: "none", reason: "no_native_parent" })).toBe("none");
+    expect(describeParentReference({ state: "conflict", reason: "parent_sources_disagree" })).toBe(
+      "conflict: parent_sources_disagree",
+    );
   });
 });

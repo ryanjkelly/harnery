@@ -495,13 +495,21 @@ export function loadJournal(instanceId: string, root?: string | null): JournalDo
   return parseJournal(path, readFileSync(path, "utf8"));
 }
 
+/** Strip an optional `agent-` display prefix and trim whitespace for peer lookups. */
+export function normalizeJournalPeerName(name: string): string {
+  const trimmed = name.trim();
+  return /^agent-/i.test(trimmed) ? trimmed.slice("agent-".length) : trimmed;
+}
+
 /** Resolve an agent name through the authority-safe V3 coordination projection. */
 export function resolveOwnerByName(name: string): string | null {
   const root = monorepoRoot();
   if (!root) return null;
+  const wanted = normalizeJournalPeerName(name).toLowerCase();
+  if (!wanted) return null;
   return (
     readLiveCoordinationRows(root).find(
-      (row) => (row.name ?? "").toLowerCase() === name.toLowerCase(),
+      (row) => normalizeJournalPeerName(row.name ?? "").toLowerCase() === wanted,
     )?.instance_id ?? null
   );
 }
