@@ -96,7 +96,11 @@ export function leftHue(left: number | null): number | null {
 
 /** Inline style that feeds a hue to the `--h` custom property the classes below read. */
 export function hueStyle(left: number | null): React.CSSProperties | undefined {
-  const h = leftHue(left);
+  return hueVar(leftHue(left));
+}
+
+/** Inline style for an explicit hue on the same oklch scale as `leftHue`. */
+export function hueVar(h: number | null): React.CSSProperties | undefined {
   return h == null ? undefined : ({ "--h": h } as React.CSSProperties);
 }
 export const HUE_TEXT = "text-[oklch(0.52_0.15_var(--h))] dark:text-[oklch(0.8_0.14_var(--h))]";
@@ -239,6 +243,153 @@ export function paceOf(m: Meter, now: number): Pace | null {
   };
 }
 
+// ---------------------------------------------------------------------------
+// risk, pace gap, projection and time ticks
+// ---------------------------------------------------------------------------
+
+export type Severity = "normal" | "watch" | "warning" | "critical";
+
+export const SEVERITY_RANK: Record<Severity, number> = {
+  normal: 0,
+  watch: 1,
+  warning: 2,
+  critical: 3,
+};
+
+/** Hue per tier on the `leftHue` scale: green, yellow, orange, red. */
+export const SEVERITY_HUE: Record<Severity, number> = {
+  normal: 150,
+  watch: 95,
+  warning: 60,
+  critical: 25,
+};
+
+export interface Risk {
+  severity: Severity;
+  /**
+   * Share (0-1) of the allowance meant for the rest of the window that was
+   * already spent ahead of an even pace. Null when the window is unusable.
+   */
+  pressure: number | null;
+  /** What set the tier: pace pressure, the near-empty floor, or plain percent used. */
+  reason: "pace" | "capacity" | "percent";
+}
+
+function tierAt(value: number, watch: number, warning: number, critical: number): Severity {
+  return value >= critical
+    ? "critical"
+    : value >= warning
+      ? "warning"
+      : value >= watch
+        ? "watch"
+        : "normal";
+}
+
+/** Milliseconds left in the meter's window, when its reset falls inside a known window. */
+function windowRemaining(m: Meter, now: number): number | null {
+  if (!m.resetsAt || !m.durationMs) return null;
+  const remainingMs = Date.parse(m.resetsAt) - now;
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0 || remainingMs > m.durationMs) return null;
+  return remainingMs;
+}
+
+/**
+ * How at risk a limit is. The colour follows how much of the allowance for the
+ * rest of the window was already spent ahead of an even pace (10% watch, 25%
+ * warning, 50% critical), so a limit that is low only because its window is
+ * nearly over stays calm. A near-empty floor applies regardless (95% used is
+ * at least watch, 99% warning, 100% critical). Without a usable window, plain
+ * percent used decides (50 / 75 / 90).
+ */
+export function riskOf(m: Meter, now: number): Risk | null {
+  if (m.left == null) return null;
+  const used = 100 - m.left;
+  const floor = tierAt(used, 95, 99, 100);
+  const remainingMs = windowRemaining(m, now);
+  let severity: Severity;
+  let pressure: number | null = null;
+  let reason: Risk["reason"];
+  if (remainingMs == null || !m.durationMs) {
+    severity = tierAt(used, 50, 75, 90);
+    reason = "percent";
+  } else {
+    const elapsed = 100 * (1 - remainingMs / m.durationMs);
+    pressure = Math.max(0, (used - elapsed) / (100 - elapsed));
+    severity = tierAt(pressure, 0.1, 0.25, 0.5);
+    reason = "pace";
+  }
+  if (SEVERITY_RANK[floor] > SEVERITY_RANK[severity]) {
+    severity = floor;
+    reason = "capacity";
+  }
+  return { severity, pressure, reason };
+}
+
+/** One sentence on why a limit has its tier, for the hover text. */
+export function riskReason(r: Risk, m: Meter): string {
+  const tier = r.severity.charAt(0).toUpperCase() + r.severity.slice(1);
+  if (r.reason === "capacity") return `${tier}: ${100 - (m.left ?? 0)}% of this limit is used.`;
+  if (r.reason === "percent")
+    return `${tier}: ${100 - (m.left ?? 0)}% used (no reset window to pace against).`;
+  return `${tier}: ${Math.round((r.pressure ?? 0) * 100)}% of what is meant for the rest of this window was spent ahead of an even pace.`;
+}
+
+/**
+ * How far what is left sits from an even pace, in window time: positive is
+ * time to spare, negative is time over. Ten points in a 5-hour window is 30
+ * minutes; in a weekly window it is 16h 48m. Null without a usable window.
+ */
+export function paceGap(m: Meter, now: number): number | null {
+  const remainingMs = windowRemaining(m, now);
+  if (remainingMs == null || m.left == null || !m.durationMs) return null;
+  const expected = 100 * (remainingMs / m.durationMs);
+  return ((m.left - expected) / 100) * m.durationMs;
+}
+
+/** Points either side of an even pace that read as "on pace" in the gap label. */
+export const GAP_TOLERANCE_POINTS = 1;
+
+/**
+ * Percent of the limit projected to be left unused when it resets, at the
+ * pace's rate. Only for day-or-longer windows, where unused allowance is lost
+ * value; null when the limit is projected to run out first or no rate is known.
+ */
+export function unusedAtReset(m: Meter, pace: Pace | null, now: number): number | null {
+  if (!pace || pace.runOutMs != null || m.left == null || !m.resetsAt) return null;
+  if (!m.durationMs || m.durationMs < DAY) return null;
+  const remainingMs = Date.parse(m.resetsAt) - now;
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return null;
+  let ratePerMs: number;
+  const recentRate = m.recent?.ratePerHour;
+  if (pace.basis === "recent" && recentRate != null) {
+    ratePerMs = Math.max(0, recentRate) / HOUR;
+  } else {
+    const elapsedMs = m.durationMs - remainingMs;
+    if (elapsedMs <= 0) return null;
+    ratePerMs = (100 - m.left) / elapsedMs;
+  }
+  return Math.max(0, Math.round(m.left - ratePerMs * remainingMs));
+}
+
+/** Projected unused share at or above which the board calls it out. */
+export const UNUSED_CALLOUT = 10;
+
+/**
+ * Bar positions (percent from the left, matching the fill) of hour ticks for
+ * windows under a day, day ticks up to about a week, and week ticks beyond,
+ * counted back from the reset. Empty when the window is unknown or too short.
+ */
+export function timeTicks(durationMs: number | null): number[] {
+  if (!durationMs) return [];
+  const unit = durationMs < DAY ? HOUR : durationMs <= 8 * DAY ? DAY : 7 * DAY;
+  const out: number[] = [];
+  for (let k = 1; k * unit < durationMs && out.length < 40; k++) {
+    const p = (100 * k * unit) / durationMs;
+    if (p < 99.5) out.push(p);
+  }
+  return out;
+}
+
 /** "Based on your last 24 hours" / "Based on the average since this window started". */
 export function paceBasis(p: Pace): string {
   if (p.basis === "average" || p.lookbackMs == null) {
@@ -340,7 +491,7 @@ export function UsageBoard({ tools, now }: { tools: ToolStatus[]; now: number })
   return (
     <Section
       title="Usage left"
-      hint="What each account has left. The big number is its tightest limit right now. The thin mark on each bar is where an even pace would be."
+      hint="What each account has left. The big number is the limit most at risk right now. Colour shows risk: how much of the allowance for the rest of the window was already spent early. The thin mark on each bar is where an even pace would be; the faint ticks are hours, days or weeks back from the reset."
     >
       <div className="overflow-hidden rounded-lg border border-border bg-card">
         <div
@@ -382,10 +533,9 @@ export function UsageRow({
 }) {
   const meters = accountMeters(a);
   const known = meters.filter((m) => m.left != null);
-  const tightest = known.length
-    ? known.reduce((min, m) => ((m.left ?? 101) < (min.left ?? 101) ? m : min))
-    : null;
-  const tightPace = tightest ? paceOf(tightest, now) : null;
+  const tightest = mostAtRisk(known, now);
+  const tightRisk = tightest ? riskOf(tightest, now) : null;
+  const tightHue = tightRisk ? SEVERITY_HUE[tightRisk.severity] : null;
   const source = a.source ? SOURCE_LABELS[a.source] : null;
   const bySlot = new Map(meters.map((m) => [m.slot, m] as const));
   const signedOut = !a.loggedIn && !known.length;
@@ -396,9 +546,7 @@ export function UsageRow({
         BOARD_GRID,
         signedOut ? TONE.danger.accentBorder : tightest ? "" : TONE.neutral.accentBorder,
       )}
-      style={
-        tightest ? { borderLeftColor: `oklch(0.72 0.17 ${leftHue(tightest.left)})` } : undefined
-      }
+      style={tightHue != null ? { borderLeftColor: `oklch(0.72 0.17 ${tightHue})` } : undefined}
     >
       <div className="col-span-2 flex min-w-0 items-center gap-3 md:col-span-1">
         <BrandLogo brand={tool} className="size-6 shrink-0" />
@@ -431,18 +579,17 @@ export function UsageRow({
 
       <div className="col-span-2 md:col-span-1">
         {tightest ? (
-          <div style={hueStyle(tightest.left)}>
+          <div style={hueVar(tightHue)}>
             <div className={cn("text-3xl font-semibold leading-none tabular-nums", HUE_TEXT)}>
               {tightest.left}%
             </div>
             <div className="mt-1 text-xs text-muted-foreground">
               left · {tightest.label.replace(/\s*\(.*\)/, "").toLowerCase()}
+              {tightRisk && SEVERITY_RANK[tightRisk.severity] >= SEVERITY_RANK.warning ? (
+                <SeverityLabel severity={tightRisk.severity} className="ml-1.5" />
+              ) : null}
             </div>
-            {tightPace ? (
-              <Tooltip content={paceBasis(tightPace)} side="top" triggerClassName="flex">
-                <PaceTag pace={tightPace} className="mt-0.5 cursor-help" stacked />
-              </Tooltip>
-            ) : null}
+            <PaceTag meter={tightest} now={now} className="mt-0.5" stacked />
           </div>
         ) : (
           <div className={cn("text-sm font-medium", TONE[signedOut ? "danger" : "neutral"].text)}>
@@ -463,26 +610,151 @@ export function UsageRow({
   );
 }
 
+/** The known meter most at risk: highest tier first, then least left. */
+export function mostAtRisk(meters: Meter[], now: number): Meter | null {
+  let best: { m: Meter; rank: number } | null = null;
+  for (const m of meters) {
+    if (m.left == null) continue;
+    const rank = SEVERITY_RANK[riskOf(m, now)?.severity ?? "normal"];
+    if (
+      !best ||
+      rank > best.rank ||
+      (rank === best.rank && (m.left ?? 101) < (best.m.left ?? 101))
+    ) {
+      best = { m, rank };
+    }
+  }
+  return best?.m ?? null;
+}
+
+export function SeverityLabel({ severity, className }: { severity: Severity; className?: string }) {
+  return (
+    <span
+      className={cn("text-[11px] font-semibold", HUE_TEXT, className)}
+      style={hueVar(SEVERITY_HUE[severity])}
+    >
+      {severity.charAt(0).toUpperCase() + severity.slice(1)}
+    </span>
+  );
+}
+
+/**
+ * The pace line under a limit: how far it sits from an even pace in window
+ * time, then either when it runs out at the current rate or how much is on
+ * track to go unused at the reset.
+ */
 export function PaceTag({
-  pace,
+  meter: m,
+  now,
   className,
   stacked,
 }: {
-  pace: Pace;
+  meter: Meter;
+  now: number;
   className?: string;
   stacked?: boolean;
 }) {
-  const p = PACE_LABEL[pace.state];
+  const gap = paceGap(m, now);
+  const pace = paceOf(m, now);
+  const risk = riskOf(m, now);
+  if (gap == null && !pace) return null;
+  const unused = unusedAtReset(m, pace, now);
+  const points = gap != null && m.durationMs ? (100 * gap) / m.durationMs : 0;
+  const onPace = gap != null && Math.abs(points) < GAP_TOLERANCE_POINTS;
+  const over = gap != null && !onPace && gap < 0;
+  const gapText =
+    gap == null
+      ? null
+      : onPace
+        ? "● on pace"
+        : over
+          ? `▲ ${humanizeDuration(-gap)} over pace`
+          : `▼ ${humanizeDuration(gap)} to spare`;
+  const gapTone =
+    onPace || gap == null
+      ? TONE.neutral.text
+      : over
+        ? risk?.severity === "critical"
+          ? TONE.danger.text
+          : TONE.warn.text
+        : TONE.act.text;
+  const tail =
+    pace?.runOutMs != null ? (
+      <span className={cn(TONE.danger.text, stacked && "block")}>
+        {stacked || !gapText ? "" : " · "}out in ~{humanizeDuration(pace.runOutMs)}
+        {pace.basis === "recent" ? (
+          <span className="font-normal text-muted-foreground"> (recent)</span>
+        ) : null}
+      </span>
+    ) : unused != null && unused >= UNUSED_CALLOUT ? (
+      <span className={cn("font-normal text-muted-foreground", stacked && "block")}>
+        {stacked || !gapText ? "" : " · "}~{unused}% unused at reset
+      </span>
+    ) : null;
   return (
-    <div className={cn("text-[11px] font-medium", TONE[p.tone].text, className)}>
-      {p.icon} {p.text}
-      {pace.basis === "recent" ? (
-        <span className="font-normal text-muted-foreground"> (recent)</span>
+    <Tooltip
+      side="top"
+      triggerClassName="flex"
+      content={<PaceExplanation meter={m} now={now} gap={gap} pace={pace} unused={unused} />}
+    >
+      <div className={cn("cursor-help text-[11px] font-medium", className)}>
+        {gapText ? <span className={gapTone}>{gapText}</span> : null}
+        {tail}
+      </div>
+    </Tooltip>
+  );
+}
+
+/** Hover text for a limit: amount left, the even-pace comparison, risk, rate and reset. */
+export function PaceExplanation({
+  meter: m,
+  now,
+  gap,
+  pace,
+  unused,
+}: {
+  meter: Meter;
+  now: number;
+  gap: number | null;
+  pace: Pace | null;
+  unused: number | null;
+}) {
+  const risk = riskOf(m, now);
+  const remainingMs = m.resetsAt ? Date.parse(m.resetsAt) - now : NaN;
+  const expected =
+    m.durationMs && Number.isFinite(remainingMs) && remainingMs > 0
+      ? evenLeft(m, remainingMs)
+      : null;
+  const points = gap != null && m.durationMs ? Math.round((100 * gap) / m.durationMs) : null;
+  return (
+    <div className="space-y-0.5">
+      <div>
+        {m.left != null ? `${m.left}% of the ${m.label.toLowerCase()} limit left` : "unknown"}
+      </div>
+      {expected != null ? (
+        <div className="opacity-80">
+          An even pace would leave {Math.round(expected)}% now (the thin mark)
+          {points != null && points !== 0 && gap != null
+            ? `, so this is ${Math.abs(points)} points ${points > 0 ? "ahead" : "behind"}: about ${humanizeDuration(Math.abs(gap))} of this window.`
+            : "."}
+        </div>
       ) : null}
-      {pace.runOutMs != null ? (
-        <span className={cn(TONE.danger.text, stacked && "block")}>
-          {stacked ? "" : " · "}out in ~{humanizeDuration(pace.runOutMs)}
-        </span>
+      {risk && risk.severity !== "normal" ? (
+        <div className="opacity-80">{riskReason(risk, m)}</div>
+      ) : null}
+      {pace?.runOutMs != null ? (
+        <div className="opacity-80">
+          {`At this rate it runs out in about ${humanizeDuration(pace.runOutMs)}, before it resets. ${paceBasis(pace)}`}
+        </div>
+      ) : unused != null && unused >= UNUSED_CALLOUT && pace ? (
+        <div className="opacity-80">
+          {`At this rate about ${unused}% will still be unused when it resets. ${paceBasis(pace)}`}
+        </div>
+      ) : null}
+      {m.resetsAt ? (
+        <div className="opacity-80">
+          resets <FormattedDateTime iso={m.resetsAt} />
+        </div>
       ) : null}
     </div>
   );
@@ -490,74 +762,62 @@ export function PaceTag({
 
 export function LeftMeter({ meter: m, now }: { meter: Meter; now: number }) {
   const pace = paceOf(m, now);
+  const risk = riskOf(m, now);
+  const hue = risk ? SEVERITY_HUE[risk.severity] : null;
+  const ticks = timeTicks(m.durationMs);
+  const unused = unusedAtReset(m, pace, now);
   return (
-    <Tooltip
-      side="top"
-      content={
-        <div className="space-y-0.5">
-          <div>
-            {m.left != null ? `${m.left}% of the ${m.label.toLowerCase()} limit left` : "unknown"}
+    <div className="w-full" style={hueVar(hue)}>
+      <Tooltip
+        side="top"
+        triggerClassName="block w-full"
+        content={
+          <PaceExplanation meter={m} now={now} gap={paceGap(m, now)} pace={pace} unused={unused} />
+        }
+      >
+        <div className="w-full cursor-help">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="flex min-w-0 items-baseline gap-1.5">
+              <span className="truncate text-muted-foreground">{m.label}</span>
+              {risk && SEVERITY_RANK[risk.severity] >= SEVERITY_RANK.warning ? (
+                <SeverityLabel severity={risk.severity} />
+              ) : null}
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              {m.recent ? <Sparkline points={m.recent.points} /> : null}
+              <span className={cn("font-semibold tabular-nums", m.left != null ? HUE_TEXT : "")}>
+                {m.left != null ? `${m.left}%` : "?"}
+              </span>
+            </span>
           </div>
-          {pace ? (
-            <>
-              {pace.expectedLeft != null ? (
-                <div className="opacity-80">
-                  An even pace would leave {Math.round(pace.expectedLeft)}% now (the thin mark).
-                </div>
-              ) : null}
-              <div className="opacity-80">{PACE_LABEL[pace.state].hint}</div>
-              <div className="opacity-80">{paceBasis(pace)}</div>
-              {pace.runOutMs != null ? (
-                <div className="opacity-80">
-                  At this rate it runs out in about {humanizeDuration(pace.runOutMs)}, before it
-                  resets.
-                </div>
-              ) : null}
-            </>
-          ) : null}
-          {m.resetsAt ? (
-            <div className="opacity-80">
-              resets <FormattedDateTime iso={m.resetsAt} />
-            </div>
-          ) : null}
-        </div>
-      }
-      triggerClassName="block w-full"
-    >
-      <div className="w-full cursor-help" style={hueStyle(m.left)}>
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="min-w-0 truncate text-muted-foreground">{m.label}</span>
-          <span className="flex shrink-0 items-center gap-1.5">
-            {m.recent ? <Sparkline points={m.recent.points} /> : null}
-            <span className={cn("font-semibold tabular-nums", m.left != null ? HUE_TEXT : "")}>
-              {m.left != null ? `${m.left}%` : "?"}
-            </span>
-          </span>
-        </div>
-        <div className="relative mt-1.5 h-2 w-full rounded-full bg-muted">
-          <div
-            className={cn("h-full rounded-full", m.left != null ? HUE_BG : TONE.neutral.dot)}
-            style={{ width: `${m.left ?? 0}%` }}
-          />
-          {pace?.expectedLeft != null ? (
+          <div className="relative mt-1.5 h-2 w-full rounded-full bg-muted">
             <div
-              className="absolute -top-1 h-4 w-0.5 -translate-x-1/2 rounded-full bg-foreground/80"
-              style={{ left: `${pace.expectedLeft}%` }}
-              aria-hidden
+              className={cn("h-full rounded-full", m.left != null ? HUE_BG : TONE.neutral.dot)}
+              style={{ width: `${m.left ?? 0}%` }}
             />
-          ) : null}
+            {ticks.map((p) => (
+              <div
+                key={p}
+                className="absolute inset-y-0 w-px bg-background/70"
+                style={{ left: `${p}%` }}
+                aria-hidden
+              />
+            ))}
+            {paceGap(m, now) != null && pace?.expectedLeft != null ? (
+              <div
+                className="absolute -top-1 h-4 w-0.5 -translate-x-1/2 rounded-full bg-foreground/80"
+                style={{ left: `${pace.expectedLeft}%` }}
+                aria-hidden
+              />
+            ) : null}
+          </div>
         </div>
-        <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-[11px] text-muted-foreground">
-          {pace ? <PaceTag pace={pace} /> : null}
-          {m.resetsAt ? (
-            <span>
-              {pace ? "· " : ""}
-              {resetLabel(m.resetsAt, now)}
-            </span>
-          ) : null}
-        </div>
+      </Tooltip>
+      <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-[11px] text-muted-foreground">
+        <PaceTag meter={m} now={now} />
+        {m.resetsAt ? <span>{resetLabel(m.resetsAt, now)}</span> : null}
       </div>
-    </Tooltip>
+    </div>
   );
 }
 
@@ -782,7 +1042,8 @@ export function humanizeDuration(ms: number): string {
   const rm = m % 60;
   if (h < 24) return rm ? `${h}h ${rm}m` : `${h}h`;
   const d = Math.floor(h / 24);
-  if (d < 30) return `${d}d`;
+  const rh = h % 24;
+  if (d < 30) return rh ? `${d}d ${rh}h` : `${d}d`;
   const mo = Math.floor(d / 30);
   if (mo < 12) return `${mo}mo`;
   return `${Math.floor(mo / 12)}y`;
