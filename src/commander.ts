@@ -547,7 +547,7 @@ function harneryCommandBundles({
       "fetch <url>",
       `HTTP GET (or --method) with cookie-jar attach + persist. Default jar is ~/.cache/harnery/cookies.json (shared with ${binName} cookies / ${binName} browse).`,
       async (program) =>
-        (await import("./commands/fetch.ts")).registerFetchCommand(program, emit, context),
+        (await import("./commands/fetch.ts")).registerFetchCommand(program, emit, context, binName),
       { hasOptions: true },
     ),
     lazy(

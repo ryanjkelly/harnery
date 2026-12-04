@@ -18,14 +18,17 @@ function captureEmit(): {
   data: unknown[];
   files: Array<{ path: string; summary: Record<string, unknown> }>;
   text: string[];
+  logs: Array<{ msg: string; level?: string }>;
 } {
   const data: unknown[] = [];
   const files: Array<{ path: string; summary: Record<string, unknown> }> = [];
   const text: string[] = [];
+  const logs: Array<{ msg: string; level?: string }> = [];
   return {
     data,
     files,
     text,
+    logs,
     emit: {
       config: () => {},
       data: (payload) => data.push(payload),
@@ -35,7 +38,7 @@ function captureEmit(): {
       error: (error) => {
         throw error;
       },
-      log: () => {},
+      log: (msg, level) => logs.push({ msg, level }),
       setExitCode: () => {},
     },
   };
@@ -266,5 +269,88 @@ describe("fetch command --impersonate", () => {
     expect(captured.text).toEqual(["chrome-ok"]);
     expect(calls[0]?.impersonate).toBe("chrome");
     expect(calls[0]?.headers["Accept-Language"]).toBe("en-US");
+  });
+});
+
+describe("fetch command --read and sparseScripted escalation", () => {
+  test("--read converts HTML to markdown and does not flag rich articles", async () => {
+    const html = `<!doctype html><html><head><title>Article Title</title></head><body>
+<article>
+  <h1>Article Title</h1>
+  <p>${"This is a real server-rendered paragraph with plenty of readable content. ".repeat(20)}</p>
+</article>
+<script>console.log("analytics")</script>
+</body></html>`;
+    globalThis.fetch = (async () =>
+      new Response(html, {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      })) as unknown as typeof fetch;
+
+    const captured = captureEmit();
+    await createHarneryProgram({ binName: "mycli", emit: captured.emit }).parseAsync(
+      ["fetch", "https://example.com/article", "--read", "--no-cookies", "--no-pace", "--json"],
+      { from: "user" },
+    );
+
+    expect(captured.data).toHaveLength(1);
+    expect(captured.data[0]).toMatchObject({
+      status: 200,
+      title: "Article Title",
+      sparseScripted: false,
+    });
+    const payload = captured.data[0] as { body: string; escalationHint?: string };
+    expect(payload.body).toContain("real server-rendered paragraph");
+    expect(payload.escalationHint).toBeUndefined();
+  });
+
+  test("--read flags a client-side SPA shell and emits a bin-aware browser escalation hint", async () => {
+    const spa = `<!doctype html><html><body><div id="root"></div><script src="/bundle.js"></script></body></html>`;
+    globalThis.fetch = (async () =>
+      new Response(spa, { headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+
+    const jsonOut = captureEmit();
+    await createHarneryProgram({ binName: "mycli", emit: jsonOut.emit }).parseAsync(
+      ["fetch", "https://spa.example/app", "--read", "--no-cookies", "--no-pace", "--json"],
+      { from: "user" },
+    );
+    expect(jsonOut.data[0]).toMatchObject({
+      sparseScripted: true,
+      body: "",
+      escalationHint: expect.stringContaining("mycli webview https://spa.example/app"),
+    });
+
+    const textOut = captureEmit();
+    await createHarneryProgram({ binName: "mycli", emit: textOut.emit }).parseAsync(
+      ["fetch", "https://spa.example/app", "--read", "--no-cookies", "--no-pace"],
+      { from: "user" },
+    );
+    expect(textOut.logs.some((l) => l.level === "warn" && l.msg.includes("mycli browse"))).toBe(
+      true,
+    );
+  });
+
+  test("rejects --selector without --read and --read with --output", async () => {
+    const captured = captureEmit();
+    await expect(
+      createHarneryProgram({ emit: captured.emit }).parseAsync(
+        ["fetch", "https://example.com/", "--selector", "main", "--no-cookies", "--no-pace"],
+        { from: "user" },
+      ),
+    ).rejects.toMatchObject({ code: "fetch_error", message: expect.stringContaining("--read") });
+
+    await expect(
+      createHarneryProgram({ emit: captured.emit }).parseAsync(
+        [
+          "fetch",
+          "https://example.com/",
+          "--read",
+          "--output",
+          "/tmp/out.md",
+          "--no-cookies",
+          "--no-pace",
+        ],
+        { from: "user" },
+      ),
+    ).rejects.toMatchObject({ code: "fetch_error", message: expect.stringContaining("--output") });
   });
 });

@@ -26,6 +26,8 @@ An HTTP request that writes the response body to stdout and speaks to the **shar
 | `--timeout <ms>` | Request timeout in milliseconds. Default `30000`. |
 | `--impersonate` | Mimic a browser TLS and HTTP/2 fingerprint (default profile: `safari`) using the built-in `wreq-js` transport. |
 | `--impersonate-profile <profile>` | Choose a browser TLS fingerprint profile (implies `--impersonate`, for example `safari`, `chrome`, `firefox`, or `edge`). |
+| `--read` | Extract an HTML response to clean markdown and warn when a scripted page looks sparse enough to need a real browser. |
+| `--selector <css>` | CSS selector for `--read` extraction (bypasses Readability). |
 | `--status` | Print the status line to stderr. |
 | `--headers` | Print response headers to stderr. |
 | `--json` | Output the full `FetchResult` (status, headers, body) as JSON. |

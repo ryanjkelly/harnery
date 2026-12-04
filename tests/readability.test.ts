@@ -17,7 +17,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { htmlToMarkdown } from "../src/lib/readability/client.ts";
+import { assessSparseScriptedHtml, htmlToMarkdown } from "../src/lib/readability/client.ts";
 
 // Tests that target the Turndown layer use `selector` to bypass Readability,
 // which is opinionated about what counts as an "article" and would otherwise
@@ -372,5 +372,32 @@ describe("htmlToMarkdown: React streaming SSR ($RC / $RS)", () => {
     const r = await htmlToMarkdown(html, { selector: "#root" });
     expect(r.output).toContain("Fallback kept");
     expect(r.output).not.toContain("Never placed");
+  });
+});
+
+describe("assessSparseScriptedHtml", () => {
+  test("flags scripted HTML with thin extracted text and few links", () => {
+    const spa =
+      '<html><body><div id="root"></div><a href="#top">Top</a><script src="/app.js"></script></body></html>';
+    const res = assessSparseScriptedHtml(spa, "");
+    expect(res).toEqual({
+      sparseScripted: true,
+      hasScripts: true,
+      extractedChars: 0,
+      pageLinks: 0,
+    });
+  });
+
+  test("does not flag script-free pages, long pages, or link-rich pages", () => {
+    expect(
+      assessSparseScriptedHtml("<p>Short static page</p>", "Short static page").sparseScripted,
+    ).toBe(false);
+    expect(
+      assessSparseScriptedHtml("<script>1</script><p>Long</p>", "x".repeat(1200)).sparseScripted,
+    ).toBe(false);
+    const links = Array.from({ length: 12 }, (_, i) => `<a href="/p/${i}">p${i}</a>`).join("");
+    expect(assessSparseScriptedHtml(`<script>1</script>${links}`, "Short nav").sparseScripted).toBe(
+      false,
+    );
   });
 });

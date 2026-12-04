@@ -36,7 +36,53 @@ export interface ReadabilityResult {
   title: string | null;
 }
 
+export interface SparseHtmlAssessment {
+  /** True when the HTML carries scripts with very little extracted text and few page links. */
+  sparseScripted: boolean;
+  hasScripts: boolean;
+  extractedChars: number;
+  pageLinks: number;
+}
+
 const DEFAULT_MAX_CHARS = 100_000;
+const SPARSE_TEXT_LIMIT = 1_000;
+const SPARSE_LINK_LIMIT = 10;
+const ANCHOR_HREF_RE = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+
+/**
+ * Assess whether a fetched HTML response looks like a client-side JavaScript
+ * shell (contains `<script>` tags, little extracted text, and few page links)
+ * that likely needs a real browser (`webview` / `browse`) to render.
+ */
+export function assessSparseScriptedHtml(
+  html: string,
+  extractedText: string,
+): SparseHtmlAssessment {
+  const hasScripts = /<script\b/i.test(html);
+  const extractedChars = extractedText.trim().length;
+  let pageLinks = 0;
+  if (hasScripts) {
+    for (const match of html.matchAll(ANCHOR_HREF_RE)) {
+      const href = (match[1] ?? match[2] ?? match[3] ?? "").trim().toLowerCase();
+      if (
+        href &&
+        !href.startsWith("#") &&
+        !href.startsWith("javascript:") &&
+        !href.startsWith("mailto:") &&
+        !href.startsWith("tel:")
+      ) {
+        pageLinks++;
+      }
+    }
+  }
+  return {
+    sparseScripted:
+      hasScripts && extractedChars < SPARSE_TEXT_LIMIT && pageLinks < SPARSE_LINK_LIMIT,
+    hasScripts,
+    extractedChars,
+    pageLinks,
+  };
+}
 
 /**
  * Convert raw HTML to clean markdown.

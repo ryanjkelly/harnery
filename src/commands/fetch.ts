@@ -11,6 +11,7 @@ import {
   fetchWithJar,
 } from "../lib/http/index.ts";
 import { commandPaceGate } from "../lib/pace/index.ts";
+import { assessSparseScriptedHtml, htmlToMarkdown } from "../lib/readability/index.ts";
 
 /**
  * `harn fetch`: HTTP request with cookie-jar attach + persist.
@@ -34,6 +35,8 @@ interface FetchOpts {
   timeout: string;
   impersonate?: boolean;
   impersonateProfile?: string;
+  read?: boolean;
+  selector?: string;
   status?: boolean;
   headers?: boolean;
   json?: boolean;
@@ -43,6 +46,7 @@ export function registerFetchCommand(
   program: Command,
   emit: EmitContext,
   context?: HarneryProgramContext,
+  binName = "harn",
 ): void {
   program
     .command("fetch <url>")
@@ -71,12 +75,17 @@ export function registerFetchCommand(
       "--impersonate-profile <profile>",
       "Browser TLS fingerprint profile to mimic (implies --impersonate; e.g. safari, chrome, firefox, edge)",
     )
+    .option(
+      "--read",
+      "Extract HTML response to clean markdown and flag scripted pages that appear to need browser rendering",
+    )
+    .option("--selector <css>", "CSS selector for --read extraction (bypasses Readability)")
     .option("--status", "Print status to stderr")
     .option("--headers", "Print response headers to stderr")
     .option("--json", "Output the full FetchResult (status, headers, body) as JSON")
     .action(async (url: string, opts: FetchOpts) => {
       try {
-        await runFetch(url, opts, emit, context);
+        await runFetch(url, opts, emit, context, binName);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         emit.error({ code: "fetch_error", message: msg });
@@ -90,7 +99,14 @@ async function runFetch(
   opts: FetchOpts,
   emit: EmitContext,
   context: HarneryProgramContext | undefined,
+  binName: string,
 ): Promise<void> {
+  if (opts.read && opts.output) {
+    throw new Error("--read cannot be combined with --output; omit --output or use --json.");
+  }
+  if (opts.selector && !opts.read) {
+    throw new Error("--selector requires --read.");
+  }
   const impersonateProfile =
     opts.impersonateProfile?.trim() || (opts.impersonate ? DEFAULT_IMPERSONATE_PROFILE : undefined);
   const transport = impersonateProfile
@@ -151,6 +167,79 @@ async function runFetch(
     });
   } finally {
     clearTimeout(timer);
+  }
+
+  if (opts.read) {
+    const rawText = new TextDecoder().decode(result.body);
+    const contentType = (result.headers["content-type"] ?? "").toLowerCase();
+    const isHtml =
+      !contentType ||
+      contentType.includes("text/html") ||
+      contentType.includes("application/xhtml+xml");
+
+    let bodyOut = rawText;
+    let title: string | null = null;
+    let sparseScripted = false;
+    let escalationHint: string | undefined;
+
+    if (isHtml && rawText.trim()) {
+      const pageUrl = result.url || url;
+      try {
+        const md = await htmlToMarkdown(rawText, { url: pageUrl, selector: opts.selector });
+        bodyOut = md.output;
+        title = md.title;
+        const assessment = assessSparseScriptedHtml(rawText, md.output);
+        sparseScripted = assessment.sparseScripted;
+        if (sparseScripted) {
+          escalationHint =
+            `Page has scripts with little extracted text (${assessment.extractedChars} chars, ${assessment.pageLinks} links) and likely needs JavaScript rendering; ` +
+            `retry with \`${binName} webview ${pageUrl}\` or \`${binName} browse ${pageUrl} --html | ${binName} read -\`.`;
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!opts.selector && /no main content/i.test(msg) && /<script\b/i.test(rawText)) {
+          const assessment = assessSparseScriptedHtml(rawText, "");
+          bodyOut = "";
+          title = null;
+          sparseScripted = true;
+          escalationHint =
+            `Page has scripts and no extractable main content (${assessment.pageLinks} links) and likely needs JavaScript rendering; ` +
+            `retry with \`${binName} webview ${pageUrl}\` or \`${binName} browse ${pageUrl} --html | ${binName} read -\`.`;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    if (opts.json) {
+      emit.data({
+        ...result,
+        body: bodyOut,
+        title,
+        sparseScripted,
+        ...(escalationHint ? { escalationHint } : {}),
+      });
+      return;
+    }
+    if (opts.status) {
+      emit.log(`${result.status} ${result.statusText}  ${result.url}`, "info");
+    }
+    if (opts.headers) {
+      for (const [k, v] of Object.entries(result.headers)) {
+        emit.log(`${k}: ${v}`, "info");
+      }
+    }
+    emit.text(bodyOut);
+    if (escalationHint) {
+      emit.log(escalationHint, "warn");
+    }
+    if (jar && result.cookiesSaved > 0) {
+      emit.log(
+        `saved ${result.cookiesSaved} cookie${result.cookiesSaved === 1 ? "" : "s"} to ${jar.path}`,
+        "info",
+      );
+    }
+    return;
   }
 
   if (opts.json) {
