@@ -8,7 +8,7 @@ sidebar:
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 :::caution[Pre-1.0]
-Harnery is still pre-1.0; the API surface is settling. Pin a specific minor version (`harnery@^0.57.0`) and read the [CHANGELOG](https://github.com/ryanjkelly/harnery/blob/main/CHANGELOG.md) before each upgrade.
+Harnery is still pre-1.0; the API surface is settling. Pin a specific minor version (`harnery@^0.58.0`) and read the [CHANGELOG](https://github.com/ryanjkelly/harnery/blob/main/CHANGELOG.md) before each upgrade.
 :::
 
 ## Requirements
@@ -62,7 +62,7 @@ Prefer to drive your package manager yourself? Same result:
 Pass flags to the one-liner through `bash -s --`:
 
 ```bash
-curl -fsSL https://harnery.com/install.sh | bash -s -- --method bun --version 0.57.0
+curl -fsSL https://harnery.com/install.sh | bash -s -- --method bun --version 0.58.0
 ```
 
 `--version` (or `HARNERY_VERSION`) pins a version, `--method npm|bun` forces a package manager, and `--install-runtime` installs Bun when neither Bun nor Node is present (without it, the installer prints how to get a runtime and exits). It's served straight from the docs site, so you can read it before running: [harnery.com/install.sh](https://harnery.com/install.sh).
