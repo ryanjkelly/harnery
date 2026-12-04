@@ -19,20 +19,24 @@ function writeSettings(): void {
       providerInstances: {
         claudeAgent: {
           driver: "claudeAgent",
-          displayName: "Claude (Admin)",
-          config: { homePath: "~/.claude_admin" },
+          displayName: "Claude (Personal)",
+          config: { homePath: "~/.claude_personal" },
         },
-        claudeAgent_ryan: {
+        claudeAgent_work: {
           driver: "claudeAgent",
-          displayName: "Claude (Ryan)",
-          config: { homePath: "~/.claude_ryan" },
+          displayName: "Claude (Work)",
+          config: { homePath: "~/.claude_work" },
         },
       },
     }),
   );
 }
 
-function writeSnapshot(at: string, adminWeekly: number): void {
+function writeSnapshot(
+  at: string,
+  personalWeekly: number,
+  extra: Record<string, unknown> = {},
+): void {
   const path = routeSnapshotPath(home);
   mkdirSync(join(path, ".."), { recursive: true });
   const account = (id: string, dir: string, used: number) => ({
@@ -48,11 +52,16 @@ function writeSnapshot(at: string, adminWeekly: number): void {
   writeFileSync(
     path,
     JSON.stringify({
-      at,
-      accounts: [
-        account("admin", ".claude_admin", adminWeekly),
-        account("ryan", ".claude_ryan", 0),
-      ],
+      tools: {
+        "claude-code": {
+          at,
+          accounts: [
+            account("personal", ".claude_personal", personalWeekly),
+            account("work", ".claude_work", 0),
+          ],
+        },
+        ...extra,
+      },
     }),
   );
 }
@@ -69,7 +78,7 @@ function note(
     bin: "harn",
     home,
     now,
-    env: { T3CODE_THREAD_ID: "t1", CLAUDE_CONFIG_DIR: join(home, ".claude_admin"), ...env },
+    env: { T3CODE_THREAD_ID: "t1", CLAUDE_CONFIG_DIR: join(home, ".claude_personal"), ...env },
     refresh: (family) => refreshed.push(family),
   });
 }
@@ -85,8 +94,8 @@ describe("sessionRouteNote", () => {
   test("names the sibling instance when the session's account is tight", () => {
     writeSnapshot("2026-12-04T10:55:00Z", 93);
     const text = note("SessionStart");
-    expect(text).toContain("Claude (Admin) has 7% left on its weekly limit");
-    expect(text).toContain("provider instance `claudeAgent_ryan`");
+    expect(text).toContain("Claude (Personal) has 7% left on its weekly limit");
+    expect(text).toContain("provider instance `claudeAgent_work`");
     expect(text).toContain("`harn devtools pick --family claude`");
   });
 
@@ -126,10 +135,44 @@ describe("sessionRouteNote", () => {
     expect(note("UserPromptSubmit")).not.toBe("");
     expect(note("UserPromptSubmit", NOW + 5 * 60_000)).toBe("");
     expect(note("PreToolUse", NOW + 5 * 60_000)).toContain(
-      "this subagent will run on Claude (Admin)",
+      "this subagent will run on Claude (Personal)",
     );
     expect(note("PreToolUse", NOW + 6 * 60_000)).toBe("");
     expect(note("SessionStart", NOW + 6 * 60_000)).not.toBe("");
+  });
+});
+
+describe("freshness per family", () => {
+  test("a fresh entry for another tool does not make old Claude figures usable", () => {
+    writeSnapshot("2026-12-04T10:00:00Z", 93, {
+      codex: { at: "2026-12-04T10:59:00Z", accounts: [] },
+    });
+    expect(note("SessionStart")).toBe("");
+    expect(refreshed).toEqual(["claude"]);
+  });
+
+  test("each family keeps its own refresh stamp", () => {
+    mkdirSync(join(routeSnapshotPath(home), ".."), { recursive: true });
+    writeFileSync(
+      join(routeSnapshotPath(home), "..", "route-refresh-codex.at"),
+      String(NOW - 60_000),
+    );
+    expect(note("SessionStart")).toBe("");
+    expect(refreshed).toEqual(["claude"]);
+  });
+
+  test("no refresh and no line with fewer than two instances of the family", () => {
+    writeFileSync(
+      join(home, ".t3", "userdata", "settings.json"),
+      JSON.stringify({
+        providerInstances: {
+          claudeAgent: { driver: "claudeAgent", config: { homePath: "~/.claude_personal" } },
+          claudeAgent_off: { driver: "claudeAgent", enabled: false },
+        },
+      }),
+    );
+    expect(note("SessionStart")).toBe("");
+    expect(refreshed).toEqual([]);
   });
 });
 

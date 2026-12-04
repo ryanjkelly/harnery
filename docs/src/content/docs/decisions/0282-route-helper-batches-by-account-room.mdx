@@ -27,14 +27,18 @@ but neither reached the agent at the moment it starts helpers.
    model-scoped limit counts only for its model; a passed reset counts as
    refilled. Tight means a sub-day limit at 80% used or a longer one at 85%.
    Switch only when the session is tight, the target is not, and the target has
-   15 or more points more left.
+   15 or more points more left. Accounts that are not tight rank ahead of tight
+   ones when choosing the target.
 3. **Same family only.** No suggestion crosses model families or reaches a
    pay-per-use route. When every account in the family is tight, the answer is
    `stay` and the choice stays with the agent or the person.
 4. **Hooks read a snapshot, never the network.** `devtools` and `devtools pick`
-   save the routing slice of their report. Hooks treat a snapshot older than
-   15 minutes as absent, stay silent, and start at most one background refresh
-   every five minutes.
+   save the routing slice of their report, with a read time per tool, so a
+   refresh of one family never makes another family's figures look current.
+   Hooks treat their family's entry as absent when it is older than 15
+   minutes, stay silent, and start at most one background refresh per family
+   every five minutes. A session with fewer than two instances of its family
+   reads nothing and refreshes nothing.
 5. **Remind, never block.** The line appears at session start, on prompts (at
    most hourly while unchanged) and on Claude Code subagent launches (at most
    every ten minutes), only under T3 Code, and only for a `switch`.

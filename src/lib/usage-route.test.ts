@@ -112,46 +112,46 @@ describe("accountRoom", () => {
 });
 
 describe("adviseRoute", () => {
-  const admin = acct("admin", ["/h/.claude_admin"], [q("5h", 8, SOON), q("weekly", 93)]);
-  const ryan = acct("ryan", ["/h/.claude", "/h/.claude_ryan"], [q("5h", 0, SOON), q("weekly", 0)]);
+  const personal = acct("personal", ["/h/.claude_personal"], [q("5h", 8, SOON), q("weekly", 93)]);
+  const work = acct("work", ["/h/.claude", "/h/.claude_work"], [q("5h", 0, SOON), q("weekly", 0)]);
   const instances = [
-    inst("claudeAgent_sandboxlog", "/h/.claude_admin", { wrapper: true }),
-    inst("claudeAgent", "/h/.claude_admin"),
-    inst("claudeAgent_ryan", "/h/.claude_ryan"),
+    inst("claudeAgent_log", "/h/.claude_personal", { wrapper: true }),
+    inst("claudeAgent", "/h/.claude_personal"),
+    inst("claudeAgent_work", "/h/.claude_work"),
   ];
 
   test("switches a tight session to the sibling with room, naming the plain instance", () => {
     const a = adviseRoute({
       family: "claude",
-      accounts: [admin, ryan],
+      accounts: [personal, work],
       instances,
-      currentHome: "/h/.claude_admin",
+      currentHome: "/h/.claude_personal",
       now: NOW,
     });
     expect(a.action).toBe("switch");
     expect(a.current?.instanceId).toBe("claudeAgent");
-    expect(a.best?.instanceId).toBe("claudeAgent_ryan");
-    expect(a.candidates.map((c) => c.instanceId)).toEqual(["claudeAgent_ryan", "claudeAgent"]);
+    expect(a.best?.instanceId).toBe("claudeAgent_work");
+    expect(a.candidates.map((c) => c.instanceId)).toEqual(["claudeAgent_work", "claudeAgent"]);
   });
 
   test("stays when the session's account is not tight", () => {
     const a = adviseRoute({
       family: "claude",
-      accounts: [admin, ryan],
+      accounts: [personal, work],
       instances,
-      currentHome: "/h/.claude_ryan",
+      currentHome: "/h/.claude_work",
       now: NOW,
     });
     expect(a.action).toBe("stay");
   });
 
   test("stays when the sibling is not clearly better", () => {
-    const close = acct("ryan", ["/h/.claude_ryan"], [q("weekly", 84)]);
+    const close = acct("work", ["/h/.claude_work"], [q("weekly", 84)]);
     const a = adviseRoute({
       family: "claude",
-      accounts: [admin, close],
+      accounts: [personal, close],
       instances,
-      currentHome: "/h/.claude_admin",
+      currentHome: "/h/.claude_personal",
       now: NOW,
     });
     expect(a.action).toBe("stay");
@@ -159,22 +159,41 @@ describe("adviseRoute", () => {
   });
 
   test("stays when every account is tight", () => {
-    const tight = acct("ryan", ["/h/.claude_ryan"], [q("5h", 90, SOON), q("weekly", 10)]);
+    const tight = acct("work", ["/h/.claude_work"], [q("5h", 90, SOON), q("weekly", 10)]);
     const a = adviseRoute({
       family: "claude",
-      accounts: [admin, tight],
+      accounts: [personal, tight],
       instances,
-      currentHome: "/h/.claude_admin",
+      currentHome: "/h/.claude_personal",
       now: NOW,
     });
     expect(a.action).toBe("stay");
     expect(a.reason).toContain("tight");
   });
 
+  test("a sibling that is not tight beats a tight one with slightly more left", () => {
+    const tightShort = acct("short", ["/h/.claude_short"], [q("5h", 82, SOON), q("weekly", 10)]);
+    const easy = acct("easy", ["/h/.claude_easy"], [q("weekly", 83)]);
+    const spent = acct("personal", ["/h/.claude_personal"], [q("weekly", 99)]);
+    const a = adviseRoute({
+      family: "claude",
+      accounts: [spent, tightShort, easy],
+      instances: [
+        ...instances,
+        inst("claudeAgent_short", "/h/.claude_short"),
+        inst("claudeAgent_easy", "/h/.claude_easy"),
+      ],
+      currentHome: "/h/.claude_personal",
+      now: NOW,
+    });
+    expect(a.best?.instanceId).toBe("claudeAgent_easy");
+    expect(a.action).toBe("switch");
+  });
+
   test("picks the roomiest without a known session account", () => {
-    const a = adviseRoute({ family: "claude", accounts: [admin, ryan], instances, now: NOW });
+    const a = adviseRoute({ family: "claude", accounts: [personal, work], instances, now: NOW });
     expect(a.action).toBe("pick");
-    expect(a.best?.instanceId).toBe("claudeAgent_ryan");
+    expect(a.best?.instanceId).toBe("claudeAgent_work");
   });
 
   test("ignores other families, signed-out accounts and disabled instances", () => {
@@ -182,16 +201,16 @@ describe("adviseRoute", () => {
     const out = acct("gone", ["/h/.claude_gone"], [q("weekly", 0)], { loggedIn: false });
     const a = adviseRoute({
       family: "claude",
-      accounts: [admin, codex, out],
+      accounts: [personal, codex, out],
       instances: [
         ...instances,
         inst("gone", "/h/.claude_gone"),
-        inst("claudeAgent_ryan2", "/h/.claude_ryan", { enabled: false }),
+        inst("claudeAgent_work2", "/h/.claude_work", { enabled: false }),
       ],
-      currentHome: "/h/.claude_admin",
+      currentHome: "/h/.claude_personal",
       now: NOW,
     });
-    expect(a.candidates.map((c) => c.accountId)).toEqual(["admin"]);
+    expect(a.candidates.map((c) => c.accountId)).toEqual(["personal"]);
     expect(a.action).toBe("stay");
   });
 
@@ -250,12 +269,12 @@ describe("T3 instances and snapshot", () => {
         providerInstances: {
           claudeAgent: {
             driver: "claudeAgent",
-            displayName: "Claude (Admin)",
-            config: { homePath: "~/.claude_admin" },
+            displayName: "Claude (Personal)",
+            config: { homePath: "~/.claude_personal" },
           },
           claudeAgent_log: {
             driver: "claudeAgent",
-            config: { homePath: "~/.claude_admin", launchArgs: "--settings x.json" },
+            config: { homePath: "~/.claude_personal", launchArgs: "--settings x.json" },
           },
           claudeDefault: { driver: "claudeAgent", enabled: false },
           codex_agents: { driver: "codex", config: { shadowHomePath: "~/.codex-t3/agents" } },
@@ -274,9 +293,9 @@ describe("T3 instances and snapshot", () => {
       "codex_agents",
     ]);
     expect(byId.claudeAgent).toMatchObject({
-      home: join(home, ".claude_admin"),
+      home: join(home, ".claude_personal"),
       wrapper: false,
-      displayName: "Claude (Admin)",
+      displayName: "Claude (Personal)",
     });
     expect(byId.claudeAgent_log?.wrapper).toBe(true);
     expect(byId.claudeDefault).toMatchObject({ home: join(home, ".claude"), enabled: false });
@@ -366,22 +385,29 @@ describe("T3 instances and snapshot", () => {
     };
   }
 
-  test("writeRouteSnapshot trims history and keeps tools the report did not cover", () => {
-    writeRouteSnapshot(report("codex", "2026-12-04T10:50:00Z", 10), home);
+  test("writeRouteSnapshot keeps a read time per tool and trims history", () => {
+    writeRouteSnapshot(report("codex", "2026-12-04T10:20:00Z", 10), home);
     writeRouteSnapshot(report("claude-code", "2026-12-04T10:55:00Z", 40), home);
-    const snap = readRouteSnapshot({ home, now: NOW });
-    expect(snap?.at).toBe("2026-12-04T10:55:00Z");
-    expect(snap?.accounts.map((a) => a.tool).sort()).toEqual(["claude-code", "codex"]);
-    const claude = snap?.accounts.find((a) => a.tool === "claude-code");
-    expect(claude?.quota).toEqual([{ window: "weekly", usedPercent: 40, resetsAt: LATER }]);
-    expect(claude?.stores).toEqual(["/h/.a"]);
+    // The Claude write must not freshen the older Codex entry.
+    expect(readRouteSnapshot({ tool: "codex", home, now: NOW })).toBeNull();
+    expect(readRouteSnapshot({ tool: "codex", home, now: NOW, maxAgeMs: 60 * 60_000 })?.at).toBe(
+      "2026-12-04T10:20:00Z",
+    );
+    const claude = readRouteSnapshot({ tool: "claude-code", home, now: NOW });
+    expect(claude?.at).toBe("2026-12-04T10:55:00Z");
+    expect(claude?.accounts[0]?.quota).toEqual([
+      { window: "weekly", usedPercent: 40, resetsAt: LATER },
+    ]);
+    expect(claude?.accounts[0]?.stores).toEqual(["/h/.a"]);
   });
 
   test("readRouteSnapshot refuses an old or malformed snapshot", () => {
     writeRouteSnapshot(report("claude-code", "2026-12-04T10:30:00Z", 40), home);
-    expect(readRouteSnapshot({ home, now: NOW })).toBeNull();
-    expect(readRouteSnapshot({ home, now: NOW, maxAgeMs: 60 * 60_000 })).not.toBeNull();
+    const tool = "claude-code" as const;
+    expect(readRouteSnapshot({ tool, home, now: NOW })).toBeNull();
+    expect(readRouteSnapshot({ tool, home, now: NOW, maxAgeMs: 60 * 60_000 })).not.toBeNull();
+    expect(readRouteSnapshot({ tool: "codex", home, now: NOW, maxAgeMs: 60 * 60_000 })).toBeNull();
     writeFileSync(routeSnapshotPath(home), "{not json");
-    expect(readRouteSnapshot({ home, now: NOW })).toBeNull();
+    expect(readRouteSnapshot({ tool, home, now: NOW })).toBeNull();
   });
 });

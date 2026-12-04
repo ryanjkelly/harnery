@@ -14,12 +14,14 @@ import { dirname, join } from "node:path";
 import {
   adviseRoute,
   familyForAdapter,
+  familyInstances,
   type RouteAdvice,
   type RouteFamily,
   readRouteSnapshot,
   readT3Instances,
   routeSnapshotPath,
   sessionHome,
+  toolForFamily,
 } from "../../lib/usage-route.ts";
 import { harnCliEntry } from "../cli-entry.ts";
 
@@ -91,7 +93,15 @@ export function sessionRouteNote(input: RouteNoteInput): string {
     if (!family) return "";
     const home = input.home ?? homedir();
     const now = input.now ?? Date.now();
-    const snapshot = readRouteSnapshot({ home, maxAgeMs: ROUTE_SNAPSHOT_MAX_AGE_MS, now });
+    // Nothing to route between with fewer than two instances of this family.
+    const instances = readT3Instances(home);
+    if (familyInstances(instances, family).length < 2) return "";
+    const snapshot = readRouteSnapshot({
+      tool: toolForFamily(family),
+      home,
+      maxAgeMs: ROUTE_SNAPSHOT_MAX_AGE_MS,
+      now,
+    });
     if (!snapshot) {
       maybeRefresh(home, family, now, input.refresh);
       return "";
@@ -99,7 +109,7 @@ export function sessionRouteNote(input: RouteNoteInput): string {
     const advice = adviseRoute({
       family,
       accounts: snapshot.accounts,
-      instances: readT3Instances(home),
+      instances,
       currentHome: sessionHome(input.adapter, env, home),
       now,
     });
@@ -113,8 +123,8 @@ export function sessionRouteNote(input: RouteNoteInput): string {
   }
 }
 
-function refreshStampPath(home: string): string {
-  return join(dirname(routeSnapshotPath(home)), "route-refresh.at");
+function refreshStampPath(home: string, family: RouteFamily): string {
+  return join(dirname(routeSnapshotPath(home)), `route-refresh-${family}.at`);
 }
 
 function maybeRefresh(
@@ -123,7 +133,7 @@ function maybeRefresh(
   now: number,
   refresh: ((family: RouteFamily) => void) | undefined,
 ): void {
-  const stamp = refreshStampPath(home);
+  const stamp = refreshStampPath(home, family);
   try {
     const last = Number(readFileSync(stamp, "utf8"));
     if (Number.isFinite(last) && now - last >= 0 && now - last < REFRESH_GAP_MS) return;

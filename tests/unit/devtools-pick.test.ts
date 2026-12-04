@@ -79,7 +79,10 @@ function report(tool: DevtoolName): DevtoolsReport {
         usage: null,
         spend: null,
         notes: [],
-        accounts: [account("admin", "/h/.claude_admin", 93), account("ryan", "/h/.claude_ryan", 0)],
+        accounts: [
+          account("personal", "/h/.claude_personal", 93),
+          account("work", "/h/.claude_work", 0),
+        ],
       },
     ],
   };
@@ -88,19 +91,19 @@ function report(tool: DevtoolName): DevtoolsReport {
 const INSTANCES: RouteInstance[] = [
   {
     id: "claudeAgent",
-    displayName: "Claude (Admin)",
+    displayName: "Claude (Personal)",
     tool: "claude-code",
     enabled: true,
-    home: "/h/.claude_admin",
+    home: "/h/.claude_personal",
     email: null,
     wrapper: false,
   },
   {
-    id: "claudeAgent_ryan",
-    displayName: "Claude (Ryan)",
+    id: "claudeAgent_work",
+    displayName: "Claude (Work)",
     tool: "claude-code",
     enabled: true,
-    home: "/h/.claude_ryan",
+    home: "/h/.claude_work",
     email: null,
     wrapper: false,
   },
@@ -119,7 +122,7 @@ async function run(args: string[], deps: Partial<PickCommandDeps> = {}) {
     },
     instances: () => INSTANCES,
     saveSnapshot: (r) => saved.push(r),
-    env: { CLAUDE_CONFIG_DIR: "/h/.claude_admin" },
+    env: { CLAUDE_CONFIG_DIR: "/h/.claude_personal" },
     home: "/h",
     now: () => NOW,
     ...deps,
@@ -139,7 +142,7 @@ describe("devtools pick", () => {
       current: { instanceId: string };
     };
     expect(data.action).toBe("switch");
-    expect(data.best.instanceId).toBe("claudeAgent_ryan");
+    expect(data.best.instanceId).toBe("claudeAgent_work");
     expect(data.current.instanceId).toBe("claudeAgent");
   });
 
@@ -147,9 +150,9 @@ describe("devtools pick", () => {
     const { out } = await run(["--family", "claude"]);
     const text = out.text.join("\n");
     expect(text).toContain(
-      "Switch: start the next helper batch on Claude (Ryan) (`claudeAgent_ryan`)",
+      "Switch: start the next helper batch on Claude (Work) (`claudeAgent_work`)",
     );
-    expect(text).toMatch(/you → Claude \(Admin\)\s+7% left/);
+    expect(text).toMatch(/you → Claude \(Personal\)\s+7% left/);
   });
 
   test("--no-api reads local figures and saves nothing", async () => {
@@ -163,7 +166,7 @@ describe("devtools pick", () => {
       "--family",
       "claude",
       "--instance",
-      "claudeAgent_ryan",
+      "claudeAgent_work",
       "--format",
       "json",
     ]);

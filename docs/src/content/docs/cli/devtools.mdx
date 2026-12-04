@@ -335,6 +335,8 @@ Claude Code subagent is launched (at most every ten minutes). The line names
 the provider instance to give `delegate_task` and suggests keeping one or two
 short helpers on the session's own subagent tool. Nothing is blocked.
 
-When the snapshot is missing or more than 15 minutes old, the hooks stay
-silent and start one background `devtools pick` (at most every five minutes)
-to refresh it. `HARNERY_ROUTE_SKIP=1` turns the reminders off.
+Each tool's entry keeps its own read time. When the session's own family is
+missing or was read more than 15 minutes ago, the hooks stay silent and start
+one background `devtools pick` for that family (at most every five minutes per
+family). Sessions with fewer than two T3 Code instances of their family get no
+line and start no refresh. `HARNERY_ROUTE_SKIP=1` turns the reminders off.

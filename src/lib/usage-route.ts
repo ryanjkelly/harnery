@@ -32,7 +32,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import type { AccountUsage, DevtoolName, DevtoolsReport, QuotaWindow } from "./devtools.ts";
 import { decodeJwtClaims, readJson, strOr } from "./devtools-accounts.ts";
 
@@ -226,8 +226,8 @@ export function readT3Instances(home = homedir()): RouteInstance[] {
 
 /** True when `path` is `dir` or inside it. */
 function within(path: string, dir: string): boolean {
-  const d = dir.replace(/\/+$/, "");
-  return path === d || path.startsWith(`${d}/`);
+  const rel = relative(dir, path);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
 /** The account an instance signs in as: by credential directory, then by email. */
@@ -265,10 +265,16 @@ export interface RouteAccount {
   stale: boolean;
 }
 
-export interface RouteSnapshot {
-  /** ISO time the report behind the snapshot was read. */
+/** Accounts of one tool and when they were read. */
+export interface RouteToolSnapshot {
+  /** ISO time the report behind these accounts was read. */
   at: string;
   accounts: RouteAccount[];
+}
+
+/** One entry per tool, each with its own read time. */
+export interface RouteSnapshot {
+  tools: Partial<Record<DevtoolName, RouteToolSnapshot>>;
 }
 
 export function routeSnapshotPath(home = homedir()): string {
@@ -303,46 +309,56 @@ function routeAccount(tool: DevtoolName, a: AccountUsage): RouteAccount {
 }
 
 /**
- * Save the routing slice of a report that read live usage. Accounts the report
- * did not cover keep their previous entry, so a report filtered to one tool
- * does not erase the others. Best-effort: failures are ignored.
+ * Save the routing slice of a report that read live usage. Each tool keeps its
+ * own read time, so a report filtered to one tool neither erases nor freshens
+ * another tool's entry. Best-effort: failures are ignored.
  */
 export function writeRouteSnapshot(report: DevtoolsReport, home = homedir()): void {
   try {
     const path = routeSnapshotPath(home);
-    const fresh = routeAccountsOf(report);
-    const covered = new Set(report.tools.map((t) => t.tool));
-    const previous = readRouteSnapshot({ home, maxAgeMs: Number.POSITIVE_INFINITY });
-    const kept = (previous?.accounts ?? []).filter((a) => !covered.has(a.tool));
-    const snapshot: RouteSnapshot = { at: report.generatedAt, accounts: [...kept, ...fresh] };
+    const tools: RouteSnapshot["tools"] = { ...readSnapshotFile(path)?.tools };
+    for (const t of report.tools) {
+      tools[t.tool] = {
+        at: report.generatedAt,
+        accounts: t.accounts.map((a) => routeAccount(t.tool, a)),
+      };
+    }
     mkdirSync(dirname(path), { recursive: true });
     const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(snapshot));
+    writeFileSync(tmp, JSON.stringify({ tools } satisfies RouteSnapshot));
     renameSync(tmp, path);
   } catch {
     // Best-effort cache.
   }
 }
 
-/** The saved snapshot when it is no older than `maxAgeMs`, else null. */
-export function readRouteSnapshot(
-  opts: { home?: string; maxAgeMs?: number; now?: number } = {},
-): RouteSnapshot | null {
-  const path = routeSnapshotPath(opts.home);
-  let raw: unknown;
+function readSnapshotFile(path: string): RouteSnapshot | null {
   try {
-    raw = JSON.parse(readFileSync(path, "utf8"));
+    const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof raw !== "object" || raw === null) return null;
+    const tools = (raw as { tools?: unknown }).tools;
+    if (typeof tools !== "object" || tools === null || Array.isArray(tools)) return null;
+    return { tools: tools as RouteSnapshot["tools"] };
   } catch {
     return null;
   }
-  if (typeof raw !== "object" || raw === null) return null;
-  const s = raw as Partial<RouteSnapshot>;
-  if (typeof s.at !== "string" || !Array.isArray(s.accounts)) return null;
-  const at = Date.parse(s.at);
+}
+
+/** One tool's saved accounts when they were read no more than `maxAgeMs` ago, else null. */
+export function readRouteSnapshot(opts: {
+  tool: DevtoolName;
+  home?: string;
+  maxAgeMs?: number;
+  now?: number;
+}): RouteToolSnapshot | null {
+  const entry = readSnapshotFile(routeSnapshotPath(opts.home))?.tools[opts.tool];
+  if (!entry || typeof entry.at !== "string" || !Array.isArray(entry.accounts)) return null;
+  const at = Date.parse(entry.at);
   if (!Number.isFinite(at)) return null;
   const maxAge = opts.maxAgeMs ?? 15 * 60_000;
-  if ((opts.now ?? Date.now()) - at > maxAge) return null;
-  return { at: s.at, accounts: s.accounts as RouteAccount[] };
+  const age = (opts.now ?? Date.now()) - at;
+  if (age > maxAge) return null;
+  return entry;
 }
 
 // ---------------------------------------------------------------------------
@@ -427,8 +443,9 @@ export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
       room,
     });
   }
+  // Accounts that are not tight rank first, then by room.
   const candidates = [...byAccount.values()].sort(
-    (a, b) => b.room.left - a.room.left || Number(a.room.tight) - Number(b.room.tight),
+    (a, b) => Number(a.room.tight) - Number(b.room.tight) || b.room.left - a.room.left,
   );
   const best = candidates[0] ?? null;
 
@@ -513,6 +530,19 @@ export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
     action: "switch",
     reason: `This account has ${pctLeft(current.room)}; ${best.displayName} has ${pctLeft(best.room)}.`,
   };
+}
+
+/** The devtools tool behind a family. */
+export function toolForFamily(family: RouteFamily): DevtoolName {
+  return FAMILY_TOOL[family];
+}
+
+/** Enabled T3 instances of a family's tool. */
+export function familyInstances(
+  instances: readonly RouteInstance[],
+  family: RouteFamily,
+): RouteInstance[] {
+  return instances.filter((i) => i.tool === FAMILY_TOOL[family] && i.enabled);
 }
 
 /** Family for a hook adapter, or null when the adapter has no sibling routing. */
