@@ -23,7 +23,8 @@ harn fetch https://example.com | harn read -
 | `--url <url>` | Base URL, used to resolve relative links in the source HTML. |
 | `--selector <css>` | Extract from this CSS selector instead of Readability. The fallback for when automatic extraction misses the main content. |
 | `--raw` | Output cleaned HTML instead of markdown (for debugging extraction). |
-| `--max-chars <n>` | Truncate output to N characters (`0` disables). Default `100000`. |
+| `--query <terms>` | Return only the passages most relevant to these query terms within `--max-chars` (default `4000`). |
+| `--max-chars <n>` | Character budget (`0` disables; defaults to `100000`, or `4000` when `--query` is set). |
 
 ## Examples
 

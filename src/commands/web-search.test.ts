@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createHarneryProgram, type EmitContext } from "../commander.ts";
 
 function captureEmit(): {
@@ -88,5 +91,37 @@ describe("web-search command", () => {
       code: "web_search_error",
       message: expect.stringContaining("--limit must be a whole number from 1 to 20"),
     });
+  });
+
+  test("runs --bench against a JSONL corpus and emits a benchmark report", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harnery-web-search-bench-"));
+    const corpusPath = join(dir, "corpus.jsonl");
+    writeFileSync(corpusPath, '{"id":"q1","query":"bun","expectedDomains":["bun.sh"]}\n', "utf8");
+    const captured = captureEmit();
+    try {
+      await createHarneryProgram({
+        emit: captured.emit,
+        context: {
+          impersonateTransport: async (req) => ({
+            status: 200,
+            statusText: "OK",
+            url: req.url,
+            headers: { "content-type": "text/html" },
+            body: new TextEncoder().encode(
+              '<div class="result"><a class="result__a" href="https://bun.sh/">Bun</a></div>',
+            ),
+          }),
+        },
+      }).parseAsync(
+        ["web-search", "--bench", corpusPath, "--providers", "duckduckgo", "--no-pace", "--json"],
+        { from: "user" },
+      );
+      expect(captured.data[0]).toMatchObject({
+        caseCount: 1,
+        providers: [expect.objectContaining({ provider: "duckduckgo", hits: 1, hitRate: 1 })],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

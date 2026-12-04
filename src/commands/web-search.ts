@@ -1,17 +1,24 @@
+import { readFileSync } from "node:fs";
 import type { Command } from "commander";
 import type { EmitContext, HarneryProgramContext } from "../commander.ts";
 import { commandPaceGate } from "../lib/pace/index.ts";
 import {
+  formatWebSearchBenchTable,
   formatWebSearchText,
+  parseWebSearchBenchCorpus,
   resolveWebSearchProvider,
   runWebSearch,
+  runWebSearchBenchmark,
   WEB_SEARCH_PROVIDERS,
   type WebSearchProviderChoice,
+  type WebSearchProviderName,
 } from "../lib/web-search/index.ts";
 
 interface WebSearchOpts {
   limit: string;
   provider: string;
+  providers?: string;
+  bench?: string;
   searxngUrl?: string;
   timeout: string;
   pace?: boolean;
@@ -24,16 +31,24 @@ export function registerWebSearchCommand(
   context?: HarneryProgramContext,
 ): void {
   program
-    .command("web-search <query...>")
+    .command("web-search [query...]")
     .description(
-      "Search the public web. Auto-selects configured API keys (Brave, Tavily, Exa, Serper), " +
-        "then HARNERY_SEARXNG_URL, then a zero-config DuckDuckGo HTML fallback.",
+      "Search the public web or benchmark search providers against a query corpus. " +
+        "Auto-selects configured API keys (Brave, Tavily, Exa, Serper), then HARNERY_SEARXNG_URL, then a zero-config DuckDuckGo HTML fallback.",
     )
     .option("-l, --limit <n>", "Maximum number of results (1-20)", "8")
     .option(
       "--provider <name>",
       `Search backend: auto | ${WEB_SEARCH_PROVIDERS.join(" | ")}`,
       "auto",
+    )
+    .option(
+      "--bench <corpus-file>",
+      "Run a fixed-harness benchmark over a JSON array or JSONL corpus of query cases",
+    )
+    .option(
+      "--providers <list>",
+      `Comma-separated providers for --bench (default: auto-resolved provider; options: ${WEB_SEARCH_PROVIDERS.join(",")})`,
     )
     .option(
       "--searxng-url <url>",
@@ -44,12 +59,9 @@ export function registerWebSearchCommand(
       "--no-pace",
       "Skip the human-pace gap for the keyless HTML fallback. HARNERY_PACE=off disables it machine-wide.",
     )
-    .option("--json", "Output normalized JSON ({ query, provider, results })")
+    .option("--json", "Output normalized JSON")
     .action(async (queryParts: string[], opts: WebSearchOpts) => {
       try {
-        const query = queryParts.join(" ").trim();
-        if (!query) throw new Error("Search query cannot be empty.");
-
         const limit = Number.parseInt(opts.limit, 10);
         if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
           throw new Error("--limit must be a whole number from 1 to 20.");
@@ -58,6 +70,47 @@ export function registerWebSearchCommand(
         if (!Number.isInteger(timeoutMs) || timeoutMs < 100) {
           throw new Error("--timeout must be at least 100 ms.");
         }
+
+        if (opts.bench) {
+          const corpus = parseWebSearchBenchCorpus(readFileSync(opts.bench, "utf8"));
+          const rawProviders = opts.providers
+            ? opts.providers
+                .split(",")
+                .map((p) => p.trim().toLowerCase())
+                .filter(Boolean)
+            : [
+                resolveWebSearchProvider(
+                  opts.provider.trim().toLowerCase() as WebSearchProviderChoice,
+                  process.env,
+                  opts.searxngUrl,
+                ),
+              ];
+          const providers: WebSearchProviderName[] = rawProviders.map((name) =>
+            resolveWebSearchProvider(name as WebSearchProviderChoice, process.env, opts.searxngUrl),
+          );
+          const pace = commandPaceGate(opts.pace !== false, (msg) => emit.log(msg, "info"));
+          const report = await runWebSearchBenchmark(corpus, providers, {
+            limit,
+            searxngUrl: opts.searxngUrl,
+            timeoutMs,
+            transport: context?.impersonateTransport,
+            beforeQuery: async (provider) => {
+              if (provider === "duckduckgo") {
+                await pace?.before("https://html.duckduckgo.com/html/");
+              }
+            },
+          });
+          if (opts.json) {
+            emit.data(report);
+            return;
+          }
+          emit.text(formatWebSearchBenchTable(report));
+          return;
+        }
+
+        const query = queryParts.join(" ").trim();
+        if (!query)
+          throw new Error("Search query cannot be empty (or pass --bench <corpus-file>).");
 
         const providerChoice = opts.provider.trim().toLowerCase() as WebSearchProviderChoice;
         const resolved = resolveWebSearchProvider(providerChoice, process.env, opts.searxngUrl);

@@ -29,7 +29,14 @@ export function registerReadCommand(
       "Use this CSS selector instead of Readability (fallback when extraction misses content)",
     )
     .option("--raw", "Output cleaned HTML instead of markdown (debugging)")
-    .option("--max-chars <n>", "Truncate output to N characters (0 = disable)", "100000")
+    .option(
+      "--query <terms>",
+      "Return only the passages most relevant to these query terms within the character budget (default 4000 chars)",
+    )
+    .option(
+      "--max-chars <n>",
+      "Character budget (0 = disable; defaults to 100000, or 4000 when --query is set)",
+    )
     .action(async (htmlFile: string | undefined, opts: ReadOpts) => {
       try {
         await runRead(htmlFile, opts);
@@ -46,17 +53,24 @@ interface ReadOpts {
   url?: string;
   selector?: string;
   raw?: boolean;
-  maxChars: string;
+  query?: string;
+  maxChars?: string;
 }
 
 async function runRead(htmlFile: string | undefined, opts: ReadOpts): Promise<void> {
+  if (opts.query && opts.raw) {
+    throw new Error("--query cannot be combined with --raw.");
+  }
   const input =
     htmlFile && htmlFile !== "-" ? readFileSync(htmlFile, "utf-8") : readFileSync(0, "utf-8");
+  const maxChars =
+    opts.maxChars !== undefined ? Number.parseInt(opts.maxChars, 10) : opts.query ? 4_000 : 100_000;
   const result = await htmlToMarkdown(input, {
     url: opts.url,
     selector: opts.selector,
     raw: opts.raw,
-    maxChars: Number.parseInt(opts.maxChars, 10),
+    query: opts.query,
+    maxChars,
   });
 
   if (opts.output) {

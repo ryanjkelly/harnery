@@ -303,6 +303,43 @@ describe("fetch command --read and sparseScripted escalation", () => {
     expect(payload.escalationHint).toBeUndefined();
   });
 
+  test("--read --query extracts relevant passages without falsely flagging sparseScripted", async () => {
+    const html = `<!doctype html><html><head><title>Pricing Guide</title></head><body>
+<article>
+  <h1>Pricing Guide</h1>
+  <p>${"General product overview text unrelated to billing details. ".repeat(25)}</p>
+  <h2>Billing</h2>
+  <p>Enterprise seats cost $49 per month with annual invoicing.</p>
+</article>
+<script>console.log("ok")</script>
+</body></html>`;
+    globalThis.fetch = (async () =>
+      new Response(html, { headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+
+    const captured = captureEmit();
+    await createHarneryProgram({ emit: captured.emit }).parseAsync(
+      [
+        "fetch",
+        "https://example.com/pricing",
+        "--read",
+        "--query",
+        "annual invoicing $49",
+        "--max-chars",
+        "300",
+        "--no-cookies",
+        "--no-pace",
+        "--json",
+      ],
+      { from: "user" },
+    );
+    expect(captured.data).toHaveLength(1);
+    const payload = captured.data[0] as { sparseScripted?: boolean; body?: unknown };
+    expect(payload.sparseScripted).toBe(false);
+    expect(typeof payload.body).toBe("string");
+    expect(payload.body as string).toContain("$49 per month");
+    expect(payload.body as string).not.toContain("General product overview");
+  });
+
   test("--read flags a client-side SPA shell and emits a bin-aware browser escalation hint", async () => {
     const spa = `<!doctype html><html><body><div id="root"></div><script src="/bundle.js"></script></body></html>`;
     globalThis.fetch = (async () =>

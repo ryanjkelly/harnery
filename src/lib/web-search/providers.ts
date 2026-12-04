@@ -200,7 +200,7 @@ async function searchExa(
     body: JSON.stringify({
       query,
       numResults: limit,
-      contents: { highlights: { numSentences: 2 } },
+      contents: { highlights: true },
     }),
     signal,
   });

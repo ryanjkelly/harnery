@@ -16,15 +16,19 @@
  * See ADR 0002.
  */
 
+import { extractQueryHighlights } from "./highlights.ts";
+
 export interface ReadabilityOptions {
   /** Base URL for resolving relative links. Default `http://local/`. */
   url?: string;
   /** CSS selector for content. Bypasses Readability when set. */
   selector?: string;
-  /** Truncate output to N chars (0 = no limit). Default 100000. */
+  /** Truncate output to N chars (0 = no limit). Default 100000 (4000 when `query` is set). */
   maxChars?: number;
   /** Return cleaned HTML instead of markdown (debugging). */
   raw?: boolean;
+  /** Keep only passages matching these query terms within `maxChars` (ignored with `raw: true`). */
+  query?: string;
 }
 
 export interface ReadabilityResult {
@@ -163,6 +167,13 @@ export async function htmlToMarkdown(
     replacement: (content) => `~~${content}~~`,
   });
   const markdown = turndown.turndown(contentHtml);
+  const query = opts.query?.trim();
+  if (query) {
+    const queryBudget = opts.maxChars ?? 4_000;
+    const cleaned = postprocess(markdown, 0);
+    const highlighted = extractQueryHighlights(cleaned, query, queryBudget);
+    return { output: highlighted.output, rawLength: cleaned.length, title };
+  }
   const out = postprocess(markdown, maxChars);
   return { output: out, rawLength: markdown.length, title };
 }

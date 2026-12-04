@@ -11,7 +11,11 @@ import {
   fetchWithJar,
 } from "../lib/http/index.ts";
 import { commandPaceGate } from "../lib/pace/index.ts";
-import { assessSparseScriptedHtml, htmlToMarkdown } from "../lib/readability/index.ts";
+import {
+  assessSparseScriptedHtml,
+  extractQueryHighlights,
+  htmlToMarkdown,
+} from "../lib/readability/index.ts";
 
 /**
  * `harn fetch`: HTTP request with cookie-jar attach + persist.
@@ -37,6 +41,8 @@ interface FetchOpts {
   impersonateProfile?: string;
   read?: boolean;
   selector?: string;
+  query?: string;
+  maxChars?: string;
   status?: boolean;
   headers?: boolean;
   json?: boolean;
@@ -80,6 +86,14 @@ export function registerFetchCommand(
       "Extract HTML response to clean markdown and flag scripted pages that appear to need browser rendering",
     )
     .option("--selector <css>", "CSS selector for --read extraction (bypasses Readability)")
+    .option(
+      "--query <terms>",
+      "With --read, return only the passages most relevant to these query terms within --max-chars (default 4000)",
+    )
+    .option(
+      "--max-chars <n>",
+      "Character budget for --read (0 = disable; defaults to 100000, or 4000 with --query)",
+    )
     .option("--status", "Print status to stderr")
     .option("--headers", "Print response headers to stderr")
     .option("--json", "Output the full FetchResult (status, headers, body) as JSON")
@@ -106,6 +120,12 @@ async function runFetch(
   }
   if (opts.selector && !opts.read) {
     throw new Error("--selector requires --read.");
+  }
+  if (opts.query && !opts.read) {
+    throw new Error("--query requires --read.");
+  }
+  if (opts.maxChars !== undefined && !opts.read) {
+    throw new Error("--max-chars requires --read.");
   }
   const impersonateProfile =
     opts.impersonateProfile?.trim() || (opts.impersonate ? DEFAULT_IMPERSONATE_PROFILE : undefined);
@@ -184,9 +204,18 @@ async function runFetch(
 
     if (isHtml && rawText.trim()) {
       const pageUrl = result.url || url;
+      const query = opts.query?.trim();
+      const maxChars =
+        opts.maxChars !== undefined ? Number.parseInt(opts.maxChars, 10) : query ? 4_000 : 100_000;
       try {
-        const md = await htmlToMarkdown(rawText, { url: pageUrl, selector: opts.selector });
-        bodyOut = md.output;
+        // Extract full markdown first so sparse-scripted assessment measures the
+        // page itself rather than a narrow --query excerpt.
+        const md = await htmlToMarkdown(rawText, {
+          url: pageUrl,
+          selector: opts.selector,
+          maxChars: query ? 0 : maxChars,
+        });
+        bodyOut = query ? extractQueryHighlights(md.output, query, maxChars).output : md.output;
         title = md.title;
         const assessment = assessSparseScriptedHtml(rawText, md.output);
         sparseScripted = assessment.sparseScripted;

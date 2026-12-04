@@ -1,3 +1,15 @@
+export {
+  bootstrapConfidenceInterval,
+  formatWebSearchBenchTable,
+  parseWebSearchBenchCorpus,
+  runWebSearchBenchmark,
+  scoreBenchCase,
+  type WebSearchBenchCase,
+  type WebSearchBenchCaseResult,
+  type WebSearchBenchOptions,
+  type WebSearchBenchProviderSummary,
+  type WebSearchBenchReport,
+} from "./bench.ts";
 export { decodeDuckDuckGoHref, parseDuckDuckGoHtml } from "./duckduckgo.ts";
 export {
   formatWebSearchText,

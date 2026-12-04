@@ -551,8 +551,8 @@ function harneryCommandBundles({
       { hasOptions: true },
     ),
     lazy(
-      "web-search <query...>",
-      "Search the public web. Auto-selects configured API keys (Brave, Tavily, Exa, Serper), then HARNERY_SEARXNG_URL, then a zero-config DuckDuckGo HTML fallback.",
+      "web-search [query...]",
+      "Search the public web or benchmark search providers against a query corpus. Auto-selects configured API keys (Brave, Tavily, Exa, Serper), then HARNERY_SEARXNG_URL, then a zero-config DuckDuckGo HTML fallback.",
       async (program) =>
         (await import("./commands/web-search.ts")).registerWebSearchCommand(program, emit, context),
       { hasOptions: true },

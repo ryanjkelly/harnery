@@ -6,10 +6,10 @@ sidebar:
 ---
 
 ```
-harn web-search [options] <query...>
+harn web-search [options] [query...]
 ```
 
-Searches the public web and prints numbered titles, URLs, and snippets (or structured JSON with `--json`). Multi-word queries work with or without quotes, and the output pairs directly with [`harn fetch`](/cli/fetch/) and [`harn read`](/cli/read/).
+Searches the public web and prints numbered titles, URLs, and snippets (or structured JSON with `--json`), or runs a fixed-harness provider benchmark with `--bench`. Multi-word queries work with or without quotes, and the output pairs directly with [`harn fetch`](/cli/fetch/) and [`harn read`](/cli/read/).
 
 ## Options
 
@@ -17,6 +17,8 @@ Searches the public web and prints numbered titles, URLs, and snippets (or struc
 | --- | --- |
 | `-l, --limit <n>` | Maximum number of results (1 to 20). Default `8`. |
 | `--provider <name>` | Search backend: `auto`, `brave`, `tavily`, `exa`, `serper`, `searxng`, or `duckduckgo`. Default `auto`. |
+| `--bench <corpus-file>` | Benchmark providers against a JSON array or JSONL file of `{ id, query, expectedUrls, expectedDomains, expectedPhrases }` cases. |
+| `--providers <list>` | Comma-separated providers for `--bench` (defaults to the auto-resolved provider). |
 | `--searxng-url <url>` | Base URL of a SearXNG instance (overrides `HARNERY_SEARXNG_URL` and `SEARXNG_URL`). |
 | `--timeout <ms>` | Request timeout in milliseconds. Default `15000`. |
 | `--no-pace` | Skip the human-pace gap for the keyless HTML fallback. `HARNERY_PACE=off` disables it machine-wide. |

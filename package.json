@@ -202,6 +202,11 @@
       "types": "./dist/lib/readability/index.d.ts",
       "import": "./dist/lib/readability/index.js"
     },
+    "./lib/web-search": {
+      "bun": "./src/lib/web-search/index.ts",
+      "types": "./dist/lib/web-search/index.d.ts",
+      "import": "./dist/lib/web-search/index.js"
+    },
     "./core/journal": {
       "bun": "./src/core/journal/index.ts",
       "types": "./dist/core/journal/index.d.ts",
