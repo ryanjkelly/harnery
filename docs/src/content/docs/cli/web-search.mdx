@@ -1,0 +1,49 @@
+---
+title: harn web-search
+description: Search the public web through hosted search APIs, SearXNG, or a zero-config DuckDuckGo HTML fallback.
+sidebar:
+  order: 28
+---
+
+```
+harn web-search [options] <query...>
+```
+
+Searches the public web and prints numbered titles, URLs, and snippets (or structured JSON with `--json`). Multi-word queries work with or without quotes, and the output pairs directly with [`harn fetch`](/cli/fetch/) and [`harn read`](/cli/read/).
+
+## Options
+
+| Flag | Description |
+| --- | --- |
+| `-l, --limit <n>` | Maximum number of results (1 to 20). Default `8`. |
+| `--provider <name>` | Search backend: `auto`, `brave`, `tavily`, `exa`, `serper`, `searxng`, or `duckduckgo`. Default `auto`. |
+| `--searxng-url <url>` | Base URL of a SearXNG instance (overrides `HARNERY_SEARXNG_URL` and `SEARXNG_URL`). |
+| `--timeout <ms>` | Request timeout in milliseconds. Default `15000`. |
+| `--no-pace` | Skip the human-pace gap for the keyless HTML fallback. `HARNERY_PACE=off` disables it machine-wide. |
+| `--json` | Output normalized JSON (`{ query, provider, results }`). |
+
+## Provider selection
+
+In the default `auto` mode, `harn web-search` picks the first configured backend in this order:
+
+1. Hosted search API keys: `BRAVE_API_KEY` (`brave`), `TAVILY_API_KEY` (`tavily`), `EXA_API_KEY` (`exa`), or `SERPER_API_KEY` (`serper`).
+2. A SearXNG instance configured via `--searxng-url`, `HARNERY_SEARXNG_URL`, or `SEARXNG_URL`. Redirect responses from SearXNG (such as `!!` bang shortcuts) are rejected rather than followed.
+3. Keyless DuckDuckGo HTML (`duckduckgo`), fetched through Harnery's built-in `wreq-js` TLS-impersonating transport so `harn web-search` works immediately with no API keys or containers.
+
+Hosted APIs and SearXNG are more reliable under heavy query volume. The keyless HTML fallback follows Harnery's human-pace gate unless `--no-pace` or `HARNERY_PACE=off` is set.
+
+## Examples
+
+```bash
+# Zero-config public web search
+harn web-search bun runtime documentation
+
+# Return structured JSON with a result cap
+harn web-search "react streaming ssr" --limit 5 --json
+
+# Query a local or shared SearXNG instance
+HARNERY_SEARXNG_URL=http://127.0.0.1:8888 harn web-search typescript 6 release notes
+
+# Force a specific API provider
+BRAVE_API_KEY=... harn web-search --provider brave "playwright accessibility tree"
+```

@@ -550,6 +550,13 @@ function harneryCommandBundles({
         (await import("./commands/fetch.ts")).registerFetchCommand(program, emit, context),
       { hasOptions: true },
     ),
+    lazy(
+      "web-search <query...>",
+      "Search the public web. Auto-selects configured API keys (Brave, Tavily, Exa, Serper), then HARNERY_SEARXNG_URL, then a zero-config DuckDuckGo HTML fallback.",
+      async (program) =>
+        (await import("./commands/web-search.ts")).registerWebSearchCommand(program, emit, context),
+      { hasOptions: true },
+    ),
     lazy("files", "Mint browser links for files served by the local dashboard", async (program) =>
       (await import("./commands/files.ts")).registerFilesCommand(program, emit, context),
     ),
