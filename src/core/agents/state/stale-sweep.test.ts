@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,6 +52,50 @@ describe("staleSweep V3 audit fallback", () => {
     expect(existsSync(join(cache, ".last-resource-hash.dead"))).toBeFalse();
     expect(existsSync(join(cache, ".last-resource-hash.missing"))).toBeFalse();
     expect(staleSweep(root)).toMatchObject({ peerHashesRemoved: 0, resourceHashesRemoved: 0 });
+  });
+
+  test("prunes stale .last-intent and aged turn-ritual/task-nudge/council stamps while preserving fresh idle stamps", () => {
+    const root = fixtureRoot();
+    seedV3Session(root, "live", { adapter: "codex" });
+    const cache = join(root, ".harnery");
+    const nowSec = Math.floor(Date.now() / 1000);
+    const oldIntentSec = nowSec - 3600;
+    const oldLongSec = nowSec - 8 * 86_400;
+
+    const liveIntent = join(cache, ".last-intent.live");
+    const deadOldIntent = join(cache, ".last-intent.dead-old");
+    const deadFreshIntent = join(cache, ".last-intent.dead-fresh");
+    const deadOldRitual = join(cache, ".last-turn-ritual.dead-old");
+    const deadFreshRitual = join(cache, ".last-turn-ritual.dead-fresh");
+    const deadOldNudge = join(cache, ".last-task-nudge-hash.dead-old");
+    const deadOldCouncil = join(cache, ".last-council-hash.dead-old");
+
+    for (const p of [
+      liveIntent,
+      deadOldIntent,
+      deadFreshIntent,
+      deadOldRitual,
+      deadFreshRitual,
+      deadOldNudge,
+      deadOldCouncil,
+    ]) {
+      writeFileSync(p, "stamp");
+    }
+    utimesSync(liveIntent, oldIntentSec, oldIntentSec);
+    utimesSync(deadOldIntent, oldIntentSec, oldIntentSec);
+    utimesSync(deadOldRitual, oldLongSec, oldLongSec);
+    utimesSync(deadOldNudge, oldLongSec, oldLongSec);
+    utimesSync(deadOldCouncil, oldLongSec, oldLongSec);
+
+    const res = staleSweep(root);
+    expect(res.sessionStampsRemoved).toBe(4);
+    expect(existsSync(liveIntent)).toBeTrue();
+    expect(existsSync(deadFreshIntent)).toBeTrue();
+    expect(existsSync(deadFreshRitual)).toBeTrue();
+    expect(existsSync(deadOldIntent)).toBeFalse();
+    expect(existsSync(deadOldRitual)).toBeFalse();
+    expect(existsSync(deadOldNudge)).toBeFalse();
+    expect(existsSync(deadOldCouncil)).toBeFalse();
   });
 
   test("keeps a resource hash when a fresh malformed heartbeat prevents a dead-owner determination", () => {

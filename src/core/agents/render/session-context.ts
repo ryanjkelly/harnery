@@ -22,7 +22,7 @@ import { type RemoteMachine, readRemoteMachines } from "../../presence/index.ts"
 import { readLiveCoordinationRows } from "../state/live-coordination-view.ts";
 import { forkRelationLabels, readForkState } from "../state/names.ts";
 import type { AgentActivity, TaskState } from "../state/session-state.ts";
-import { renderPeerTable } from "./prompt-context.ts";
+import { renderPeerTable, seedPeerTableHash } from "./prompt-context.ts";
 
 interface HeartbeatRow {
   instance_id?: string;
@@ -75,7 +75,7 @@ export function renderSessionContext(opts: RenderOpts): string {
   // fold into "+N more", and remote sessions follow `presence.remote_detail`.
   // Cross-machine presence (ADR 0016) is advisory.
   const remoteDetail = presenceRemoteDetail(coordRoot);
-  const { table: peerTable } = renderPeerTable({
+  const { hash: peerHash, table: peerTable } = renderPeerTable({
     peers,
     remote: remoteDetail === "off" ? [] : readRemoteMachinesSafe(coordRoot),
     remoteDetail,
@@ -85,6 +85,7 @@ export function renderSessionContext(opts: RenderOpts): string {
     relations,
     foldNameless: true,
   });
+  if (peerTable) seedPeerTableHash(coordRoot, instanceId, peerHash);
   if (agentName) {
     const suffix = platformLabel ? ` (${platformLabel})` : "";
     // The authority clause guards forked/branched chats. An adapter that forks a

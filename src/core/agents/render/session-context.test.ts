@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { initializeV3Fixture, seedV3Session } from "../../../../tests/helpers/event-v3-runtime.ts";
 import { removeDir } from "../../../../tests/helpers/remove-dir.ts";
 import { checkWiring, renderSessionContext } from "./session-context.ts";
+import { renderPromptContext } from "./prompt-context.ts";
 
 let root: string;
 
@@ -280,5 +281,24 @@ describe("renderSessionContext peer table", () => {
     expect(out).not.toContain("agent-unknown");
     expect(out).not.toContain("agent-nameless");
     expect(out).toMatch(/\+1 more \(.*not yet named\)/);
+  });
+
+  test("seeds .last-peer-hash so the immediately following first prompt does not repeat the same peer table", () => {
+    seedV3Session(root, "self", { name: "Maya" });
+    seedV3Session(root, "named", { name: "Adelaide" });
+    const sessionOut = renderSessionContext({
+      coordRoot: root,
+      instanceId: "self",
+      sessionId: "self",
+      agentName: "Maya",
+    });
+    expect(sessionOut).toContain("agent-Adelaide");
+
+    const firstPromptOut = renderPromptContext({
+      coordRoot: root,
+      instanceId: "self",
+      sessionId: "self",
+    });
+    expect(firstPromptOut).not.toContain("agent-Adelaide");
   });
 });

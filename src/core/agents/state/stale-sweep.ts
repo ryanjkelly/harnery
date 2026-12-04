@@ -85,11 +85,13 @@ export function staleSweep(coordRoot: string): {
   pidmapsRemoved: number;
   peerHashesRemoved: number;
   resourceHashesRemoved: number;
+  sessionStampsRemoved: number;
 } {
   const heartbeatsRemoved: string[] = [];
   let pidmapsRemoved = 0;
   let peerHashesRemoved = 0;
   let resourceHashesRemoved = 0;
+  let sessionStampsRemoved = 0;
 
   const freshness = coordFreshnessSeconds(coordRoot);
   const nowSec = Math.floor(Date.now() / 1000);
@@ -219,26 +221,64 @@ export function staleSweep(coordRoot: string): {
     }
   }
 
-  // 3. Prune prompt hashes for dead owners. Resource hashes retain their own
-  // count so existing peer-hash telemetry keeps its original meaning.
+  // 3. Prune prompt hashes and aged per-session stamp files for dead owners.
+  // Resource hashes retain their own count so existing peer-hash telemetry
+  // keeps its original meaning.
+  // `.last-intent.*` only bridges a single PreToolUse -> shell-command pair,
+  // so dead owners past `cutoff` can be reaped immediately. Turn-ritual /
+  // task-nudge / prompt / council / upcoord stamps preserve idle-session state
+  // across short pauses and are reaped once untouched for 7 days.
+  const LONG_STAMP_TTL_SECS = 7 * 86_400;
+  const longStampCutoff = nowSec - LONG_STAMP_TTL_SECS;
+  const longStampPrefixes = [
+    ".last-turn-ritual.",
+    ".last-task-nudge-hash.",
+    ".last-prompt.",
+    ".last-council-hash.",
+    ".upcoord-peers.",
+  ] as const;
+
   const agentsDir = join(coordRoot, ".harnery");
   if (existsSync(agentsDir)) {
     for (const f of readdirSync(agentsDir)) {
       const resourceHash = f.startsWith(".last-resource-hash.");
-      const prefix = resourceHash ? ".last-resource-hash." : ".last-peer-hash.";
-      if (!f.startsWith(prefix)) continue;
-      const owner = f.slice(prefix.length);
-      if (resourceHash) {
-        // Ignore atomic-write temporary files and preserve hashes when a
-        // retained heartbeat's liveness could not be determined safely.
-        if (!/^[A-Za-z0-9_-]{1,128}$/.test(owner)) continue;
-        if (existsSync(join(d, `${owner}.json`))) continue;
+      const peerHash = f.startsWith(".last-peer-hash.");
+      if (resourceHash || peerHash) {
+        const prefix = resourceHash ? ".last-resource-hash." : ".last-peer-hash.";
+        const owner = f.slice(prefix.length);
+        if (resourceHash) {
+          // Ignore atomic-write temporary files and preserve hashes when a
+          // retained heartbeat's liveness could not be determined safely.
+          if (!/^[A-Za-z0-9_-]{1,128}$/.test(owner)) continue;
+          if (existsSync(join(d, `${owner}.json`))) continue;
+        }
+        if (!liveInstanceIds.has(owner)) {
+          try {
+            unlinkSync(join(agentsDir, f));
+            if (resourceHash) resourceHashesRemoved += 1;
+            else peerHashesRemoved += 1;
+          } catch {
+            /* swallow */
+          }
+        }
+        continue;
       }
-      if (!liveInstanceIds.has(owner)) {
+
+      const isIntentStamp = f.startsWith(".last-intent.");
+      const longPrefix = isIntentStamp
+        ? null
+        : (longStampPrefixes.find((prefix) => f.startsWith(prefix)) ?? null);
+      if (!isIntentStamp && !longPrefix) continue;
+
+      const owner = f.slice(isIntentStamp ? ".last-intent.".length : longPrefix!.length);
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(owner)) continue;
+      if (liveInstanceIds.has(owner) || existsSync(join(d, `${owner}.json`))) continue;
+      const fullPath = join(agentsDir, f);
+      const stampCutoff = isIntentStamp ? cutoff : longStampCutoff;
+      if (mtimeSecs(fullPath) < stampCutoff) {
         try {
-          unlinkSync(join(agentsDir, f));
-          if (resourceHash) resourceHashesRemoved += 1;
-          else peerHashesRemoved += 1;
+          unlinkSync(fullPath);
+          sessionStampsRemoved += 1;
         } catch {
           /* swallow */
         }
@@ -246,5 +286,11 @@ export function staleSweep(coordRoot: string): {
     }
   }
 
-  return { heartbeatsRemoved, pidmapsRemoved, peerHashesRemoved, resourceHashesRemoved };
+  return {
+    heartbeatsRemoved,
+    pidmapsRemoved,
+    peerHashesRemoved,
+    resourceHashesRemoved,
+    sessionStampsRemoved,
+  };
 }

@@ -483,6 +483,16 @@ function computePeerTableIfChanged(
   return rendered.table;
 }
 
+/**
+ * Record a peer-table hash already rendered during SessionStart so the
+ * immediately following first prompt/PreInvocation does not emit the identical
+ * peer table a second time.
+ */
+export function seedPeerTableHash(coordRoot: string, instanceId: string, hash: string): void {
+  if (!hash || !instanceId) return;
+  writeHashFile(join(coordRoot, ".harnery", `.last-peer-hash.${instanceId}`), hash);
+}
+
 export interface PeerTableInput {
   peers: HeartbeatRow[];
   remote: RemoteMachine[];

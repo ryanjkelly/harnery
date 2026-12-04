@@ -31,9 +31,47 @@ if ! command -v bun >/dev/null 2>&1; then
     done
 fi
 
+# Antigravity treats any non-zero exit or empty/non-JSON stdout as a hard tool
+# failure that locks out every tool call in the session (e.g., if a peer is
+# mid-edit on harnery/src/ and temporarily breaks a TypeScript import). When
+# invoked with `--adapter antigravity`, run without `exec` and emit the safe
+# fail-open JSON envelope if the runtime exits non-zero before cli.ts finishes.
+antigravity=0
+prev=""
+for arg in "$@"; do
+    if [ "$prev" = "--adapter" ] && [ "$arg" = "antigravity" ]; then
+        antigravity=1
+    elif [ "$arg" = "--adapter=antigravity" ]; then
+        antigravity=1
+    fi
+    prev="$arg"
+done
+
+antigravity_fallback() {
+    case "${1:-}" in
+        pre-tool-use|stop) printf '{"decision":"allow"}\n' ;;
+        *) printf '{}\n' ;;
+    esac
+}
+
 # Bun-first (zero-build TS); Node-with-dist/ fallback. The published package
 # ships dist/, so harness hooks that spawn `agent-hook` work on a Node-only
 # host with no Bun installed.
+if [ "$antigravity" = 1 ]; then
+    rc=0
+    if command -v bun >/dev/null 2>&1; then
+        bun run "$MODULE_DIR/src/core/hooks/cli.ts" "$@" || rc=$?
+    elif [ -f "$MODULE_DIR/dist/core/hooks/cli.js" ]; then
+        node "$MODULE_DIR/dist/core/hooks/cli.js" "$@" || rc=$?
+    else
+        rc=1
+    fi
+    if [ "$rc" -ne 0 ]; then
+        antigravity_fallback "${1:-}"
+    fi
+    exit 0
+fi
+
 if command -v bun >/dev/null 2>&1; then
     exec bun run "$MODULE_DIR/src/core/hooks/cli.ts" "$@"
 elif [ -f "$MODULE_DIR/dist/core/hooks/cli.js" ]; then
