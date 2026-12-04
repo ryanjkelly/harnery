@@ -670,14 +670,14 @@ export function PaceTag({
         : over
           ? `▲ ${humanizeDuration(-gap)} over pace`
           : `▼ ${humanizeDuration(gap)} to spare`;
-  const gapTone =
-    onPace || gap == null
-      ? TONE.neutral.text
-      : over
-        ? risk?.severity === "critical"
-          ? TONE.danger.text
-          : TONE.warn.text
-        : TONE.act.text;
+  // A small overage on a calm limit stays quiet; amber is for a real gap or any risk tier.
+  const overTone =
+    risk?.severity === "critical"
+      ? TONE.danger.text
+      : risk?.severity !== "normal" || Math.abs(points) >= PACE_TOLERANCE
+        ? TONE.warn.text
+        : "text-muted-foreground";
+  const gapTone = onPace || gap == null ? TONE.neutral.text : over ? overTone : TONE.act.text;
   const tail =
     pace?.runOutMs != null ? (
       <span className={cn(TONE.danger.text, stacked && "block")}>
@@ -764,7 +764,7 @@ export function LeftMeter({ meter: m, now }: { meter: Meter; now: number }) {
   const pace = paceOf(m, now);
   const risk = riskOf(m, now);
   const hue = risk ? SEVERITY_HUE[risk.severity] : null;
-  const ticks = timeTicks(m.durationMs);
+  const ticks = m.resetsAt ? timeTicks(m.durationMs) : [];
   const unused = unusedAtReset(m, pace, now);
   return (
     <div className="w-full" style={hueVar(hue)}>
