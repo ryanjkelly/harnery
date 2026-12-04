@@ -1,0 +1,185 @@
+import { describe, expect, test } from "bun:test";
+import { Command } from "commander";
+import type { EmitContext } from "../../src/commander.ts";
+import {
+  type PickCommandDeps,
+  registerPickCommand,
+  sessionHomeFor,
+} from "../../src/commands/devtools-pick.ts";
+import type { DevtoolName, DevtoolsReport } from "../../src/lib/devtools.ts";
+import type { RouteInstance } from "../../src/lib/usage-route.ts";
+
+const NOW = Date.parse("2026-12-04T11:00:00Z");
+const LATER = "2026-12-05T07:00:00Z";
+
+interface Capture {
+  emit: EmitContext;
+  text: string[];
+  data: unknown[];
+  errors: { code: string }[];
+}
+
+function capture(): Capture {
+  const out: Capture = {
+    text: [],
+    data: [],
+    errors: [],
+    emit: {
+      config() {},
+      data: (v) => out.data.push(v),
+      rows() {},
+      text: (v) => out.text.push(v),
+      file() {},
+      error: (e) => out.errors.push(e as { code: string }),
+      log() {},
+      setExitCode() {},
+    },
+  };
+  return out;
+}
+
+function report(tool: DevtoolName): DevtoolsReport {
+  const account = (id: string, store: string, weekly: number) => ({
+    id,
+    email: `${id}@example.com`,
+    org: null,
+    plan: null,
+    rateLimitTier: null,
+    loggedIn: true,
+    authExpiresAt: null,
+    stores: [{ kind: "claude-dir" as const, path: store, loggedIn: true, authExpiresAt: null }],
+    source: "direct" as const,
+    sourceDetail: null,
+    stale: false,
+    asOf: null,
+    quota: [{ window: "weekly", usedPercent: weekly, resetsAt: LATER }],
+    usage: null,
+    spend: null,
+    credits: null,
+    resets: null,
+    notes: [],
+  });
+  return {
+    generatedAt: "2026-12-04T10:59:00Z",
+    windowDays: null,
+    tools: [
+      {
+        tool,
+        installed: true,
+        loggedIn: true,
+        account: null,
+        plan: null,
+        rateLimitTier: null,
+        authExpiresAt: null,
+        sessions: null,
+        lastActivity: null,
+        quota: null,
+        tokensUsed: null,
+        api: null,
+        usage: null,
+        spend: null,
+        notes: [],
+        accounts: [account("admin", "/h/.claude_admin", 93), account("ryan", "/h/.claude_ryan", 0)],
+      },
+    ],
+  };
+}
+
+const INSTANCES: RouteInstance[] = [
+  {
+    id: "claudeAgent",
+    displayName: "Claude (Admin)",
+    tool: "claude-code",
+    enabled: true,
+    home: "/h/.claude_admin",
+    email: null,
+    wrapper: false,
+  },
+  {
+    id: "claudeAgent_ryan",
+    displayName: "Claude (Ryan)",
+    tool: "claude-code",
+    enabled: true,
+    home: "/h/.claude_ryan",
+    email: null,
+    wrapper: false,
+  },
+];
+
+async function run(args: string[], deps: Partial<PickCommandDeps> = {}) {
+  const out = capture();
+  const saved: DevtoolsReport[] = [];
+  const reads: [DevtoolName, boolean][] = [];
+  const program = new Command().exitOverride();
+  const parent = program.command("devtools");
+  registerPickCommand(parent, out.emit, {
+    readReport: async (tool, live) => {
+      reads.push([tool, live]);
+      return report(tool);
+    },
+    instances: () => INSTANCES,
+    saveSnapshot: (r) => saved.push(r),
+    env: { CLAUDE_CONFIG_DIR: "/h/.claude_admin" },
+    home: "/h",
+    now: () => NOW,
+    ...deps,
+  });
+  await program.parseAsync(["node", "harn", "devtools", "pick", ...args]);
+  return { out, saved, reads };
+}
+
+describe("devtools pick", () => {
+  test("suggests the sibling instance and saves the snapshot", async () => {
+    const { out, saved, reads } = await run(["--family", "claude", "--format", "json"]);
+    expect(reads).toEqual([["claude-code", true]]);
+    expect(saved).toHaveLength(1);
+    const data = out.data[0] as {
+      action: string;
+      best: { instanceId: string };
+      current: { instanceId: string };
+    };
+    expect(data.action).toBe("switch");
+    expect(data.best.instanceId).toBe("claudeAgent_ryan");
+    expect(data.current.instanceId).toBe("claudeAgent");
+  });
+
+  test("the table marks the session's account", async () => {
+    const { out } = await run(["--family", "claude"]);
+    const text = out.text.join("\n");
+    expect(text).toContain(
+      "Switch: start the next helper batch on Claude (Ryan) (`claudeAgent_ryan`)",
+    );
+    expect(text).toMatch(/you → Claude \(Admin\)\s+7% left/);
+  });
+
+  test("--no-api reads local figures and saves nothing", async () => {
+    const { reads, saved } = await run(["--family", "claude", "--no-api", "--format", "json"]);
+    expect(reads).toEqual([["claude-code", false]]);
+    expect(saved).toHaveLength(0);
+  });
+
+  test("--instance wins over the environment", async () => {
+    const { out } = await run([
+      "--family",
+      "claude",
+      "--instance",
+      "claudeAgent_ryan",
+      "--format",
+      "json",
+    ]);
+    expect((out.data[0] as { action: string }).action).toBe("stay");
+  });
+
+  test("rejects an unknown family", async () => {
+    const { out } = await run(["--family", "llama"]);
+    expect(out.errors[0]?.code).toBe("bad_family");
+  });
+
+  test("sessionHomeFor only claims an account inside that family's agent", () => {
+    expect(sessionHomeFor("claude", { CLAUDE_CONFIG_DIR: "/x" }, "/h")).toBe("/x");
+    expect(sessionHomeFor("claude", { CLAUDECODE: "1" }, "/h")).toBe("/h/.claude");
+    expect(sessionHomeFor("claude", {}, "/h")).toBeNull();
+    expect(sessionHomeFor("codex", { CODEX_HOME: "/c" }, "/h")).toBe("/c");
+    expect(sessionHomeFor("gemini", {}, "/h")).toBeNull();
+  });
+});

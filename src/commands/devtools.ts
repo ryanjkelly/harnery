@@ -14,7 +14,9 @@ import {
   resolveCursorApiKey,
   type ToolStatus,
 } from "../lib/devtools.ts";
+import { writeRouteSnapshot } from "../lib/usage-route.ts";
 import { type HelperCommandDeps, registerHelpersCommand } from "./devtools-helpers.ts";
+import { registerPickCommand } from "./devtools-pick.ts";
 
 /**
  * `devtools`: report the state of the AI coding agents harnery supports —
@@ -82,7 +84,11 @@ export function registerDevtoolsCommand(
       });
 
       // Live usage per account; --no-api forces pure-local.
-      if (opts.noApi !== true) await enrichFromApi(report);
+      if (opts.noApi !== true) {
+        await enrichFromApi(report);
+        // Keep the routing snapshot the session hooks read current.
+        writeRouteSnapshot(report);
+      }
 
       if (opts.format === "json") {
         emit.config({ format: "json" });
@@ -96,6 +102,7 @@ export function registerDevtoolsCommand(
   registerCursorKeyCommand(cmd, emit);
   registerDoctorCommand(cmd, emit);
   registerHelpersCommand(cmd, emit, helperDeps);
+  registerPickCommand(cmd, emit);
 }
 
 /**

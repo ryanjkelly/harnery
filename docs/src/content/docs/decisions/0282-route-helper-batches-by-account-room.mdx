@@ -1,0 +1,65 @@
+---
+title: "0282: Route helper batches by account room"
+description: "ADR: `devtools pick` names the same-family T3 Code provider instance with the most room, and session hooks remind a session on a tight account to start helper batches there, from a cached snapshot only, without blocking anything."
+---
+
+**Status:** accepted (2026-12-04) · **Scope:** `harn devtools pick`, session hooks (SessionStart, UserPromptSubmit, PreToolUse on subagent tools), `~/.cache/harnery/devtools/route-snapshot.json`
+
+## Context
+
+A person can be signed in to several accounts of one model family and expose
+each as a T3 Code provider instance. An agent's own subagent tool always runs
+on the agent's account. Nothing told the agent when that account was nearly
+spent while a sibling account had plenty of room, so a large helper batch kept
+draining the tight account. `devtools` already read every account's limits,
+and the dashboard's Usage page already suggested which account to use next,
+but neither reached the agent at the moment it starts helpers.
+
+## Decision
+
+1. **One picker.** `harn devtools pick --family <claude|codex|gemini>` reads
+   live usage for that family, maps each account to the T3 Code provider
+   instances that sign in to it (by credential directory, then by the email in
+   a Codex shadow home), and returns `switch`, `stay` or `pick` with the
+   instance to name. Instances sharing an account collapse to one, named by the
+   instance without extra launch flags.
+2. **Conservative rule.** Room is the least left across relevant limits; a
+   model-scoped limit counts only for its model; a passed reset counts as
+   refilled. Tight means a sub-day limit at 80% used or a longer one at 85%.
+   Switch only when the session is tight, the target is not, and the target has
+   15 or more points more left.
+3. **Same family only.** No suggestion crosses model families or reaches a
+   pay-per-use route. When every account in the family is tight, the answer is
+   `stay` and the choice stays with the agent or the person.
+4. **Hooks read a snapshot, never the network.** `devtools` and `devtools pick`
+   save the routing slice of their report. Hooks treat a snapshot older than
+   15 minutes as absent, stay silent, and start at most one background refresh
+   every five minutes.
+5. **Remind, never block.** The line appears at session start, on prompts (at
+   most hourly while unchanged) and on Claude Code subagent launches (at most
+   every ten minutes), only under T3 Code, and only for a `switch`.
+
+## Alternatives considered
+
+- **An instruction alone** ("check usage before a fan-out"). Rejected: it
+  relies on every agent remembering an extra step at the worst moment.
+- **Blocking subagent launches on a tight account.** Rejected for now: a
+  launch check only sees one call, while an agent often starts several in one
+  message, and a wrong block costs more than a late reminder. The prompt-time
+  line is what steers a batch before it starts.
+- **Automatic routing inside the agent's subagent tool.** Not possible from
+  hooks: the native tool cannot change accounts, and `delegate_task` starts a
+  fresh session without the parent's conversation, which only pays off for
+  larger or longer work.
+- **Switching model families when one family is spent.** Rejected: the right
+  substitute depends on the work and on spend, which is a person's call.
+
+## Consequences
+
+- Codex has no hook on its subagent tool, so Codex sessions get the session
+  start and prompt lines only.
+- The dashboard's Usage page keeps its own "use next" hint, which ranks by the
+  longest limits; the picker ranks by the most-used relevant limit because it
+  decides whether to move work now.
+- Reminders depend on someone having read live usage in the last 15 minutes or
+  on the background refresh; with no fresh snapshot the session sees nothing.

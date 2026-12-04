@@ -284,3 +284,57 @@ in the last 24 hours, how many were lowered and which models they ran on.
 The limit is a best-effort cost preference, not a guarantee. When Harnery
 cannot apply it, for example on an older Claude Code or without the plugin,
 helpers run as asked and the report says the limit is not active.
+
+## Which account takes helpers
+
+When you are signed in to more than one account of the same model family (two
+Claude Code seats, two Codex plans, two Antigravity accounts) and each is a T3
+Code provider instance, `devtools pick` says which one should take the next
+batch of helper agents. A session's own subagents always run on the session's
+account, so a session on a nearly spent account keeps spending it while a
+sibling account sits idle.
+
+```bash
+harn devtools pick --family claude                 # claude | codex | gemini
+harn devtools pick --family claude --model fable   # count Fable's own weekly limit
+harn devtools pick --family codex --instance codex_agents --format json
+```
+
+```text
+Switch: start the next helper batch on Claude (Work) (`claudeAgent_work`)
+  This account has 7% left on its weekly limit; Claude (Work) has 99% left on its 5h limit.
+
+      Claude (Work)       99% left (5h)      claudeAgent_work
+you → Claude (Personal)    7% left (weekly)  claudeAgent
+```
+
+An account's room is the least left across its limits. A limit for one model
+(`weekly · Fable`) counts only when `--model` names that model, and a limit
+whose reset has passed counts as refilled. An account is **tight** when a limit
+shorter than a day is at least 80% used, or a longer one at least 85% used.
+The answer is `switch` only when the asking session's account is tight, the
+best sibling is not, and the sibling has at least 15 more points left; the gap
+keeps two tight accounts from trading work back and forth. Otherwise it is
+`stay`, or `pick` (just the roomiest) when the session's own account is
+unknown. Only the same family is ever compared, so the command never suggests
+moving work to another model family.
+
+The session's account comes from `--instance`, else `--home`, else the
+environment (`CLAUDE_CONFIG_DIR`, or `~/.claude` inside Claude Code;
+`CODEX_HOME`). Instances that share one account, such as a profile that only
+adds launch flags, count once, named by the plain instance.
+
+### Reminders in the session
+
+`devtools` and `devtools pick` save a small snapshot of every account's limits
+in `~/.cache/harnery/devtools/route-snapshot.json`. Claude Code and Codex
+sessions running under T3 Code read it, never the network, and add one line
+when the session's account is tight and a sibling is clearly better: at session
+start, on a new prompt (at most hourly while nothing changes), and when a
+Claude Code subagent is launched (at most every ten minutes). The line names
+the provider instance to give `delegate_task` and suggests keeping one or two
+short helpers on the session's own subagent tool. Nothing is blocked.
+
+When the snapshot is missing or more than 15 minutes old, the hooks stay
+silent and start one background `devtools pick` (at most every five minutes)
+to refresh it. `HARNERY_ROUTE_SKIP=1` turns the reminders off.

@@ -1,0 +1,534 @@
+/**
+ * Usage-aware routing between sibling accounts of one model family.
+ *
+ * A person can be signed in to several accounts of the same agent (two Claude
+ * Code seats, two Codex plans) and expose each one as a T3 Code provider
+ * instance. A session's own subagents always run on the session's account, so
+ * a session on a nearly spent account keeps spending it while a sibling sits
+ * idle. This module answers one question from data the devtools report already
+ * has: should this session start its next batch of helpers on another account,
+ * and which provider instance is that?
+ *
+ * Rules, all deliberately conservative:
+ *
+ * - Only accounts of the same family are compared. Moving work to another
+ *   model family, or to pay-per-use routes, is never suggested here.
+ * - An account is tight when a short (under a day) limit is at least 80% used
+ *   or a longer one at least 85% used. A switch is suggested only when the
+ *   session's account is tight, the best sibling is not, and the sibling has
+ *   at least 15 more percentage points left. The gap stops two tight accounts
+ *   from trading work back and forth.
+ * - Model-scoped limits (`weekly · Fable`) count only when that model is
+ *   requested. A limit whose reset time has passed counts as fully available.
+ * - Several provider instances can share one account (a wrapper profile that
+ *   only adds launch flags). They collapse to one candidate, and the plain
+ *   instance is named in preference to the wrapper.
+ *
+ * Hooks read only the cached snapshot this module writes, never the network,
+ * and stay silent when it is missing or old.
+ *
+ * Unexported internal module: depends only on `node:*` and the devtools libs.
+ */
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import type { AccountUsage, DevtoolName, DevtoolsReport, QuotaWindow } from "./devtools.ts";
+import { decodeJwtClaims, readJson, strOr } from "./devtools-accounts.ts";
+
+export type RouteFamily = "claude" | "codex" | "gemini";
+
+export const ROUTE_FAMILIES: readonly RouteFamily[] = ["claude", "codex", "gemini"];
+
+const FAMILY_TOOL: Record<RouteFamily, DevtoolName> = {
+  claude: "claude-code",
+  codex: "codex",
+  gemini: "antigravity",
+};
+
+/** T3 Code provider drivers whose accounts the devtools report can see. */
+const DRIVER_TOOL: Record<string, DevtoolName> = {
+  claudeAgent: "claude-code",
+  codex: "codex",
+  antigravity: "antigravity",
+};
+
+export interface RouteThresholds {
+  /** Percent used at which a limit shorter than a day makes an account tight. */
+  shortTightUsed: number;
+  /** Percent used at which a day-or-longer limit makes an account tight. */
+  longTightUsed: number;
+  /** Extra percentage points left a sibling needs before a switch is suggested. */
+  minGain: number;
+}
+
+export const DEFAULT_ROUTE_THRESHOLDS: RouteThresholds = {
+  shortTightUsed: 80,
+  longTightUsed: 85,
+  minGain: 15,
+};
+
+const DAY_MS = 24 * 3_600_000;
+
+// ---------------------------------------------------------------------------
+// limits
+// ---------------------------------------------------------------------------
+
+/** Window length from its label: "5h", "5h · …", "45m", "3d", "weekly…", "monthly…". */
+export function windowDurationMs(window: string): number | null {
+  const m = /^(\d+)\s*(m|h|d)(?:\s*·|$)/i.exec(window.trim());
+  if (m) {
+    const n = Number(m[1]);
+    const unit = m[2]?.toLowerCase();
+    return n * (unit === "m" ? 60_000 : unit === "h" ? 3_600_000 : DAY_MS);
+  }
+  if (/^weekly/i.test(window)) return 7 * DAY_MS;
+  if (/^monthly/i.test(window)) return 30 * DAY_MS;
+  return null;
+}
+
+/** The scope after `·` in a window label (`weekly · Fable` → `Fable`), or null. */
+export function windowScope(window: string): string | null {
+  const i = window.indexOf("·");
+  if (i < 0) return null;
+  const scope = window.slice(i + 1).trim();
+  return scope || null;
+}
+
+/** True when a scoped limit applies to `model`: any scope word of three or more letters appears in it. */
+export function scopeMatchesModel(scope: string, model: string | undefined): boolean {
+  if (!model) return false;
+  const m = model.toLowerCase();
+  return scope
+    .toLowerCase()
+    .split(/[^a-z0-9.]+/)
+    .some((word) => word.length >= 3 && m.includes(word));
+}
+
+export interface AccountRoom {
+  /** Percent left on the most-used relevant limit, 0-100. */
+  left: number;
+  /** That limit's label (`weekly`, `5h`, `weekly · Fable`). */
+  window: string;
+  /** ISO reset time of that limit, when known. */
+  resetsAt: string | null;
+  /** Any relevant limit is at or past its tight threshold. */
+  tight: boolean;
+}
+
+/**
+ * How much room an account has for `model`: the least left across its
+ * unscoped limits and any scoped limit that matches the model. Null when no
+ * relevant limit reports a percentage.
+ */
+export function accountRoom(
+  quota: readonly QuotaWindow[] | null | undefined,
+  opts: { model?: string; now?: number; thresholds?: RouteThresholds } = {},
+): AccountRoom | null {
+  const now = opts.now ?? Date.now();
+  const t = opts.thresholds ?? DEFAULT_ROUTE_THRESHOLDS;
+  let worst: AccountRoom | null = null;
+  let tight = false;
+  for (const q of quota ?? []) {
+    if (q.usedPercent == null || !Number.isFinite(q.usedPercent)) continue;
+    const scope = windowScope(q.window);
+    if (scope && !scopeMatchesModel(scope, opts.model)) continue;
+    const resetMs = q.resetsAt ? Date.parse(q.resetsAt) : Number.NaN;
+    // A window whose reset has passed has refilled since the figure was read.
+    const used = Number.isFinite(resetMs) && resetMs <= now ? 0 : clamp(q.usedPercent);
+    const duration = windowDurationMs(q.window);
+    const threshold = duration != null && duration < DAY_MS ? t.shortTightUsed : t.longTightUsed;
+    if (used >= threshold) tight = true;
+    const left = 100 - used;
+    if (!worst || left < worst.left) {
+      worst = { left, window: q.window, resetsAt: q.resetsAt, tight: false };
+    }
+  }
+  return worst ? { ...worst, tight } : null;
+}
+
+function clamp(n: number): number {
+  return Math.max(0, Math.min(100, Math.round(n * 10) / 10));
+}
+
+// ---------------------------------------------------------------------------
+// T3 Code provider instances
+// ---------------------------------------------------------------------------
+
+export interface RouteInstance {
+  /** T3 provider instance id, the value `delegate_task` takes. */
+  id: string;
+  displayName: string;
+  tool: DevtoolName;
+  enabled: boolean;
+  /** Directory that holds the instance's credential, when it can be resolved. */
+  home: string | null;
+  /** Email read from the instance's own credential, when it carries one. */
+  email: string | null;
+  /** The instance only adds launch flags to another profile. */
+  wrapper: boolean;
+}
+
+function expandHome(path: string, home: string): string {
+  return path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path;
+}
+
+/** Email in a Codex `auth.json` id token, when present. Never returns a token. */
+function codexAuthEmail(dir: string): string | null {
+  const auth = readJson<{ tokens?: { id_token?: unknown } }>(join(dir, "auth.json"));
+  const idToken = strOr(auth?.tokens?.id_token);
+  if (!idToken) return null;
+  return strOr(decodeJwtClaims(idToken)?.email);
+}
+
+/**
+ * Provider instances from T3 Code's `settings.json` under `<home>/.t3/userdata`,
+ * limited to drivers whose accounts the devtools report covers. Empty when T3
+ * Code is not installed or the file is unreadable.
+ */
+export function readT3Instances(home = homedir()): RouteInstance[] {
+  const settings = readJson<{ providerInstances?: Record<string, unknown> }>(
+    join(home, ".t3", "userdata", "settings.json"),
+  );
+  const out: RouteInstance[] = [];
+  for (const [id, raw] of Object.entries(settings?.providerInstances ?? {})) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const v = raw as Record<string, unknown>;
+    const tool = DRIVER_TOOL[String(v.driver ?? "")];
+    if (!tool) continue;
+    const config = (typeof v.config === "object" && v.config !== null ? v.config : {}) as Record<
+      string,
+      unknown
+    >;
+    const homePath = strOr(config.homePath);
+    const shadowHome = strOr(config.shadowHomePath);
+    let dir: string | null = null;
+    if (tool === "claude-code") dir = homePath ? expandHome(homePath, home) : join(home, ".claude");
+    else if (tool === "codex") {
+      const p = shadowHome ?? homePath;
+      dir = p ? expandHome(p, home) : join(home, ".codex");
+    } else if (tool === "antigravity") {
+      const hash = createHash("sha256").update(id).digest("hex");
+      dir = join(home, ".t3", "userdata", "providers", "antigravity", hash);
+    }
+    out.push({
+      id,
+      displayName: strOr(v.displayName) ?? id,
+      tool,
+      enabled: v.enabled !== false,
+      home: dir,
+      email: tool === "codex" && dir ? codexAuthEmail(dir) : null,
+      wrapper: Boolean(strOr(config.launchArgs)?.trim()),
+    });
+  }
+  return out;
+}
+
+/** True when `path` is `dir` or inside it. */
+function within(path: string, dir: string): boolean {
+  const d = dir.replace(/\/+$/, "");
+  return path === d || path.startsWith(`${d}/`);
+}
+
+/** The account an instance signs in as: by credential directory, then by email. */
+export function instanceAccount(
+  inst: RouteInstance,
+  accounts: readonly RouteAccount[],
+): RouteAccount | null {
+  const candidates = accounts.filter((a) => a.tool === inst.tool);
+  if (inst.home) {
+    const home = inst.home;
+    const byStore = candidates.find((a) => a.stores.some((s) => within(s, home)));
+    if (byStore) return byStore;
+  }
+  if (inst.email) {
+    const email = inst.email.toLowerCase();
+    return candidates.find((a) => a.email?.toLowerCase() === email) ?? null;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// snapshot (what hooks read)
+// ---------------------------------------------------------------------------
+
+/** The slice of an account that routing needs. No tokens, no history points. */
+export interface RouteAccount {
+  tool: DevtoolName;
+  id: string;
+  email: string | null;
+  plan: string | null;
+  loggedIn: boolean;
+  stores: string[];
+  quota: QuotaWindow[] | null;
+  /** The figures are older than a live read. */
+  stale: boolean;
+}
+
+export interface RouteSnapshot {
+  /** ISO time the report behind the snapshot was read. */
+  at: string;
+  accounts: RouteAccount[];
+}
+
+export function routeSnapshotPath(home = homedir()): string {
+  return join(home, ".cache", "harnery", "devtools", "route-snapshot.json");
+}
+
+/** The accounts of a devtools report, trimmed to what routing needs. */
+export function routeAccountsOf(report: DevtoolsReport): RouteAccount[] {
+  const out: RouteAccount[] = [];
+  for (const t of report.tools) {
+    for (const a of t.accounts) out.push(routeAccount(t.tool, a));
+  }
+  return out;
+}
+
+function routeAccount(tool: DevtoolName, a: AccountUsage): RouteAccount {
+  return {
+    tool,
+    id: a.id,
+    email: a.email,
+    plan: a.plan,
+    loggedIn: a.loggedIn,
+    stores: a.stores.map((s) => s.path),
+    quota:
+      a.quota?.map((q) => ({
+        window: q.window,
+        usedPercent: q.usedPercent,
+        resetsAt: q.resetsAt,
+      })) ?? null,
+    stale: a.stale,
+  };
+}
+
+/**
+ * Save the routing slice of a report that read live usage. Accounts the report
+ * did not cover keep their previous entry, so a report filtered to one tool
+ * does not erase the others. Best-effort: failures are ignored.
+ */
+export function writeRouteSnapshot(report: DevtoolsReport, home = homedir()): void {
+  try {
+    const path = routeSnapshotPath(home);
+    const fresh = routeAccountsOf(report);
+    const covered = new Set(report.tools.map((t) => t.tool));
+    const previous = readRouteSnapshot({ home, maxAgeMs: Number.POSITIVE_INFINITY });
+    const kept = (previous?.accounts ?? []).filter((a) => !covered.has(a.tool));
+    const snapshot: RouteSnapshot = { at: report.generatedAt, accounts: [...kept, ...fresh] };
+    mkdirSync(dirname(path), { recursive: true });
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(snapshot));
+    renameSync(tmp, path);
+  } catch {
+    // Best-effort cache.
+  }
+}
+
+/** The saved snapshot when it is no older than `maxAgeMs`, else null. */
+export function readRouteSnapshot(
+  opts: { home?: string; maxAgeMs?: number; now?: number } = {},
+): RouteSnapshot | null {
+  const path = routeSnapshotPath(opts.home);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+  if (typeof raw !== "object" || raw === null) return null;
+  const s = raw as Partial<RouteSnapshot>;
+  if (typeof s.at !== "string" || !Array.isArray(s.accounts)) return null;
+  const at = Date.parse(s.at);
+  if (!Number.isFinite(at)) return null;
+  const maxAge = opts.maxAgeMs ?? 15 * 60_000;
+  if ((opts.now ?? Date.now()) - at > maxAge) return null;
+  return { at: s.at, accounts: s.accounts as RouteAccount[] };
+}
+
+// ---------------------------------------------------------------------------
+// advice
+// ---------------------------------------------------------------------------
+
+export interface RouteCandidate {
+  /** Provider instance to name, or null for an account no T3 instance uses. */
+  instanceId: string | null;
+  displayName: string;
+  accountId: string;
+  email: string | null;
+  room: AccountRoom;
+}
+
+export type RouteAction =
+  /** Start helpers on `best` instead of this session's account. */
+  | "switch"
+  /** This session's account is fine, or no sibling is clearly better. */
+  | "stay"
+  /** This session's account could not be identified; `best` is still the roomiest. */
+  | "pick";
+
+export interface RouteAdvice {
+  family: RouteFamily;
+  model: string | null;
+  action: RouteAction;
+  current: RouteCandidate | null;
+  best: RouteCandidate | null;
+  /** Every same-family account with a known limit, most room first. */
+  candidates: RouteCandidate[];
+  reason: string;
+}
+
+export interface AdviseRouteInput {
+  family: RouteFamily;
+  accounts: readonly RouteAccount[];
+  instances: readonly RouteInstance[];
+  model?: string;
+  /** Credential directory of the asking session (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). */
+  currentHome?: string | null;
+  /** Provider instance of the asking session, when known; wins over `currentHome`. */
+  currentInstanceId?: string | null;
+  thresholds?: RouteThresholds;
+  now?: number;
+}
+
+function pctLeft(room: AccountRoom): string {
+  return `${Math.round(room.left)}% left on its ${room.window} limit`;
+}
+
+/**
+ * Which same-family account should take the next batch of helpers. Only
+ * accounts a T3 provider instance signs in to can be targets, since the
+ * target is handed to `delegate_task`.
+ */
+export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
+  const t = input.thresholds ?? DEFAULT_ROUTE_THRESHOLDS;
+  const tool = FAMILY_TOOL[input.family];
+  const model = input.model ?? null;
+  const roomOpts = { model: input.model, now: input.now, thresholds: t };
+  const accounts = input.accounts.filter((a) => a.tool === tool && a.loggedIn);
+
+  // One candidate per account, named by its plain (non-wrapper) enabled instance.
+  const instances = input.instances
+    .filter((i) => i.tool === tool && i.enabled)
+    .sort((a, b) => Number(a.wrapper) - Number(b.wrapper));
+  const byAccount = new Map<string, RouteCandidate>();
+  const instanceAccountId = new Map<string, string>();
+  for (const inst of instances) {
+    const acct = instanceAccount(inst, accounts);
+    if (!acct) continue;
+    instanceAccountId.set(inst.id, acct.id);
+    if (byAccount.has(acct.id)) continue;
+    const room = accountRoom(acct.quota, roomOpts);
+    if (!room) continue;
+    byAccount.set(acct.id, {
+      instanceId: inst.id,
+      displayName: inst.displayName,
+      accountId: acct.id,
+      email: acct.email,
+      room,
+    });
+  }
+  const candidates = [...byAccount.values()].sort(
+    (a, b) => b.room.left - a.room.left || Number(a.room.tight) - Number(b.room.tight),
+  );
+  const best = candidates[0] ?? null;
+
+  // The asking session's account.
+  let currentAccountId: string | null = null;
+  if (input.currentInstanceId)
+    currentAccountId = instanceAccountId.get(input.currentInstanceId) ?? null;
+  if (!currentAccountId && input.currentHome) {
+    const home = input.currentHome;
+    // An instance with this exact home (a T3 shadow home holds no store the
+    // report lists), then any account store inside it.
+    const inst = instances.find(
+      (i) => i.home != null && within(home, i.home) && within(i.home, home),
+    );
+    currentAccountId =
+      (inst ? instanceAccountId.get(inst.id) : undefined) ??
+      accounts.find((a) => a.stores.some((s) => within(s, home)))?.id ??
+      null;
+  }
+  let current: RouteCandidate | null = currentAccountId
+    ? (byAccount.get(currentAccountId) ?? null)
+    : null;
+  if (!current && currentAccountId) {
+    const acct = accounts.find((a) => a.id === currentAccountId);
+    const room = acct ? accountRoom(acct.quota, roomOpts) : null;
+    if (acct && room) {
+      current = {
+        instanceId: null,
+        displayName: acct.email ?? acct.id,
+        accountId: acct.id,
+        email: acct.email,
+        room,
+      };
+    }
+  }
+
+  const base = { family: input.family, model, current, best, candidates };
+  if (!best) {
+    return {
+      ...base,
+      action: current ? "stay" : "pick",
+      reason: "No account in this family reports its limits.",
+    };
+  }
+  if (!current) {
+    return {
+      ...base,
+      action: "pick",
+      reason: `${best.displayName} has the most room (${pctLeft(best.room)}).`,
+    };
+  }
+  if (!current.room.tight) {
+    return {
+      ...base,
+      action: "stay",
+      reason: `This account is not tight (${pctLeft(current.room)}).`,
+    };
+  }
+  if (best.accountId === current.accountId) {
+    return {
+      ...base,
+      action: "stay",
+      reason: `This account is tight, but no sibling has more room (${pctLeft(current.room)}).`,
+    };
+  }
+  if (best.room.tight) {
+    return {
+      ...base,
+      action: "stay",
+      reason: `Every account in this family is tight; ${best.displayName} has ${pctLeft(best.room)}.`,
+    };
+  }
+  if (best.room.left - current.room.left < t.minGain) {
+    return {
+      ...base,
+      action: "stay",
+      reason: `${best.displayName} has only ${Math.round(best.room.left - current.room.left)} more points left, under the ${t.minGain}-point gap needed to switch.`,
+    };
+  }
+  return {
+    ...base,
+    action: "switch",
+    reason: `This account has ${pctLeft(current.room)}; ${best.displayName} has ${pctLeft(best.room)}.`,
+  };
+}
+
+/** Family for a hook adapter, or null when the adapter has no sibling routing. */
+export function familyForAdapter(adapter: string): RouteFamily | null {
+  if (adapter === "claude-code") return "claude";
+  if (adapter === "codex") return "codex";
+  return null;
+}
+
+/** The asking session's credential directory for an adapter, from its environment. */
+export function sessionHome(
+  adapter: string,
+  env: NodeJS.ProcessEnv = process.env,
+  home = homedir(),
+): string | null {
+  if (adapter === "claude-code") return env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude");
+  if (adapter === "codex") return env.CODEX_HOME?.trim() || join(home, ".codex");
+  return null;
+}

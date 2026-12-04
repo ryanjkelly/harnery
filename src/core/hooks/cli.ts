@@ -172,6 +172,7 @@ import {
 import { shellCommitTreeReason } from "./shell-commit-tree.ts";
 import { shellRmReason } from "./shell-rm.ts";
 import { shellWaiterReason } from "./shell-waiter.ts";
+import { isSubagentTool, type RouteNoteEvent, sessionRouteNote } from "./usage-route-note.ts";
 
 interface Argv {
   eventName: string | null;
@@ -2089,7 +2090,32 @@ async function handleToolRequested(run: HookRun): Promise<number | undefined> {
   } catch (err) {
     logError(coordRoot, err, { phase: "pre-tool-use-admission" });
   }
+
+  // A subagent launch on a nearly spent account gets a one-line reminder of
+  // the sibling account with room. Advisory only; the launch proceeds.
+  if (isSubagentTool(payload?.tool_name) && coordEnv("WORKFLOW_CHILD") !== "1") {
+    const note = routeNoteFor(coordRoot, adapter, owner.instance_id, "PreToolUse");
+    if (note) {
+      const { emitContext } = await import("./adapter/output.ts");
+      if (emitContext(adapter, "PreToolUse", note)) return 0;
+    }
+  }
   return undefined;
+}
+
+/** The usage-routing line for a hook event; "" when none is due or on error. */
+function routeNoteFor(
+  coordRoot: string,
+  adapter: Adapter,
+  instanceId: string,
+  event: RouteNoteEvent,
+): string {
+  try {
+    return sessionRouteNote({ adapter, event, instanceId, bin: resolveBinName(coordRoot) });
+  } catch (err) {
+    logError(coordRoot, err, { phase: "usage-route-note" });
+    return "";
+  }
 }
 
 async function emitAdmissionRewrite(
@@ -2935,6 +2961,10 @@ async function emitUserPromptSubmitSystemMessage(
   if (autoUpdateCue) {
     additionalContext = [additionalContext, autoUpdateCue].filter(Boolean).join("\n\n");
   }
+  const routeNote = routeNoteFor(coordRoot, adapter, instanceId, "UserPromptSubmit");
+  if (routeNote) {
+    additionalContext = [additionalContext, routeNote].filter(Boolean).join("\n\n");
+  }
   if (!additionalContext) return false;
 
   const { emitContext } = await import("./adapter/output.ts");
@@ -3049,6 +3079,8 @@ async function emitSessionStartSystemMessage(
     const helperNote = sessionHelperLimitNote(coordRoot, adapter);
     if (helperNote)
       additionalContext = [additionalContext, helperNote].filter(Boolean).join("\n\n");
+    const routeNote = routeNoteFor(coordRoot, adapter, instanceId, "SessionStart");
+    if (routeNote) additionalContext = [additionalContext, routeNote].filter(Boolean).join("\n\n");
   }
   if (!workflowChild && behavior.bridgeFor(emittedData.cwd)) {
     const fileLinkContext = behavior.fileLinkContext?.(coordRoot, emittedData.cwd) ?? "";
