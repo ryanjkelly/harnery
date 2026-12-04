@@ -54,13 +54,19 @@ Two sources write the file, and the `source` field records which:
 - **`cli`**: an explicit `set`, `pin`, or `unpin`. `set` changes the state once
   and removes any pin. A later detection can overwrite it. `pin` sets the state
   and prevents detection from changing the record until `unpin`, `set`, or `clear`.
-- **`hook`**: `harn presence detect` reads a prompt on stdin and infers the
-  state. It's meant to be wired into a prompt-submit hook so presence tracks the
-  human automatically. Detection only writes when the signal is unambiguous;
-  a mixed or absent signal leaves the current state untouched.
+- **`hook`**: the turn-start hook updates presence automatically when the
+  record is not pinned. Inside T3 Code (`T3CODE_THREAD_ID`), it reads the
+  latest human user message for that thread from
+  `~/.t3/userdata/statev2.sqlite` (`orchestration_v2_projection_messages`) and
+  maps `creationSource` `"mobile"` to `mobile` and `"web"` to `office`.
+  Delegated child threads and automated sources (`"server"`, `"mcp"`,
+  `"provider"`) leave the current state untouched. Outside T3 Code (or when the
+  store is unavailable), it falls back to `harn presence detect`, which infers
+  the state from the prompt text when the signal is clear.
 
-Detection leaves a pinned record untouched. Otherwise, it strips fenced code
-blocks and `>`-quoted lines, then applies these rules in order:
+When using prompt-text detection (or `harn presence detect` directly), Harnery
+strips fenced code blocks and `>`-quoted lines, then applies these rules in
+order:
 
 | Prompt signal | Result |
 | --- | --- |

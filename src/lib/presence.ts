@@ -164,14 +164,17 @@ export interface DetectResult {
   detected: PresenceState | null;
 }
 
-export function applyDetection(prompt: string): DetectResult {
+export function applyDetectedState(detected: PresenceState | null): DetectResult {
   const current = readPresence();
-  const detected = detectFromPrompt(prompt);
   if (current.pinned || detected === null || detected === current.state) {
     return { changed: false, before: current.state, after: current.state, detected };
   }
   writePresence(detected, "hook");
   return { changed: true, before: current.state, after: detected, detected };
+}
+
+export function applyDetection(prompt: string): DetectResult {
+  return applyDetectedState(detectFromPrompt(prompt));
 }
 
 export function ageSeconds(updated_at: string | null): number | null {

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../tests/helpers/remove-dir.ts";
 import {
+  applyDetectedState,
   applyDetection,
   clearPresence,
   detectFromPrompt,
@@ -290,6 +291,31 @@ describe("file I/O", () => {
     const result = applyDetection("Let's go"); // straight -> office, same as current
     expect(result.changed).toBe(false);
     expect(readPresence().source).toBe("cli"); // unchanged, NOT overwritten
+  });
+
+  test("applyDetectedState updates unpinned state and respects pin and no-op cases", () => {
+    writePresence("office", "cli");
+    expect(applyDetectedState("mobile")).toEqual({
+      changed: true,
+      before: "office",
+      after: "mobile",
+      detected: "mobile",
+    });
+    expect(readPresence()).toMatchObject({ state: "mobile", source: "hook", pinned: false });
+
+    writePresence("mobile", "cli", true);
+    expect(applyDetectedState("office")).toEqual({
+      changed: false,
+      before: "mobile",
+      after: "mobile",
+      detected: "office",
+    });
+    expect(readPresence()).toMatchObject({ state: "mobile", source: "cli", pinned: true });
+
+    writePresence("office", "cli");
+    expect(applyDetectedState(null).changed).toBe(false);
+    expect(applyDetectedState("office").changed).toBe(false);
+    expect(readPresence().source).toBe("cli");
   });
 
   test("readPresence is robust to corrupt JSON", () => {

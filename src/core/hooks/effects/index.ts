@@ -16,9 +16,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
-import { applyDetection } from "../../../lib/presence.ts";
+import { applyDetectedState, applyDetection } from "../../../lib/presence.ts";
 import { resolveBash } from "../../../lib/tools/bash.ts";
 import { coordBinPath, spawnCoordBinSync } from "../../agents/coord-bin.ts";
+import { detectT3Presence, type T3PresenceOptions } from "./t3-presence.ts";
 
 export { captureImages, imageJanitor, recordImageArtifactsV3 } from "./image-capture.ts";
 
@@ -179,16 +180,32 @@ export function resetSoundCounters(sessionId: string): void {
   }
 }
 
+export interface TurnPresenceOptions extends T3PresenceOptions {
+  prompt?: string;
+  allowPromptFallback: boolean;
+}
+
 /**
- * Update the mobile-vs-office presence file from the user's prompt shape, using
- * harnery's own presence library in-process: no external script, no host-path
- * dependency. Claude-Code-only (the heuristic is tuned to CC's user-prompt
- * payload; Cursor/Codex don't surface comparable prompt text). Fire-and-forget.
+ * Update the mobile-vs-office presence file on turn start.
+ *
+ * When hosted in T3 Code (`T3CODE_THREAD_ID`), reads the latest user message's
+ * `creationSource` from T3's local SQLite store so presence works on turn one
+ * and across every adapter (Claude Code, Codex, Antigravity). Automated and
+ * delegated T3 turns are ignored without falling back to prompt heuristics.
+ * Outside T3 (or when T3's store is unavailable), falls back to the prompt-text
+ * quote heuristic when `allowPromptFallback` is enabled. Fire-and-forget.
  */
-export function detectPresence(prompt: string): void {
+export function detectTurnPresence(options: TurnPresenceOptions): void {
   try {
-    if (!prompt) return;
-    applyDetection(prompt);
+    const probe = detectT3Presence(options);
+    if (probe.kind === "detected") {
+      applyDetectedState(probe.state);
+      return;
+    }
+    if (probe.kind === "ignore") return;
+    if (options.allowPromptFallback && options.prompt) {
+      applyDetection(options.prompt);
+    }
   } catch {
     // best-effort
   }

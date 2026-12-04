@@ -124,7 +124,7 @@ import { autoUpdateHookContext } from "./autoupdate-cue.ts";
 import { scheduleBackupSnapshot } from "./backup-schedule.ts";
 import {
   captureImages,
-  detectPresence,
+  detectTurnPresence,
   imageJanitor,
   journalArchive,
   journalJanitor,
@@ -1704,12 +1704,14 @@ async function handleTurnStarted(run: HookRun): Promise<void> {
     stopRemediation,
     v3EventId,
   } = run;
-  // Effects: reset per-turn sound rate-limit counters + run presence
-  // detection on the prompt, each gated by the behavior.
+  // Effects: reset per-turn sound rate-limit counters + update mobile/office
+  // presence (T3 Code client source when hosted in T3, else prompt heuristic).
   if (behavior.soundEffects) resetSoundCounters(sessionId);
-  if (behavior.promptPresenceDetection) {
-    const prompt = (payload?.raw?.prompt as string | undefined) ?? "";
-    if (prompt) detectPresence(prompt);
+  if (topLevelSession && !stopRemediation) {
+    detectTurnPresence({
+      prompt: (payload?.raw?.prompt as string | undefined) ?? "",
+      allowPromptFallback: behavior.promptPresenceDetection,
+    });
   }
   // Presence: throttled pull of peer machines' presence refs (default 60s
   // interval; the systemMessage below reads whatever is locally known).
