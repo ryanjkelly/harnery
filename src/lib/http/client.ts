@@ -20,6 +20,31 @@ import {
 
 export type FetchResponseType = "text" | "bytes";
 
+export interface FetchTransportRequest {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body?: BodyInit | null;
+  signal?: AbortSignal;
+  /** False when the caller requested raw representation bytes without decompression. */
+  decompress?: boolean;
+  /** Optional browser TLS/HTTP2 fingerprint profile name (e.g., "safari", "chrome"). */
+  impersonate?: string;
+}
+
+export interface FetchTransportResponse {
+  status: number;
+  statusText: string;
+  url: string;
+  headers: Record<string, string>;
+  /** Individual Set-Cookie header values when preserved separately from `headers`. */
+  setCookies?: string[];
+  body: Uint8Array;
+}
+
+/** Single-hop HTTP transport used in place of `globalThis.fetch` (redirects are still handled by `fetchWithJar`). */
+export type FetchTransport = (request: FetchTransportRequest) => Promise<FetchTransportResponse>;
+
 export interface FetchOptions<TResponseType extends FetchResponseType = "text"> {
   /** HTTP method. Default GET. */
   method?: string;
@@ -54,6 +79,10 @@ export interface FetchOptions<TResponseType extends FetchResponseType = "text"> 
   extraCookies?: ExtraCookies;
   /** Response body representation. Default `text`; use `bytes` for lossless file output. */
   responseType?: TResponseType;
+  /** Optional custom single-hop HTTP transport (for example, a TLS-impersonating client). */
+  transport?: FetchTransport;
+  /** Browser TLS/HTTP2 fingerprint profile passed through to `transport`. Requires `transport`. */
+  impersonate?: string;
 }
 
 type FetchBody<TResponseType extends FetchResponseType> = TResponseType extends "bytes"
@@ -167,6 +196,64 @@ async function fetchOnce<TResponseType extends FetchResponseType = "text">(
     for (const [k, v] of Object.entries(opts.extraHeaders(url))) {
       if (!(k in headers) && !(k.toLowerCase() in headers)) headers[k] = v;
     }
+  }
+
+  if (opts.impersonate && !opts.transport) {
+    throw new Error("impersonate requires a custom fetch transport");
+  }
+
+  if (opts.transport) {
+    // Impersonation profiles own Accept-Encoding so the wire headers stay
+    // consistent with the browser TLS/HTTP2 fingerprint.
+    if (
+      !opts.impersonate &&
+      opts.responseType === "bytes" &&
+      !headers["Accept-Encoding"] &&
+      !headers["accept-encoding"]
+    ) {
+      headers["Accept-Encoding"] = "identity";
+    }
+    const response = await opts.transport({
+      url,
+      method: opts.method ?? "GET",
+      headers,
+      body: opts.body,
+      signal: opts.signal,
+      decompress: !opts.impersonate && opts.responseType === "bytes" ? false : undefined,
+      impersonate: opts.impersonate,
+    });
+    const finalUrl = response.url || url;
+    if (opts.redirect === "error" && REDIRECT_STATUSES.has(response.status)) {
+      throw new Error(`Unexpected redirect (${response.status}) from ${finalUrl}`);
+    }
+    let cookiesSaved = 0;
+    if (opts.jar) {
+      const setCookieHeaders =
+        response.setCookies ??
+        (response.headers["set-cookie"]
+          ? splitSetCookieHeader(response.headers["set-cookie"])
+          : []);
+      if (setCookieHeaders.length > 0) {
+        const responseUrl = new URL(finalUrl);
+        const cookies: Cookie[] = setCookieHeaders
+          .map((sc) => parseSetCookie(sc, responseUrl))
+          .filter((c): c is Cookie => c !== null);
+        for (const cookie of cookies) {
+          opts.jar.set(cookie);
+        }
+        cookiesSaved = cookies.length;
+      }
+    }
+    const body =
+      opts.responseType === "bytes" ? response.body : new TextDecoder().decode(response.body);
+    return {
+      status: response.status,
+      statusText: response.statusText,
+      url: finalUrl,
+      headers: response.headers,
+      body: body as FetchBody<TResponseType>,
+      cookiesSaved,
+    };
   }
 
   // Byte mode is a download boundary, so keep the HTTP representation bytes

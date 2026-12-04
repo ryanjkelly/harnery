@@ -146,6 +146,13 @@ export interface HarneryProgramContext {
    */
   extraCookies?: import("./lib/cookies/index.ts").ExtraCookies;
   /**
+   * Optional single-hop HTTP transport used by `fetch --impersonate` (and
+   * `--impersonate-profile`) to mimic a browser's TLS and HTTP/2 fingerprint
+   * without launching a full browser. When omitted, `--impersonate` fails
+   * clearly instead of silently falling back to the runtime's default fetch.
+   */
+  impersonateTransport?: import("./lib/http/index.ts").FetchTransport;
+  /**
    * Called once per `browse` run. Returns the guard that inspects that
    * session's live cookies before each request, after each response, and at
    * close (throwing stops the session and fails the run), or undefined for no

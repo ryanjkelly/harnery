@@ -28,6 +28,8 @@ interface FetchOpts {
   pace?: boolean;
   redirect: string;
   timeout: string;
+  impersonate?: boolean;
+  impersonateProfile?: string;
   status?: boolean;
   headers?: boolean;
   json?: boolean;
@@ -57,6 +59,14 @@ export function registerFetchCommand(
     )
     .option("--redirect <mode>", "Redirect handling: follow | error | manual", "follow")
     .option("--timeout <ms>", "Request timeout in milliseconds", "30000")
+    .option(
+      "--impersonate",
+      "Mimic a browser TLS and HTTP/2 fingerprint (default profile: safari) via the host's configured TLS transport",
+    )
+    .option(
+      "--impersonate-profile <profile>",
+      "Browser TLS fingerprint profile to mimic (implies --impersonate; e.g. safari, chrome, firefox)",
+    )
     .option("--status", "Print status to stderr")
     .option("--headers", "Print response headers to stderr")
     .option("--json", "Output the full FetchResult (status, headers, body) as JSON")
@@ -77,8 +87,19 @@ async function runFetch(
   emit: EmitContext,
   context: HarneryProgramContext | undefined,
 ): Promise<void> {
+  const impersonateProfile =
+    opts.impersonateProfile?.trim() || (opts.impersonate ? "safari" : undefined);
+  if (impersonateProfile && !context?.impersonateTransport) {
+    throw new Error(
+      "--impersonate requires a TLS-impersonating transport, which is not configured for this CLI.",
+    );
+  }
+
   const headers: Record<string, string> = {};
-  {
+  // Skip the synthetic Chrome User-Agent when impersonating a browser TLS
+  // profile so the wire User-Agent stays consistent with the TLS/HTTP2
+  // fingerprint unless the caller passes an explicit -H User-Agent header.
+  if (!impersonateProfile) {
     const ua = resolveUserAgent({ env: process.env.HARNERY_BROWSER_UA });
     if (ua) headers["User-Agent"] = ua;
   }
@@ -123,6 +144,8 @@ async function runFetch(
       extraHeaders: context?.extraHeaders,
       extraCookies: context?.extraCookies,
       responseType: "bytes",
+      transport: impersonateProfile ? context?.impersonateTransport : undefined,
+      impersonate: impersonateProfile,
     });
   } finally {
     clearTimeout(timer);

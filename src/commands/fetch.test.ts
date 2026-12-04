@@ -173,3 +173,88 @@ describe("fetch command header policy", () => {
     expect(captured.text).toEqual(["ok"]);
   });
 });
+
+describe("fetch command --impersonate", () => {
+  test("fails cleanly when no impersonateTransport is configured", async () => {
+    const captured = captureEmit();
+    await expect(
+      createHarneryProgram({ emit: captured.emit }).parseAsync(
+        ["fetch", "https://example.com/", "--impersonate", "--no-cookies", "--no-pace"],
+        { from: "user" },
+      ),
+    ).rejects.toMatchObject({
+      code: "fetch_error",
+      message: expect.stringContaining("--impersonate requires a TLS-impersonating transport"),
+    });
+  });
+
+  test("uses context.impersonateTransport with safari default, omits synthetic UA, and accepts flag before URL", async () => {
+    const calls: Array<{
+      url: string;
+      impersonate?: string;
+      headers: Record<string, string>;
+    }> = [];
+    const captured = captureEmit();
+    await createHarneryProgram({
+      emit: captured.emit,
+      context: {
+        impersonateTransport: async (req) => {
+          calls.push({ url: req.url, impersonate: req.impersonate, headers: { ...req.headers } });
+          return {
+            status: 200,
+            statusText: "OK",
+            url: req.url,
+            headers: { "content-type": "text/plain" },
+            body: new TextEncoder().encode("safari-ok"),
+          };
+        },
+      },
+    }).parseAsync(
+      ["fetch", "--impersonate", "https://example.com/page", "--no-cookies", "--no-pace"],
+      { from: "user" },
+    );
+
+    expect(captured.text).toEqual(["safari-ok"]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.impersonate).toBe("safari");
+    expect(calls[0]?.headers["User-Agent"]).toBeUndefined();
+  });
+
+  test("--impersonate-profile overrides the profile and still enforces headerPolicy", async () => {
+    const calls: Array<{ impersonate?: string; headers: Record<string, string> }> = [];
+    const captured = captureEmit();
+    await createHarneryProgram({
+      emit: captured.emit,
+      context: {
+        headerPolicy: (_host, name) =>
+          name === "X-Blocked" ? { allow: false, message: "blocked" } : { allow: true },
+        impersonateTransport: async (req) => {
+          calls.push({ impersonate: req.impersonate, headers: { ...req.headers } });
+          return {
+            status: 200,
+            statusText: "OK",
+            url: req.url,
+            headers: {},
+            body: new TextEncoder().encode("chrome-ok"),
+          };
+        },
+      },
+    }).parseAsync(
+      [
+        "fetch",
+        "https://example.com/page",
+        "--impersonate-profile",
+        "chrome",
+        "-H",
+        "Accept-Language: en-US",
+        "--no-cookies",
+        "--no-pace",
+      ],
+      { from: "user" },
+    );
+
+    expect(captured.text).toEqual(["chrome-ok"]);
+    expect(calls[0]?.impersonate).toBe("chrome");
+    expect(calls[0]?.headers["Accept-Language"]).toBe("en-US");
+  });
+});

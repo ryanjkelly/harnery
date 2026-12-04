@@ -50,3 +50,5 @@ harn read /path/to/page.html --raw
 ## Notes
 
 Readability works best on article-shaped pages. When a page's real content lives outside what Readability picks (an app shell, a dashboard, a narrow content pane), pass `--selector` to target it directly, or use `--raw` to see what the cleaner kept before converting.
+
+Before running Readability or selector extraction, `harn read` stitches React streaming server-rendered chunks (`$RC` Suspense boundaries and `$RS` segment replacements) into their placeholders and removes the loading fallbacks. Pages streamed by Next.js App Router or React 18+ therefore extract their resolved content directly from raw HTML without launching a browser.

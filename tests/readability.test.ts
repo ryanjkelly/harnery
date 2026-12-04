@@ -78,8 +78,7 @@ describe("htmlToMarkdown: GFM tables", () => {
 
   test("table with implicit thead (first row is <th>) still converts", async () => {
     const out = await md(
-      "<table><tr><th>Name</th><th>Type</th></tr>" +
-        "<tr><td>foo</td><td>string</td></tr></table>",
+      "<table><tr><th>Name</th><th>Type</th></tr>" + "<tr><td>foo</td><td>string</td></tr></table>",
     );
     expect(out).toContain("| Name | Type |");
     expect(out).toContain("| foo | string |");
@@ -293,5 +292,85 @@ describe("htmlToMarkdown: truncation", () => {
     const r = await htmlToMarkdown(big, { selector: "p", maxChars: 0 });
     expect(r.output.length).toBeGreaterThan(4000);
     expect(r.output).not.toContain("truncated from");
+  });
+});
+
+describe("htmlToMarkdown: React streaming SSR ($RC / $RS)", () => {
+  test("$RC replaces a Suspense fallback with late-streamed content before Readability runs", async () => {
+    const html = `<!doctype html>
+<html><head><title>Streamed Post</title></head><body>
+<nav>Navigation noise</nav>
+<main>
+  <!--$?--><template id="B:0"></template><div class="spinner">Loading article...</div><!--/$-->
+</main>
+<div hidden id="S:0">
+  <article>
+    <h1>Streamed Heading</h1>
+    <p>This article body arrived late in a React streaming SSR chunk. It has enough prose
+    that Readability scores it as the primary content once the chunk is stitched into the
+    Suspense boundary where the loading placeholder sat.</p>
+    <p>A second streamed paragraph confirms that every child of the hidden container moves
+    into place before Readability discards hidden nodes.</p>
+  </article>
+</div>
+<script>$RC("B:0","S:0")</script>
+</body></html>`;
+    const r = await htmlToMarkdown(html);
+    expect(r.output).toContain("This article body arrived late");
+    expect(r.output).toContain("A second streamed paragraph");
+    expect(r.output).not.toContain("Loading article...");
+    expect(r.output).not.toContain("Navigation noise");
+  });
+
+  test("$RC tracks nested Suspense comment markers and chained boundaries", async () => {
+    const html = `<!doctype html><html><body><div id="root">
+<!--$?--><template id="B:0"></template><!--$--><p>Nested skeleton</p><!--/$--><p>Outer skeleton</p><!--/$-->
+</div>
+<div hidden id="S:0"><section><h2>Outer</h2><!--$?--><template id="B:1"></template><p>Inner skeleton</p><!--/$--></section></div>
+<script>$RC("B:0","S:0")</script>
+<div hidden id="S:1"><p>Inner resolved content</p></div>
+<script>$RC("B:1","S:1")</script>
+</body></html>`;
+    const r = await htmlToMarkdown(html, { selector: "#root" });
+    expect(r.output).toContain("## Outer");
+    expect(r.output).toContain("Inner resolved content");
+    expect(r.output).not.toContain("Nested skeleton");
+    expect(r.output).not.toContain("Outer skeleton");
+    expect(r.output).not.toContain("Inner skeleton");
+  });
+
+  test("$RS moves streamed segment children (including text) into the placeholder", async () => {
+    const html = `<!doctype html><html><body><div id="root">
+<p>Before <template id="P:1"></template> after</p>
+</div>
+<div hidden id="S:1">streamed <strong>bold</strong> segment</div>
+<script>$RS("S:1","P:1")</script>
+</body></html>`;
+    const r = await htmlToMarkdown(html, { selector: "#root" });
+    expect(r.output).toContain("Before streamed **bold** segment after");
+  });
+
+  test("stitches chunks emitted after </html> and still applies table/pre cleanup", async () => {
+    const html = `<!doctype html><html><body><div id="root">
+<!--$?--><template id="B:0"></template><p>Loading</p><!--/$-->
+</div></body></html>
+<div hidden id="S:0">
+  <table><thead><tr><th>Col</th></tr></thead><tbody><tr><td>Line 1<br>Line 2</td></tr></tbody></table>
+  <pre><span>&lt;</span><span>tag</span><span>&gt;</span></pre>
+</div>
+<script>$RC("B:0","S:0")</script>`;
+    const r = await htmlToMarkdown(html, { selector: "#root" });
+    expect(r.output).toMatch(/\| Line 1\s+Line 2 \|/);
+    expect(r.output).toContain("<tag>");
+    expect(r.output).not.toContain("Loading");
+  });
+
+  test("leaves the document intact when a closing <!--/$--> marker or ID is missing", async () => {
+    const html = `<div id="root"><template id="B:0"></template><p>Fallback kept</p></div>
+<div hidden id="S:0"><p>Never placed</p></div>
+<script>$RC("B:0","S:0");$RC("missing","S:0");$RS("S:0","S:0");</script>`;
+    const r = await htmlToMarkdown(html, { selector: "#root" });
+    expect(r.output).toContain("Fallback kept");
+    expect(r.output).not.toContain("Never placed");
   });
 });

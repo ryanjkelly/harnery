@@ -709,3 +709,82 @@ describe("fetchWithJar cross-origin redirect policy", () => {
     }
   });
 });
+
+describe("fetchWithJar custom transport", () => {
+  test("routes redirects, cookies, and cross-origin header stripping through a custom transport", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harnery-transport-"));
+    roots.push(root);
+    const jar = new CookieJar({ path: join(root, "cookies.json") });
+    const seen: Array<{
+      url: string;
+      headers: Record<string, string>;
+      impersonate?: string;
+      decompress?: boolean;
+    }> = [];
+
+    const result = await fetchWithJar("https://a.example/start", {
+      jar,
+      headers: { Authorization: "Bearer secret", Accept: "text/html" },
+      extraHeaders: (url): Record<string, string> =>
+        url.startsWith("https://a.example/") ? { "X-Zone": "yes" } : {},
+      impersonate: "safari",
+      responseType: "bytes",
+      transport: async (req) => {
+        seen.push({
+          url: req.url,
+          headers: { ...req.headers },
+          impersonate: req.impersonate,
+          decompress: req.decompress,
+        });
+        if (req.url === "https://a.example/start") {
+          const headers: Record<string, string> = { location: "https://b.example/final" };
+          return {
+            status: 302,
+            statusText: "Found",
+            url: req.url,
+            headers,
+            setCookies: [
+              "sid=abc; Path=/; HttpOnly",
+              "prefs=dark; Path=/; Expires=Wed, 21 Oct 2035 07:28:00 GMT",
+            ],
+            body: new Uint8Array(),
+          };
+        }
+        const headers: Record<string, string> = { "content-type": "text/plain" };
+        return {
+          status: 200,
+          statusText: "OK",
+          url: req.url,
+          headers,
+          body: new TextEncoder().encode("reached"),
+        };
+      },
+    });
+
+    expect(result.status).toBe(200);
+    expect(result.url).toBe("https://b.example/final");
+    expect(new TextDecoder().decode(result.body)).toBe("reached");
+    expect(result.cookiesSaved).toBe(2);
+    expect(
+      jar
+        .list({ domain: "a.example" })
+        .map((c) => c.name)
+        .sort(),
+    ).toEqual(["prefs", "sid"]);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]?.impersonate).toBe("safari");
+    expect(seen[0]?.decompress).toBeUndefined();
+    expect(seen[0]?.headers["Accept-Encoding"]).toBeUndefined();
+    expect(seen[0]?.headers["X-Zone"]).toBe("yes");
+    expect(seen[0]?.headers.Authorization).toBe("Bearer secret");
+    expect(seen[1]?.headers.Authorization).toBeUndefined();
+    expect(seen[1]?.headers["X-Zone"]).toBeUndefined();
+    expect(seen[1]?.headers.Accept).toBe("text/html");
+  });
+
+  test("throws when impersonate is requested without a custom transport", async () => {
+    await expect(fetchWithJar("https://example.com/", { impersonate: "safari" })).rejects.toThrow(
+      /impersonate requires a custom fetch transport/,
+    );
+  });
+});

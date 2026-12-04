@@ -122,31 +122,114 @@ export async function htmlToMarkdown(
 }
 
 /**
- * Two pre-Turndown / pre-Readability HTML fixups that target the
- * highest-impact noise patterns we hit in real-world scrapes:
+ * Pre-Readability / pre-Turndown HTML fixups that target common patterns in
+ * scraped pages:
  *
- *   1. `<br>` inside table cells (`<th>`/`<td>`) → replace with a space.
+ *   1. React streaming SSR (`$RC(boundaryId, contentId)` and
+ *      `$RS(sourceId, targetId)`) → move late-streamed chunks into their
+ *      placeholders before Readability scores the document, and remove the
+ *      loading fallback between `<template id="B:...">` and its matching
+ *      `<!--/$-->` comment.
+ *
+ *   2. `<br>` inside table cells (`<th>`/`<td>`) → replace with a space.
  *      turndown-plugin-gfm emits literal `\n` for `<br>` and that breaks
  *      strict CommonMark renderers when it lands inside a markdown table
  *      cell. GitHub tolerates it but the resulting markdown is uglier.
  *
- *   2. `<pre>` containing element children (e.g. syntax-highlighting
+ *   3. `<pre>` containing element children (e.g. syntax-highlighting
  *      `<span>`-per-token) → collapse to plain textContent. Turndown's
  *      bare-`<pre>` path treats element-rich `<pre>` blocks as inline
  *      text and escapes `<`/`>`/`*`/etc, producing very noisy markdown
  *      that no longer round-trips as code. The textContent of any
  *      well-formed token-highlighted block IS the original code.
  *
- * Applied AFTER JSDOM parse but BEFORE Readability / selector extraction
- * so both paths benefit. Both passes are no-ops on HTML that doesn't
- * exhibit the pattern, so the cost on simple inputs is one DOM walk.
+ * Applied AFTER DOM parse but BEFORE Readability / selector extraction
+ * so both paths benefit. Each pass is a no-op on HTML that doesn't
+ * exhibit the pattern.
  */
+const REACT_STREAM_CALL = /\$(RC|RS)\(\s*(["'])([^"']+)\2\s*,\s*(["'])([^"']+)\4\s*\)/g;
+const COMMENT_NODE = 8;
+const SUSPENSE_OPEN_MARKERS = new Set(["$", "$?", "$!"]);
+
+function streamedChildren(source: Element): Node[] {
+  if (source.childNodes.length > 0) return Array.from(source.childNodes);
+  if (source.nodeName === "TEMPLATE") {
+    const content = (source as unknown as { content?: { childNodes?: Iterable<Node> } }).content;
+    if (content?.childNodes) return Array.from(content.childNodes);
+  }
+  return [];
+}
+
+function moveChildrenBefore(source: Element, anchor: Node): void {
+  const parent = anchor.parentNode;
+  if (!parent) return;
+  for (const child of streamedChildren(source)) {
+    parent.insertBefore(child, anchor);
+  }
+  source.parentNode?.removeChild(source);
+}
+
+function stitchReactStreamingSsr(doc: Document): void {
+  const scripts = Array.from(doc.querySelectorAll("script"));
+  for (const script of scripts) {
+    const body = script.textContent;
+    if (!body || (!body.includes("$RC(") && !body.includes("$RS("))) continue;
+    for (const match of body.matchAll(REACT_STREAM_CALL)) {
+      const call = match[1];
+      const firstId = match[3];
+      const secondId = match[5];
+      if (!firstId || !secondId) continue;
+
+      const sourceId = call === "RS" ? firstId : secondId;
+      const targetId = call === "RS" ? secondId : firstId;
+      const source = doc.getElementById(sourceId);
+      const target = doc.getElementById(targetId);
+      if (!source || !target || !source.parentNode || !target.parentNode) continue;
+      if (source === target || source.contains(target)) continue;
+
+      if (call === "RS") {
+        moveChildrenBefore(source, target);
+        target.parentNode?.removeChild(target);
+        continue;
+      }
+
+      // $RC(boundaryId, contentId): replace the boundary marker and loading
+      // fallback up to the matching <!--/$--> comment (tracking nested
+      // Suspense boundaries).
+      const fallbackNodes: Node[] = [target];
+      let depth = 0;
+      let end: Node | null = null;
+      for (let node = target.nextSibling; node; node = node.nextSibling) {
+        if (node.nodeType === COMMENT_NODE) {
+          const marker = node.nodeValue ?? "";
+          if (marker === "/$" && depth === 0) {
+            end = node;
+            break;
+          }
+          if (SUSPENSE_OPEN_MARKERS.has(marker)) depth++;
+          else if (marker === "/$") depth--;
+        }
+        fallbackNodes.push(node);
+      }
+      if (!end) continue;
+      moveChildrenBefore(source, end);
+      for (const node of fallbackNodes) {
+        node.parentNode?.removeChild(node);
+      }
+      end.parentNode?.removeChild(end);
+    }
+  }
+}
+
 function preprocessDom(doc: Document): void {
-  // (1) Flatten <br> inside table cells.
+  // (1) Stitch React streaming SSR chunks into their placeholders first so
+  //     the table and <pre> fixups below also clean streamed markup.
+  stitchReactStreamingSsr(doc);
+  // (2) Flatten <br> inside table cells.
   for (const br of Array.from(doc.querySelectorAll("td br, th br"))) {
     br.replaceWith(doc.createTextNode(" "));
   }
-  // (2) Collapse element-rich <pre> blocks to <pre><code>textContent</code>
+  // (3) Collapse element-rich <pre> blocks to <pre><code>textContent</code>
   //     so Turndown's fenced-code-block rule applies. Pure-text <pre> and
   //     canonical <pre><code>...</code></pre> wrappers are left alone;
   //     Turndown handles both correctly (the latter even with nested
