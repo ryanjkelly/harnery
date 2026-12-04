@@ -499,7 +499,10 @@ const IGNORED_LISTENER_COMMANDS = [
  * port belongs to that already-registered tunnel, even though helper PIDs are
  * intentionally omitted from `record.pids` (they carry no generation witness).
  */
-export function isCoveredTunnelHelper(command: string, registeredPorts: ReadonlySet<number>): boolean {
+export function isCoveredTunnelHelper(
+  command: string,
+  registeredPorts: ReadonlySet<number>,
+): boolean {
   if (!/(^|\/)cloudflared(\.exe)?(\s|$)/i.test(command)) return false;
   const m = command.match(/--url(?:=|\s+)https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(\d+)\b/i);
   if (!m) return false;
@@ -620,8 +623,8 @@ export interface ServerProcessDependencies extends ProcessGenerationSignalDepend
 
 /**
  * Stop a verified server with SIGTERM, then SIGKILL after the grace period.
- * Each signal, including the process group and auxiliary processes, requires
- * a fresh generation check. Unknown or different generations retain the record.
+ * Signal the leader's group on POSIX and the leader PID on Windows. Each signal
+ * requires a fresh generation check. Unknown or different generations retain the record.
  */
 export async function stopServer(
   record: ServerRecord,
@@ -701,6 +704,8 @@ function signalServerLeader(
   name: NodeJS.Signals,
   dependencies: ServerProcessDependencies,
 ): { sent: boolean; verdict: ProcessGenerationVerdict } {
+  if (process.platform === "win32") return signalIfSameGeneration(pid, token, name, dependencies);
+
   // The leader's generation authorizes its group. A failed group signal must
   // not reuse that observation for the direct-PID fallback.
   const kill = dependencies.kill ?? process.kill;

@@ -20,6 +20,7 @@ import {
   allocateServerPort,
   establishedConnectionCounts,
   findUnregisteredListeners,
+  isCoveredTunnelHelper,
   listServers,
   lsofConnectionCounts,
   lsofListeningSockets,
@@ -39,7 +40,6 @@ import {
   stopServer,
   touchServer,
   tunnelServerInput,
-  isCoveredTunnelHelper,
   unregisterServer,
 } from "./index.ts";
 
@@ -136,15 +136,13 @@ describe("register, read, unregister", () => {
         ports,
       ),
     ).toBe(true);
-    expect(
-      isCoveredTunnelHelper("cloudflared tunnel --url=http://127.0.0.1:9011", ports),
-    ).toBe(true);
-    expect(
-      isCoveredTunnelHelper("cloudflared tunnel --url http://localhost:9999", ports),
-    ).toBe(false);
-    expect(
-      isCoveredTunnelHelper("node server.js --url http://localhost:9001", ports),
-    ).toBe(false);
+    expect(isCoveredTunnelHelper("cloudflared tunnel --url=http://127.0.0.1:9011", ports)).toBe(
+      true,
+    );
+    expect(isCoveredTunnelHelper("cloudflared tunnel --url http://localhost:9999", ports)).toBe(
+      false,
+    );
+    expect(isCoveredTunnelHelper("node server.js --url http://localhost:9001", ports)).toBe(false);
   });
 
   test("round-trips a record and honors the pid guard", () => {
@@ -369,14 +367,25 @@ describe("stopping", () => {
     expect(readFileSync(path, "utf8")).toBe(before);
   });
 
-  test("signals the process group and removes the record", async () => {
+  test("signals the server and removes the record", async () => {
     const { pid } = await startChildServer(root);
     const record = registerServer(
       { id: "stop-me", kind: "session", type: "preview", pid, owner: null },
       { coordRoot: root },
     )!;
-    const result = await stopServer(record, { coordRoot: root, graceMs: 3_000 });
+    const signals: number[] = [];
+    const result = await stopServer(record, {
+      coordRoot: root,
+      graceMs: 3_000,
+      signalDependencies: {
+        kill: (target, signal) => {
+          signals.push(target);
+          process.kill(target, signal);
+        },
+      },
+    });
     expect(result).toMatchObject({ stopped: true, method: "signal" });
+    expect([...new Set(signals)]).toEqual([process.platform === "win32" ? pid : -pid]);
     expect(readServer("stop-me", { coordRoot: root })).toBeNull();
   });
 
@@ -465,32 +474,36 @@ describe("stopping", () => {
         method: "refused",
         generation: nextToken ? "different" : "unknown",
       });
-      expect(signals).toEqual([{ pid: -record.pid, name: "SIGTERM" }]);
+      const target = process.platform === "win32" ? record.pid : -record.pid;
+      expect(signals).toEqual([{ pid: target, name: "SIGTERM" }]);
       expect(readServer(record.id, { coordRoot: root })).toEqual(record);
     });
   }
 
-  test("rechecks the direct pid after a failed group signal", async () => {
-    const record = registerServer(
-      { id: "fallback", kind: "session", type: "preview", owner: null },
-      { coordRoot: root },
-    )!;
-    let failed = false;
-    const signals: number[] = [];
-    const result = await stopServer(record, {
-      coordRoot: root,
-      signalDependencies: {
-        readToken: () => (failed ? "different-generation" : record.start_token!),
-        kill: (pid) => {
-          signals.push(pid);
-          failed = true;
-          throw new Error("no process group");
+  test.skipIf(process.platform === "win32")(
+    "rechecks the direct pid after a failed group signal",
+    async () => {
+      const record = registerServer(
+        { id: "fallback", kind: "session", type: "preview", owner: null },
+        { coordRoot: root },
+      )!;
+      let failed = false;
+      const signals: number[] = [];
+      const result = await stopServer(record, {
+        coordRoot: root,
+        signalDependencies: {
+          readToken: () => (failed ? "different-generation" : record.start_token!),
+          kill: (pid) => {
+            signals.push(pid);
+            failed = true;
+            throw new Error("no process group");
+          },
         },
-      },
-    });
-    expect(result.generation).toBe("different");
-    expect(signals).toEqual([-record.pid]);
-  });
+      });
+      expect(result.generation).toBe("different");
+      expect(signals).toEqual([-record.pid]);
+    },
+  );
 
   test("records auxiliary tokens and refuses any unverified live auxiliary", async () => {
     const { pid } = await startChildServer(root);
