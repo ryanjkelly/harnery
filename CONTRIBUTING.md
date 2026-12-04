@@ -59,7 +59,7 @@ Walk through the prompts to declare the bump type (patch/minor/major) and a one-
 `main` is the released line; day-to-day work lands on `next`. A release is a `next` → `main` merge, and it runs in two steps:
 
 1. **Fast-forward `main` to `next`.** This carries the pending changesets onto `main`, where the [changesets action](https://github.com/changesets/action) opens (or updates) a `chore(release): version bump + changelog` PR. That PR applies the version bump, regenerates `CHANGELOG.md`, and deletes the consumed changesets. It does **not** publish yet.
-2. **Merge the release PR.** Merging it runs `changeset publish`, which publishes to npm (with provenance) and tags the release. Afterward, fast-forward `next` back up to `main` so the consumed changesets don't linger there.
+2. **Merge the release PR.** Merging it runs `changeset publish`, which publishes to npm (with provenance), pushes the `v<version>` tag, verifies npm serves the version, and creates the GitHub Release from `CHANGELOG.md`. Afterward, fast-forward `next` back up to `main` so the consumed changesets don't linger there.
 
 The release PR is opened by the Actions bot, so branch-protection checks never run on it and it sits as `BLOCKED`. Admin-merge it (`gh pr merge <n> --squash --admin`) once CI is green on the `main` commit beneath it: the PR only touches version + changelog metadata, and the code it ships already passed CI on that commit.
 

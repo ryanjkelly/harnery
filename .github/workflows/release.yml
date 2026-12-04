@@ -126,6 +126,51 @@ jobs:
           echo "Publish reported success, but harnery@$version is not on the registry after 15 minutes." >&2
           exit 1
 
+      # `changesets/action` only creates GitHub Releases when it owns publishing. Since npm trusted
+      # publishing runs in the step above, create the release here from CHANGELOG.md once the
+      # version is confirmed on npm. Idempotent so replays and non-release pushes to main are safe.
+      - name: Create GitHub release
+        if: ${{ steps.changesets.outputs.hasChangesets == 'false' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          if ! npm view "harnery@$version" version --prefer-online >/dev/null 2>&1; then
+            echo "harnery@$version is not on npm; skipping GitHub release."
+            exit 0
+          fi
+          if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "Tag $tag is missing; refusing to create GitHub release." >&2
+            exit 1
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "GitHub release $tag already exists; nothing to create."
+            exit 0
+          fi
+          release_flag="--latest"
+          if [[ "$version" == *-* ]]; then
+            release_flag="--prerelease"
+          fi
+          notes=$(node -e '
+            const fs = require("node:fs");
+            const version = process.argv[1];
+            const text = fs.existsSync("CHANGELOG.md") ? fs.readFileSync("CHANGELOG.md", "utf8") : "";
+            const matches = [...text.matchAll(/^## ([^\r\n]+)\r?$/gm)];
+            const idx = matches.findIndex((m) => m[1].trim() === version);
+            if (idx === -1) process.exit(0);
+            const start = matches[idx].index + matches[idx][0].length;
+            const end = idx + 1 < matches.length ? matches[idx + 1].index : text.length;
+            const body = text.slice(start, end).trim();
+            if (body) process.stdout.write(body + "\n");
+          ' "$version")
+          if [ -n "$notes" ]; then
+            printf '%s\n' "$notes" | gh release create "$tag" --verify-tag --title "$tag" "$release_flag" --notes-file -
+          else
+            gh release create "$tag" --verify-tag --title "$tag" "$release_flag" --generate-notes
+          fi
+
       - name: Keep npm's debug logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
