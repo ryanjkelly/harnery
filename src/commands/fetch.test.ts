@@ -96,14 +96,14 @@ describe("fetch command response bodies", () => {
 
     const stdout = captureEmit();
     await createHarneryProgram({ emit: stdout.emit }).parseAsync(
-      ["fetch", "https://example.com/text", "--no-cookies"],
+      ["fetch", "https://example.com/text", "--no-cookies", "--no-pace"],
       { from: "user" },
     );
     expect(stdout.text).toEqual(["café"]);
 
     const json = captureEmit();
     await createHarneryProgram({ emit: json.emit }).parseAsync(
-      ["fetch", "https://example.com/text", "--no-cookies", "--json"],
+      ["fetch", "https://example.com/text", "--no-cookies", "--json", "--no-pace"],
       { from: "user" },
     );
     expect(json.data).toHaveLength(1);
