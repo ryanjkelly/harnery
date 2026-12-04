@@ -185,7 +185,12 @@ export function inspectCodexWslBridge(
 
   const threadIdPresent = Boolean(env.CODEX_THREAD_ID?.trim());
   const wslenvForwardsThreadId = wslenvForwards(env.WSLENV, "CODEX_THREAD_ID");
-  if (!options.expected && !threadIdPresent && !wslenvForwardsThreadId) return null;
+  // Outside a Codex hook (`expected: true`), a global Windows WSLENV entry for
+  // CODEX_THREAD_ID is inherited by non-Codex WSL shells (Antigravity, Claude
+  // Code, systemd timers) where CODEX_THREAD_ID is legitimately unset. Only
+  // treat the current process as a hybrid Codex session when a hook expects it
+  // or CODEX_THREAD_ID itself is present.
+  if (!options.expected && !threadIdPresent) return null;
 
   const problems: string[] = [];
   if (!threadIdPresent) problems.push("CODEX_THREAD_ID did not reach WSL");

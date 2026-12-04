@@ -116,7 +116,7 @@ export function registerDoctorCommand(program: Command, emit: EmitContext): void
       const checks = await runChecks();
       const report = doctorReport(checks, doctorEnvironmentFindings(findCoordProjectRoot()));
       if (opts.json) emit.data(report.json);
-      else emit.text(report.text);
+      else emit.text(`${report.text}\n`);
       emit.setExitCode(report.exitCode);
     });
 }

@@ -230,6 +230,50 @@ describe("decision V3 telemetry", () => {
   });
 });
 
+describe("decision list --limit", () => {
+  test("limits rows, supports --limit 0 for all, and rejects invalid values", async () => {
+    const root = fixture();
+    fileDecision(root, { question: "First choice?", tier: 1, stakes: "small" });
+    fileDecision(root, { question: "Second choice?", tier: 1, stakes: "small" });
+    fileDecision(root, { question: "Third choice?", tier: 1, stakes: "small" });
+
+    const capped = await run(["decision", "list", "--limit", "2"]);
+    const cappedData = capped.data as {
+      rows: Row[];
+      meta: { total: number; shown: number; limit: number | null; truncated: boolean };
+    };
+    expect(cappedData.rows).toHaveLength(2);
+    expect(cappedData.meta.total).toBe(3);
+    expect(cappedData.meta.shown).toBe(2);
+    expect(cappedData.meta.limit).toBe(2);
+    expect(cappedData.meta.truncated).toBe(true);
+
+    const all = await run(["decision", "list", "--limit", "0"]);
+    const allData = all.data as {
+      rows: Row[];
+      meta: { total: number; shown: number; limit: number | null; truncated: boolean };
+    };
+    expect(allData.rows).toHaveLength(3);
+    expect(allData.meta.total).toBe(3);
+    expect(allData.meta.shown).toBe(3);
+    expect(allData.meta.limit).toBeNull();
+    expect(allData.meta.truncated).toBe(false);
+
+    const realExit = process.exit;
+    process.exit = ((code?: number) => {
+      throw new Error(`exit:${code}`);
+    }) as typeof process.exit;
+    let bad: Awaited<ReturnType<typeof run>>;
+    try {
+      bad = await run(["decision", "list", "--limit", "-5"]);
+    } finally {
+      process.exit = realExit;
+    }
+    expect((bad.error as { code?: string } | undefined)?.code).toBe("bad_request");
+    expect((bad.threw as Error | undefined)?.message).toBe("exit:1");
+  });
+});
+
 function liveV3Fixture(owner: string, nativeSession: string): string {
   const root = fixture();
   for (const key of coordinationEnvKeys) {

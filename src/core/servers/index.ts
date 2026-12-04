@@ -485,12 +485,26 @@ export function listServers(options?: ListServersOptions): ServersReport {
   };
 }
 
-/** Processes that browser automation and editors start; never project servers. */
+/** Processes that browser automation, editors, and internal coordination daemons start; never project servers. */
 const IGNORED_LISTENER_COMMANDS = [
   /(^|\/)(chrome|chromium|chrome-headless-shell|headless_shell|msedge|firefox)( |$)/i,
   /\/(\.vscode-server|\.cursor-server|\.windsurf-server)\//,
+  /\/\.t3\/tools\//,
+  /\bpresence\s+relay-daemon\b/,
   /--type=(renderer|gpu-process|utility)/,
 ];
+
+/**
+ * A cloudflared metrics listener whose `--url` targets a registered local gate
+ * port belongs to that already-registered tunnel, even though helper PIDs are
+ * intentionally omitted from `record.pids` (they carry no generation witness).
+ */
+export function isCoveredTunnelHelper(command: string, registeredPorts: ReadonlySet<number>): boolean {
+  if (!/(^|\/)cloudflared(\.exe)?(\s|$)/i.test(command)) return false;
+  const m = command.match(/--url(?:=|\s+)https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(\d+)\b/i);
+  if (!m) return false;
+  return registeredPorts.has(Number(m[1]));
+}
 
 /**
  * Listening processes that run inside the project (working directory or
@@ -521,6 +535,7 @@ export function findUnregisteredListeners(
     if (inside === undefined) {
       inside =
         !IGNORED_LISTENER_COMMANDS.some((pattern) => pattern.test(info.command)) &&
+        !isCoveredTunnelHelper(info.command, ports) &&
         (within(coordRoot, info.cwd) || mentions(info.command, coordRoot)) &&
         !ancestry(socket.pid).some((pid) => covered.has(pid));
       seenPids.set(socket.pid, inside);

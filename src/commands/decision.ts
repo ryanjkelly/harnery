@@ -124,11 +124,25 @@ export function registerDecisionCommand(program: Command, emitParam: EmitContext
       "--remote",
       "Also list read-only copies shared by other machines (needs decision.share on theirs)",
     )
+    .option(
+      "--limit <n>",
+      "Maximum rows to return (default 50; 0 = all; --waiting defaults to all)",
+    )
     .action((opts: ListOpts) => {
       const coordRoot = coordRootOrExit();
       const status = opts.status ? parseStatus(opts.status) : undefined;
       const tier = opts.tier !== undefined ? parseTier(opts.tier) : undefined;
       const stakes = opts.stakes ? parseStakes(opts.stakes) : undefined;
+      let limit: number | null;
+      if (opts.limit !== undefined) {
+        if (!/^\d+$/.test(opts.limit.trim())) {
+          return fail("bad_request", "--limit must be a non-negative integer (0 for all)");
+        }
+        const parsed = Number.parseInt(opts.limit.trim(), 10);
+        limit = parsed === 0 ? null : parsed;
+      } else {
+        limit = opts.waiting ? null : 50;
+      }
       if (opts.waiting && tier !== undefined && tier !== 2) {
         return fail(
           "bad_request",
@@ -165,10 +179,17 @@ export function registerDecisionCommand(program: Command, emitParam: EmitContext
       if (opts.waiting) {
         rows = rows.filter((r) => !r.resolved).sort(byStakesThenAge);
       }
+      const total = rows.length;
+      if (limit !== null && rows.length > limit) {
+        rows = rows.slice(0, limit);
+      }
       emit.data({
         rows,
         meta: {
-          total: rows.length,
+          total,
+          shown: rows.length,
+          limit,
+          truncated: rows.length < total,
           ...(remoteMeta ? { remote: remoteMeta } : {}),
           filter: {
             status,
@@ -406,6 +427,7 @@ interface ListOpts {
   archived?: boolean;
   waiting?: boolean;
   remote?: boolean;
+  limit?: string;
 }
 interface ResolveOpts {
   recommendation: string;

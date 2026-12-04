@@ -84,6 +84,13 @@ describe("inspectCodexWslBridge", () => {
   test("stays quiet outside a detected hybrid session", () => {
     expect(inspectCodexWslBridge({ CODEX_THREAD_ID: "thread-1" })).toBeNull();
     expect(inspectCodexWslBridge({ WSL_DISTRO_NAME: "Ubuntu" })).toBeNull();
+    expect(
+      inspectCodexWslBridge({
+        WSL_DISTRO_NAME: "Ubuntu",
+        WSLENV: "CODEX_THREAD_ID/u:T3CODE_DESKTOP_HOST_SCOPE",
+        CODEX_THREAD_ID: "",
+      }),
+    ).toBeNull();
   });
 });
 

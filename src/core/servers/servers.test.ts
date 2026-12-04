@@ -39,6 +39,7 @@ import {
   stopServer,
   touchServer,
   tunnelServerInput,
+  isCoveredTunnelHelper,
   unregisterServer,
 } from "./index.ts";
 
@@ -125,6 +126,25 @@ describe("register, read, unregister", () => {
     const record = registerServer(input, { coordRoot: root })!;
     expect(record.pids).toBeUndefined();
     expect(record.pids_start_tokens).toBeUndefined();
+  });
+
+  test("isCoveredTunnelHelper matches cloudflared targeting a registered gate port", () => {
+    const ports = new Set([9001, 9011]);
+    expect(
+      isCoveredTunnelHelper(
+        "/home/user/.local/bin/cloudflared tunnel --protocol http2 --url http://localhost:9001",
+        ports,
+      ),
+    ).toBe(true);
+    expect(
+      isCoveredTunnelHelper("cloudflared tunnel --url=http://127.0.0.1:9011", ports),
+    ).toBe(true);
+    expect(
+      isCoveredTunnelHelper("cloudflared tunnel --url http://localhost:9999", ports),
+    ).toBe(false);
+    expect(
+      isCoveredTunnelHelper("node server.js --url http://localhost:9001", ports),
+    ).toBe(false);
   });
 
   test("round-trips a record and honors the pid guard", () => {
