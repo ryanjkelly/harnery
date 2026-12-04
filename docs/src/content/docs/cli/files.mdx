@@ -6,7 +6,7 @@ sidebar:
 ---
 
 ```
-harn files url <path> [--port 4276] [--coord-root <dir>] [--raw | --viewer] [--tunnel] [--no-verify] [--no-start]
+harn files url <path> [--port 4276] [--coord-root <dir>] [--raw | --viewer] [--tunnel | --local] [--no-verify] [--no-start]
 ```
 
 Mint the browser URL for an existing file under the dashboard's coord root:
@@ -72,9 +72,10 @@ Port resolution matches `harn web up`: `--port`, then `HARNERY_WEB_PORT`, then
 `.harnery/config.jsonc` `web.port`, then `4276`. Pass `--coord-root` when the
 file belongs to a different project.
 
-Use localhost links only when the operator can reach the same machine. For a
-reader on another device, `--tunnel` prints the same file's URL on a live
-[tunnel](/cli/tunnel/) instead:
+Use localhost links only when the operator can reach the same machine. When
+operator [presence](/cli/presence/) is `mobile`, `files url` chooses a live
+[tunnel](/cli/tunnel/) automatically; pass `--local` to force a localhost URL
+or `--tunnel` to request a tunnel explicitly:
 
 ```bash
 harn files url docs/plans/sprint.html --tunnel

@@ -7,10 +7,11 @@ sidebar:
 
 ```
 harn events epochs [--root <path>] [--tz <zone>] [--json]
-harn events query  [--since <when>] [--until <when>] [--type <types...>] [--session <id>]
+harn events query  [--since <when>] [--until <when>] [--type <types...>] [--session <id-or-name>]
                    [--tool <name>] [--outcome <outcome>] [--count-by <field>] [--limit <n>]
-                   [--tz <zone>] [--json] [--root <path>]
-harn events latency [--root <path>] [--candidate] [--by-tool | --by-generation] [--json]
+                   [--tz <zone>] [--epochs] [--json] [--root <path>]
+harn events latency [--root <path>] [--since <when>] [--until <when>] [--session <id-or-name>]
+                    [--limit <n>] [--candidate] [--by-tool | --by-generation] [--full] [--json]
 harn events recover-ready <epoch> [--root <path>] [--max-events <n>] [--dry-run | --yes] [--json]
 ```
 
@@ -38,12 +39,13 @@ history reaches.
 | --- | --- |
 | `--since`, `--until` | Time window: `30d`, `12h`, `90m`, or an ISO date or time. Epochs that closed before `--since` are skipped without being read. |
 | `--type <types...>` | Event types. Exact names, or prefixes ending in `.` or `*` (`tool.`, `coord.*`). |
-| `--session <id>` | Instance id or prefix, with or without `inst_`. |
+| `--session <id-or-name>` | Instance id/prefix (with or without `inst_`) or an agent name (`Xuxa` or `agent-Xuxa`). |
 | `--tool <name>` | Tool name or command executable. Completions are joined to their opening `tool.requested` or `command.started` event within the same epoch. |
 | `--outcome <outcome>` | Completion outcome, such as `succeeded` or `failed`. |
 | `--count-by <field>` | `type`, `session`, `subject`, `outcome`, `day`, `hour`, or `epoch`. |
 | `--tz <zone>` | IANA zone for printed times and day or hour groups. Defaults to the machine's zone. |
-| `--json` | Emit rows or counts plus per-epoch summaries. |
+| `--epochs` | With `--json`, include the full per-epoch metadata array (omitted by default). |
+| `--json` | Emit rows or counts with `epochs_scanned` and `skipped_epochs`. |
 
 The ledger stores commands, tool inputs, and results as fingerprints, not text,
 so `query` filters on recorded structure rather than on error messages. It reads
@@ -128,10 +130,14 @@ The default table shows one row per turn. `--by-tool` groups inclusive duration 
 | Flag | Description |
 | --- | --- |
 | `--root <path>` | Read coordination state from an explicit project root. |
+| `--since`, `--until` | Filter completed turns by end time (`30d`, `12h`, `90m`, or an ISO instant). |
+| `--session <id-or-name>` | Filter turns to one instance id prefix or agent name. |
+| `--limit <n>` | Maximum rows to return in turn view (default `50`; `0` for all). |
 | `--candidate` | Read the pre-activation candidate instead of active authority. |
 | `--by-tool` | Aggregate inclusive latency by tool. |
 | `--by-generation` | Aggregate latency by generation. |
-| `--json` | Emit the complete latency and economics projections plus the selected view. |
+| `--full` | With `--json`, also include the complete `latency` and `economics` projections. |
+| `--json` | Emit the selected view and `meta` as JSON (add `--full` for complete projections). |
 
 ### Examples
 

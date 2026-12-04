@@ -26,11 +26,11 @@ manifest per decision plus a sibling dir for long-form bodies.
 
 ```
 harn decision file <question...>   # file a decision; --tier --stakes --context --default-taken --brief
-harn decision list                 # active queue, newest first; --status --tier --stakes --open --archived
+harn decision list                 # active queue, newest first; --status --tier --stakes --open --archived --limit
 harn decision list --waiting       # only what a human still owes a ruling on (tier 2, unresolved)
 harn decision list --remote        # also list read-only copies shared by other machines
 harn decision show <id>            # one decision: manifest + long-form bodies (falls back to a shared copy)
-harn decision search <query...>    # substring search over questions/context/resolutions/bodies (incl. archive and shared copies)
+harn decision search <query...>    # substring search (incl. archive and shared copies); --status --tier --open --limit
 harn decision claim <id>           # claim for deliberation (--owner to override)
 harn decision resolve <id>         # resolve; --recommendation (req) + --evidence (≥1 req) + --confidence/--reversal-cost/--wrong-if/--revisit-when
 harn decision review <id>          # record a verdict: --verdict ratified|overridden|wrong-tier-high|wrong-tier-low

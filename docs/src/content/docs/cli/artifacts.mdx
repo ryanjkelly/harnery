@@ -19,7 +19,7 @@ Each workspace lives under `.harnery/artifacts/` with a versioned manifest.
 ```bash
 harn artifacts create <slug> --purpose <text> [--days <n> | --minutes <n>] [--big [--allow-low-disk]] [--json]
 harn artifacts adopt-unmanaged [--days <n>] [--big] [--yes]
-harn artifacts list [--mine [--actor <instance-id>]] [--min-bytes <n>] [--json]
+harn artifacts list [--mine [--actor <instance-id>]] [--min-bytes <n>] [--classification <type>] [--slug <text>] [--limit <n>] [--deletions] [--json]
 harn artifacts show <ref> [--json]
 harn artifacts delivery-card <ref> [--title <text>] [--url <label=url>...] [--path <label=path>...]
 harn artifacts renew <ref> (--days <n> | --minutes <n>) --reason <text>
@@ -120,11 +120,14 @@ There is no force or ownership override.
 
 The result includes `deleted`, the workspace entry, and the supplied reason.
 Applied removals append the reason and `removed_by` actor to the existing
-deletion log on a best-effort basis. `artifacts list` includes recent removals,
-and `show` explains why a removed workspace is gone when its record is available.
+deletion log on a best-effort basis. `artifacts list` reports the count of recent
+removals in `meta.recent_deletions_count` (pass `--deletions` to include the
+records), and `show` explains why a removed workspace is gone when its record is available.
 The `owner_scoped_remove` capability advertises this command.
 
-To find this session's large workspaces, run
+`artifacts list` sorts workspaces newest first and defaults to `--limit 50`
+(`0` for all). Use `--classification <type>` or `--slug <text>` to narrow the
+rows. To find this session's large workspaces, run
 `harn artifacts list --mine --min-bytes 1073741824`. `--mine` keeps rows owned
 by the current agent (or `--actor`), and `--min-bytes` compares allocated disk
 use (`bytes`, not `apparent_bytes`). A row whose size is unknown stays listed so
@@ -351,8 +354,9 @@ The sweep deletes only entries still classified
 recheck, and never touches unmanaged or legacy directories. Every deletion,
 automatic or from `clean --yes`, appends a line to
 `.harnery/artifact-deletions.jsonl` with the path, artifact ID, owner,
-classification, reason, bytes, and time. The log keeps 30 days. `list` returns
-the last seven days as `recent_deletions`, and `show` on a deleted workspace
+classification, reason, bytes, and time. The log keeps 30 days. `list` reports
+the last seven days' count in `meta.recent_deletions_count` and returns the full
+`recent_deletions` array when `--deletions` is passed; `show` on a deleted workspace
 names the rule that removed it. The mutation lock
 serializes the sweep and its timestamp with other artifact mutations. Lock
 contention does not consume the cleanup opportunity. Expiry and per-unit size

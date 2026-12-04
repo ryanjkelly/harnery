@@ -50,8 +50,9 @@ database, and journals written in different zones still sort correctly.
 ```
 harn journal add <category> <text...>   # append a timestamped entry to my journal
 harn journal read                       # render my journal (newest entries first)
-harn journal read --name <peer>         # render a peer's journal instead
-harn journal list                       # summarize every active journal + archive count
+harn journal read --name <peer>         # render a peer's journal (falls back to latest archive if ended)
+harn journal list                       # summarize active journals (or --archives with --limit / --name)
+harn journal search <query...>          # search entries across active and archived journals
 harn journal tail                       # follow my journal (or a peer's) for new entries
 harn journal lint                       # validate journal format + size
 harn journal clear --yes                # delete my journal (rare; mainly for testing)
@@ -67,11 +68,19 @@ Options are per-subcommand:
 
 | Subcommand | Flag | Description |
 | --- | --- | --- |
-| `read` | `--name <name>` | Read the named peer's journal (case-insensitive). |
+| `read` | `--name <name>` | Read the named peer's journal (case-insensitive; `agent-` prefix optional; falls back to latest archive). |
 | `read` | `--owner <id>` | Read by `instance_id` directly. |
 | `read` | `--archive <basename>` | Read an archived file (e.g. `<owner>-<ts>.md`). |
+| `read` | `--archived` | Read the latest archive for `--name` or `--owner` instead of the active file. |
 | `read` | `--limit <n>` | Cap entries rendered, newest first (default `50`). |
-| `list` | `--archives` | List archive files instead of active journals. |
+| `list` | `--archives` | List archive files instead of active journals (default limit `30`). |
+| `list` | `--name <name>` | Filter active or archived rows to one agent name (`agent-` prefix optional). |
+| `list` | `--limit <n>` | Maximum rows to return (`0` for all). |
+| `search` | `--name <name>` | Filter matches to one agent name (`agent-` prefix optional). |
+| `search` | `--category <cat>` | Filter matches to one journal category. |
+| `search` | `--active-only` | Search only active journals. |
+| `search` | `--archives-only` | Search only archived journals. |
+| `search` | `--limit <n>` | Cap matching entries rendered, newest first (default `25`; `0` for all). |
 | `tail` | `--name <name>` | Tail the named peer's journal. |
 | `tail` | `--owner <id>` | Tail by `instance_id` directly. |
 | `lint` | `--all` | Lint every journal in `.harnery/journal/`. |
