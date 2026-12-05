@@ -245,6 +245,36 @@ describe.if(posix)("createOpClient against a fake op", () => {
     expect(template.fields.find((f) => f.purpose === "PASSWORD")?.value).toBe(PASSWORD_PLACEHOLDER);
   });
 
+  test("maps a Login's username, password, notes and website to the built-in fields", async () => {
+    installMockOp({});
+    await client().createItem(
+      { vault: "Dev" },
+      {
+        title: "Site",
+        fields: [
+          { label: "username", value: "me@example.com" },
+          { label: "password", value: "s3cret" },
+          { label: "website", value: "https://example.com" },
+          { label: "notesPlain", value: "why" },
+          { label: "api_key", value: "k", type: "concealed" },
+        ],
+      },
+    );
+    const template = JSON.parse(readFileSync(join(work, "created.json"), "utf8")) as {
+      category: string;
+      urls?: Array<{ href: string; primary: boolean }>;
+      fields: Array<{ id?: string; label?: string; purpose?: string; type?: string; value?: string }>;
+    };
+    expect(template.category).toBe("LOGIN");
+    const byLabel = Object.fromEntries(template.fields.map((f) => [f.label, f]));
+    expect(byLabel.username).toMatchObject({ purpose: "USERNAME", type: "STRING", value: "me@example.com" });
+    expect(byLabel.password).toMatchObject({ purpose: "PASSWORD", type: "CONCEALED", value: "s3cret" });
+    expect(byLabel.notesPlain).toMatchObject({ purpose: "NOTES" });
+    expect(byLabel.api_key).toMatchObject({ type: "CONCEALED" });
+    expect(byLabel.website).toBeUndefined();
+    expect(template.urls).toEqual([{ href: "https://example.com", primary: true }]);
+  });
+
   test("writes a document only to a path Git ignores inside the repository", async () => {
     const mock = installMockOp({});
     execFileSync("git", ["init", "-q"], { cwd: work });

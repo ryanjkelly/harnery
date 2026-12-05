@@ -165,6 +165,47 @@ export function sweepStaleEditDirs(
 export const PASSWORD_PLACEHOLDER = "placeholder-not-a-password";
 
 /** The item with its built-in password filled if it is a Password item and has none. */
+/**
+ * The `op item create` template for a spec. Labels that name a built-in field
+ * map to it, so a Login's `username` and `password` are the fields the browser
+ * extension fills (the password concealed), `notesPlain` is the item's notes,
+ * and a Login's `website` or `url` becomes its primary website. Without this a
+ * Login's password was saved as plain text that reads print unmasked.
+ */
+export function buildCreateTemplate(spec: {
+  title: string;
+  category?: string;
+  fields?: Array<{ label: string; value: string; type?: string }>;
+  tags?: string[];
+}): Record<string, unknown> & { category?: string; fields?: OpField[] } {
+  const category = (spec.category ?? "LOGIN").toUpperCase();
+  const login = category === "LOGIN";
+  const fields: OpField[] = [];
+  const urls: Array<{ href: string; primary: boolean }> = [];
+  for (const f of spec.fields ?? []) {
+    const key = f.label.toLowerCase();
+    if (login && key === "username") {
+      fields.push({ id: "username", label: "username", purpose: "USERNAME", type: "STRING", value: f.value });
+    } else if (login && key === "password") {
+      fields.push({ id: "password", label: "password", purpose: "PASSWORD", type: "CONCEALED", value: f.value });
+    } else if (key === "notesplain" || key === "notes") {
+      fields.push({ id: "notesPlain", label: "notesPlain", purpose: "NOTES", type: "STRING", value: f.value });
+    } else if (login && (key === "website" || key === "url")) {
+      urls.push({ href: f.value, primary: urls.length === 0 });
+    } else {
+      fields.push({ label: f.label, type: (f.type ?? "STRING").toUpperCase(), value: f.value });
+    }
+  }
+  const template: Record<string, unknown> & { category?: string; fields?: OpField[] } = {
+    title: spec.title,
+    category,
+    fields,
+  };
+  if (urls.length) template.urls = urls;
+  if (spec.tags?.length) template.tags = spec.tags;
+  return template;
+}
+
 export function withRequiredPassword<T extends { category?: string; fields?: OpField[] }>(
   item: T,
 ): T {
@@ -826,16 +867,7 @@ export function createOpClient(config: OpHostConfig) {
     },
   ): Promise<{ id?: string; title?: string }> {
     assertWritable("op item create");
-    const template: Record<string, unknown> & { category?: string; fields?: OpField[] } = {
-      title: spec.title,
-      category: (spec.category ?? "LOGIN").toUpperCase(),
-      fields: (spec.fields ?? []).map((f) => ({
-        label: f.label,
-        type: (f.type ?? "STRING").toUpperCase(),
-        value: f.value,
-      })),
-    };
-    if (spec.tags?.length) template.tags = spec.tags;
+    const template = buildCreateTemplate(spec);
     const out = await run(
       ["item", "create", ...targetArgs(t), "--format", "json"],
       "op item create",
