@@ -7,7 +7,9 @@ import type { DevtoolsReport, QuotaWindow } from "./devtools.ts";
 import {
   accountRoom,
   adviseRoute,
+  headlessAccounts,
   instanceAccount,
+  loadRouteAccounts,
   type RouteAccount,
   type RouteInstance,
   readRouteSnapshot,
@@ -409,5 +411,121 @@ describe("T3 instances and snapshot", () => {
     expect(readRouteSnapshot({ tool: "codex", home, now: NOW, maxAgeMs: 60 * 60_000 })).toBeNull();
     writeFileSync(routeSnapshotPath(home), "{not json");
     expect(readRouteSnapshot({ tool, home, now: NOW })).toBeNull();
+  });
+});
+
+describe("headless accounts", () => {
+  const instances = [
+    inst("claudeAgent", "/h/.claude_admin"),
+    inst("claudeAgent_log", "/h/.claude_admin", { wrapper: true }),
+    inst("claudeAgent_ryan", "/h/.claude_ryan"),
+    inst("claudeAgent_off", "/h/.claude_off", { enabled: false }),
+  ];
+
+  test("one entry per account with its credential directory, roomiest untight first", () => {
+    const list = headlessAccounts({
+      tool: "claude-code",
+      accounts: [
+        acct("admin", ["/h/.claude_admin"], [q("weekly", 98)]),
+        acct("ryan", ["/h/.claude_ryan"], [q("5h", 30), q("weekly", 11)]),
+        acct("off", ["/h/.claude_off"], [q("weekly", 0)]),
+      ],
+      instances,
+      now: NOW,
+    });
+    expect(list.map((a) => [a.accountId, a.home, a.room?.left])).toEqual([
+      ["ryan", "/h/.claude_ryan", 70],
+      ["admin", "/h/.claude_admin", 2],
+    ]);
+  });
+
+  test("unknown limits rank after room and before tight accounts; signed-out accounts drop", () => {
+    const list = headlessAccounts({
+      tool: "claude-code",
+      accounts: [
+        acct("admin", ["/h/.claude_admin"], [q("weekly", 90)]),
+        acct("ryan", ["/h/.claude_ryan"], []),
+      ],
+      instances,
+      now: NOW,
+    });
+    expect(list.map((a) => a.accountId)).toEqual(["ryan", "admin"]);
+    expect(
+      headlessAccounts({
+        tool: "claude-code",
+        accounts: [acct("ryan", ["/h/.claude_ryan"], [], { loggedIn: false })],
+        instances,
+      }),
+    ).toEqual([]);
+  });
+
+  test("a model-scoped limit counts only for that model", () => {
+    const accounts = [
+      acct("ryan", ["/h/.claude_ryan"], [q("weekly", 10), q("weekly · Fable", 100)]),
+    ];
+    expect(
+      headlessAccounts({ tool: "claude-code", accounts, instances, now: NOW })[0]?.room?.left,
+    ).toBe(90);
+    expect(
+      headlessAccounts({
+        tool: "claude-code",
+        accounts,
+        instances,
+        model: "fable-5.2",
+        now: NOW,
+      })[0]?.room?.left,
+    ).toBe(0);
+  });
+});
+
+describe("loadRouteAccounts", () => {
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "usage-route-load-"));
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  const report = (at: string): DevtoolsReport =>
+    ({
+      generatedAt: at,
+      tools: [
+        {
+          tool: "codex",
+          accounts: [
+            {
+              id: "c1",
+              email: "c1@example.com",
+              plan: null,
+              loggedIn: true,
+              stores: [{ path: "/h/.codex" }],
+              quota: [q("weekly", 20)],
+              stale: false,
+            },
+          ],
+        },
+      ],
+    }) as unknown as DevtoolsReport;
+
+  test("reads live when no snapshot exists, then reuses the fresh snapshot", async () => {
+    let reads = 0;
+    const readLive = async () => {
+      reads++;
+      return report(new Date(NOW).toISOString());
+    };
+    const first = await loadRouteAccounts({ tool: "codex", home, now: NOW, readLive });
+    expect(first?.map((a) => a.id)).toEqual(["c1"]);
+    const second = await loadRouteAccounts({ tool: "codex", home, now: NOW + 60_000, readLive });
+    expect(second?.map((a) => a.id)).toEqual(["c1"]);
+    expect(reads).toBe(1);
+  });
+
+  test("a failed live read falls back to an old snapshot, else null", async () => {
+    const fail = async (): Promise<DevtoolsReport> => {
+      throw new Error("offline");
+    };
+    expect(await loadRouteAccounts({ tool: "codex", home, readLive: fail })).toBeNull();
+    writeRouteSnapshot(report("2026-01-01T00:00:00Z"), home);
+    const old = await loadRouteAccounts({ tool: "codex", home, now: NOW, readLive: fail });
+    expect(old?.map((a) => a.id)).toEqual(["c1"]);
   });
 });

@@ -192,6 +192,11 @@
       "types": "./dist/lib/pace/index.d.ts",
       "import": "./dist/lib/pace/index.js"
     },
+    "./lib/usage-route": {
+      "bun": "./src/lib/usage-route.ts",
+      "types": "./dist/lib/usage-route.d.ts",
+      "import": "./dist/lib/usage-route.js"
+    },
     "./lib/machine": {
       "bun": "./src/lib/machine.ts",
       "types": "./dist/lib/machine.d.ts",

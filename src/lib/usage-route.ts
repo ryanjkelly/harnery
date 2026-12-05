@@ -27,13 +27,26 @@
  * Hooks read only the cached snapshot this module writes, never the network,
  * and stay silent when it is missing or old.
  *
- * Unexported internal module: depends only on `node:*` and the devtools libs.
+ * Headless runs that launch an agent CLI themselves (a host's peer-review or
+ * critique command) use `loadRouteAccounts` and `headlessAccounts` to start
+ * each run on the signed-in account with the most room, and to move to the
+ * next account when one runs out.
+ *
+ * Exported as `harnery/lib/usage-route`: depends only on `node:*` and the
+ * devtools libs.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
-import type { AccountUsage, DevtoolName, DevtoolsReport, QuotaWindow } from "./devtools.ts";
+import {
+  type AccountUsage,
+  type DevtoolName,
+  type DevtoolsReport,
+  enrichFromApi,
+  type QuotaWindow,
+  readDevtools,
+} from "./devtools.ts";
 import { decodeJwtClaims, readJson, strOr } from "./devtools-accounts.ts";
 
 export type RouteFamily = "claude" | "codex" | "gemini";
@@ -561,4 +574,111 @@ export function sessionHome(
   if (adapter === "claude-code") return env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude");
   if (adapter === "codex") return env.CODEX_HOME?.trim() || join(home, ".codex");
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// headless runs
+// ---------------------------------------------------------------------------
+
+/** One signed-in account a headless run can select by its credential directory. */
+export interface HeadlessAccount {
+  tool: DevtoolName;
+  accountId: string;
+  email: string | null;
+  /**
+   * The account's credential directory: `CLAUDE_CONFIG_DIR` for Claude Code,
+   * `CODEX_HOME` for Codex, the T3 profile folder for Antigravity.
+   */
+  home: string;
+  /** Room for the requested model; null when the account reports no limits. */
+  room: AccountRoom | null;
+}
+
+/**
+ * Signed-in accounts of one tool that a headless run can select, one per
+ * account, best first: accounts with room that are not tight (most left
+ * first), then accounts whose limits are unknown, then tight ones (most left
+ * first). An account at 0% left is still listed, so the caller can report
+ * why it skipped it. Only accounts that an enabled T3 Code provider instance
+ * signs in to have a known credential directory, so only those are listed.
+ */
+export function headlessAccounts(input: {
+  tool: DevtoolName;
+  accounts: readonly RouteAccount[];
+  instances: readonly RouteInstance[];
+  model?: string;
+  now?: number;
+  thresholds?: RouteThresholds;
+}): HeadlessAccount[] {
+  const accounts = input.accounts.filter((a) => a.tool === input.tool && a.loggedIn);
+  const instances = input.instances
+    .filter((i) => i.tool === input.tool && i.enabled && i.home)
+    .sort((a, b) => Number(a.wrapper) - Number(b.wrapper));
+  const byAccount = new Map<string, HeadlessAccount>();
+  for (const inst of instances) {
+    const acct = instanceAccount(inst, accounts);
+    if (!acct || byAccount.has(acct.id)) continue;
+    byAccount.set(acct.id, {
+      tool: input.tool,
+      accountId: acct.id,
+      email: acct.email,
+      home: inst.home as string,
+      room: accountRoom(acct.quota, {
+        model: input.model,
+        now: input.now,
+        thresholds: input.thresholds,
+      }),
+    });
+  }
+  const rank = (a: HeadlessAccount) => (a.room == null ? 1 : a.room.tight ? 2 : 0);
+  return [...byAccount.values()].sort(
+    (a, b) => rank(a) - rank(b) || (b.room?.left ?? 0) - (a.room?.left ?? 0),
+  );
+}
+
+/**
+ * Accounts of one tool for routing: the saved snapshot when it is no older
+ * than `maxAgeMs` (default 15 minutes), otherwise a live read that refreshes
+ * the snapshot. A live read that fails or takes longer than `timeoutMs`
+ * (default 20 s) falls back to a snapshot of any age. Null when nothing is
+ * known.
+ */
+export async function loadRouteAccounts(opts: {
+  tool: DevtoolName;
+  home?: string;
+  maxAgeMs?: number;
+  timeoutMs?: number;
+  now?: number;
+  /** Replaces the live devtools read (tests). */
+  readLive?: (tool: DevtoolName) => Promise<DevtoolsReport>;
+}): Promise<RouteAccount[] | null> {
+  const home = opts.home ?? homedir();
+  const fresh = readRouteSnapshot({
+    tool: opts.tool,
+    home,
+    maxAgeMs: opts.maxAgeMs,
+    now: opts.now,
+  });
+  if (fresh) return fresh.accounts;
+  const readLive =
+    opts.readLive ??
+    (async (tool: DevtoolName) => enrichFromApi(readDevtools({ only: [tool], home }), { home }));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const report = await Promise.race([
+      readLive(opts.tool),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("timeout")), opts.timeoutMs ?? 20_000);
+      }),
+    ]);
+    writeRouteSnapshot(report, home);
+    return routeAccountsOf(report).filter((a) => a.tool === opts.tool);
+  } catch {
+    return (
+      readRouteSnapshot({ tool: opts.tool, home, maxAgeMs: Number.POSITIVE_INFINITY })?.accounts ??
+      null
+    );
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
