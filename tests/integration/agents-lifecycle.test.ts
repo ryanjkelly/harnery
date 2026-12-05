@@ -215,9 +215,10 @@ describe("harn agents lifecycle on the V3 ledger", () => {
       suggested_session_name: "Agent Anna - Recovered focus",
       session_title_surface: "name-block",
     });
+    // The lease lives under active/ and set-task removes its empty folder on release.
     expect(
       existsSync(path.join(root, ".harnery", "active", ".set-task-leases", `${OWNER}.lease`)),
-    ).toBeTrue();
+    ).toBeFalse();
     expect(existsSync(path.join(root, ".harnery", "private", "agent-set-task-leases"))).toBeFalse();
   });
 
