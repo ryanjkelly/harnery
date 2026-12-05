@@ -30,8 +30,9 @@ export type AgentCli = "claude-code" | "codex" | "cursor" | "antigravity" | "ope
  *   session variables and the host's own prefixes. Used by one-shot children
  *   such as a consult or a screenshot critique, so they bill the stored
  *   subscription login and never an API key.
- * - `allowlist`: copy only the named variables plus the sign-in locators,
- *   never an API key. Used by scheduled jobs.
+ * - `allowlist`: copy only the named variables plus `CODEX_HOME`, never an
+ *   API key. Used by scheduled jobs, which run only on a CLI with an
+ *   operating-system sandbox (Codex today).
  */
 export type EnvProfile = "workflow-child" | "isolated" | "allowlist";
 

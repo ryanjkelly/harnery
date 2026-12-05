@@ -54,10 +54,12 @@ The copies have drifted, and the drift is visible:
      closed stdin, the Windows command-shim launch.
    - One **environment builder** with a required profile and no default:
      `workflow-child` (keeps credentials and the sign-in locators
-     `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CURSOR_CONFIG_DIR`), `isolated`
+     `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CURSOR_CONFIG_DIR`, and OpenCode's
+     `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR`), `isolated`
      (strips secrets, API keys, coordination identity, adapter session
      variables and any prefixes the host names), and `allowlist` (named
-     variables plus the sign-in locators, never an API key). Account
+     variables plus `CODEX_HOME`, never an API key; scheduled jobs run only
+     on Codex today). Account
      selection is applied after the scrub. A default would let a one-shot
      child inherit an API key and bill per token, or strip a worker of the
      credentials it needs.
