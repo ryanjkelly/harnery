@@ -21,6 +21,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { type BillingProbe, probeBilling } from "../../lib/agent-launch/billing.ts";
 import { builtinAdapterProfile } from "../adapters/profiles.ts";
 import { workflowWorkerFullAccessConfig } from "../config.ts";
 import { snapshotRepo } from "../context/index.ts";
@@ -39,7 +40,6 @@ import {
   summarizePolicyRequest,
 } from "../policy/index.ts";
 import { assertWorkflowRunId, createWorkflowApproval } from "./approvals.ts";
-import { type BillingProbe, probeBilling } from "./billing.ts";
 import { evidencePreflightError } from "./evidence-preflight.ts";
 import { endWorkflowChildSessionV3, startWorkflowChildSessionV3 } from "./live-session-v3.ts";
 import {

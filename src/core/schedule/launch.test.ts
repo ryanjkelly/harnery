@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
+import type { BillingProbe } from "../../lib/agent-launch/billing.ts";
 import { builtinAdapterProfile } from "../adapters/profiles.ts";
-import type { BillingProbe } from "../run/billing.ts";
 import type { SpawnRequest, SpawnResult } from "../run/types.ts";
 import type { runScheduleGather } from "./gather.ts";
 import {

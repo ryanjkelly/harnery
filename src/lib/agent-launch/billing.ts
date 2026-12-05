@@ -15,13 +15,20 @@
  * token in the macOS keychain, not a file), the state is "unknown" and the
  * engine never hard-fails on it — the adapter CLI itself is the final
  * authority and will error loudly if truly unauthenticated.
+ *
+ * Per account: pass that account's launch environment as `env`. Claude Code
+ * reads `CLAUDE_CONFIG_DIR`, Codex `CODEX_HOME`, Cursor `CURSOR_CONFIG_DIR`,
+ * and a `HOME` in `env` (an Antigravity account's private home) is the home
+ * every probe reads when `home` is not given.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { API_KEY_VARS } from "../../lib/agent-launch/env.ts";
-import type { AdapterName } from "./types.ts";
+import { API_KEY_VARS } from "./env.ts";
+
+/** An adapter id (`claude-code`, `codex`, … or an external adapter's id). */
+type AdapterName = string;
 
 /** The env var each adapter CLI reads as an API key (preferred over a stored
  * login when set). Owned by lib/agent-launch/env.ts, shared with the child-env
@@ -50,7 +57,9 @@ export interface BillingProbe {
 }
 
 export interface ProbeIo {
+  /** The launch environment to probe (defaults to `process.env`). */
   env?: NodeJS.ProcessEnv;
+  /** The home folder (defaults to `env.HOME` when `env` is given, else the OS home). */
   home?: string;
 }
 
@@ -58,7 +67,7 @@ export type BillingProber = (adapter: AdapterName) => BillingProbe;
 
 export function probeBilling(adapter: AdapterName, io: ProbeIo = {}): BillingProbe {
   const env = io.env ?? process.env;
-  const home = io.home ?? homedir();
+  const home = io.home ?? (io.env?.HOME?.trim() || homedir());
   const keyVar = API_KEY_VARS[adapter];
   const envKey = keyVar ? Boolean(env[keyVar]?.trim()) : false;
 
@@ -68,7 +77,7 @@ export function probeBilling(adapter: AdapterName, io: ProbeIo = {}): BillingPro
 
   switch (adapter) {
     case "claude-code":
-      login = probeClaudeLogin(home);
+      login = probeClaudeLogin(env, home);
       break;
     case "codex": {
       const codex = probeCodexAuth(env, home);
@@ -105,10 +114,11 @@ export function probeBilling(adapter: AdapterName, io: ProbeIo = {}): BillingPro
   return { adapter, apiKeySource, apiKeyPresent, login, mode };
 }
 
-/** Claude Code: OAuth login lives at ~/.claude/.credentials.json on Linux;
- * macOS stores it in the keychain (dir exists, file doesn't → unknown). */
-function probeClaudeLogin(home: string): LoginState {
-  const dir = join(home, ".claude");
+/** Claude Code: OAuth login lives at `$CLAUDE_CONFIG_DIR/.credentials.json`
+ * (default `~/.claude`) on Linux; macOS stores it in the keychain (dir exists,
+ * file doesn't → unknown). */
+function probeClaudeLogin(env: NodeJS.ProcessEnv, home: string): LoginState {
+  const dir = env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude");
   const credFile = join(dir, ".credentials.json");
   if (existsSync(credFile)) {
     try {
@@ -183,12 +193,16 @@ function probeCodexAuth(
 
 /**
  * Antigravity: stored OAuth login lives in `antigravity-oauth-token` under
- * `~/.gemini/antigravity-acp` or an agent desktop provider store under
- * `~/.t3/userdata/providers/antigravity/<id>/antigravity-acp`. Desktop/CLI
- * installs that store tokens only in the OS keyring report `"unknown"`.
+ * `~/.gemini/antigravity-cli` (the standalone `agy` CLI),
+ * `~/.gemini/antigravity-acp`, or an agent desktop provider store under
+ * `~/.t3/userdata/providers/antigravity/<id>/antigravity-acp`. Installs that
+ * store tokens only in the OS keyring report `"unknown"`.
  */
 function probeAntigravityLogin(home: string): LoginState {
-  const tokenFiles = [join(home, ".gemini", "antigravity-acp", "antigravity-oauth-token")];
+  const tokenFiles = [
+    join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+    join(home, ".gemini", "antigravity-acp", "antigravity-oauth-token"),
+  ];
   const providersRoot = join(home, ".t3", "userdata", "providers", "antigravity");
   try {
     if (existsSync(providersRoot)) {

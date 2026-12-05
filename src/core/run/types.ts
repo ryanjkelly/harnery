@@ -7,6 +7,7 @@
  * Design record: decision 0015 (portable coordination-aware workflows).
  */
 
+import type { BillingMode, BillingProber } from "../../lib/agent-launch/billing.ts";
 import type { ClaudeMcpMode } from "../../lib/agent-launch/index.ts";
 import type { HelperLimit } from "../helper-limit.ts";
 import type { HelperUsageLine } from "../helper-usage.ts";
@@ -20,7 +21,6 @@ import type {
   PolicyNetworkAccess,
   PolicySpec,
 } from "../policy/index.ts";
-import type { BillingMode, BillingProber } from "./billing.ts";
 import type { ChildEnvAllowList } from "./child-env.ts";
 
 export const WORKFLOW_PROOF_SCHEMA_VERSION = 2 as const;

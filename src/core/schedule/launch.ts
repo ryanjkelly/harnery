@@ -16,11 +16,15 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import {
+  type BillingProbe,
+  type BillingProber,
+  probeBilling,
+} from "../../lib/agent-launch/billing.ts";
 import { buildAgentEnv } from "../../lib/agent-launch/env.ts";
 import { builtinAdapterProfile } from "../adapters/profiles.ts";
 import { createBuiltinAdapterRegistry } from "../adapters/registry.ts";
 import type { AdapterProfile } from "../adapters/types.ts";
-import { type BillingProbe, type BillingProber, probeBilling } from "../run/billing.ts";
 import type { ChildEnvAllowList } from "../run/child-env.ts";
 import type { Spawner, SpawnResult } from "../run/types.ts";
 import { stateDirMode } from "../storage/modes.ts";

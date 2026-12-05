@@ -16,6 +16,14 @@ import type { AgentCli, CliProfile } from "./types.ts";
 
 export { whichBin } from "../which.ts";
 export {
+  type BillingMode,
+  type BillingProbe,
+  type BillingProber,
+  type LoginState,
+  type ProbeIo,
+  probeBilling,
+} from "./billing.ts";
+export {
   ANTIGRAVITY_READ_ONLY_SETTINGS,
   antigravityEffortArg,
   antigravityFacts,

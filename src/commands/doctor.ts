@@ -60,13 +60,13 @@ import {
   ADAPTER_INSTALL_HINTS,
   ADAPTER_LOGIN_HINTS,
 } from "../core/run/adapters.ts";
-import { probeBilling } from "../core/run/billing.ts";
 import type { AdapterName } from "../core/run/types.ts";
 import {
   assessScheduleHealth,
   type ScheduleHealth,
   scheduleProblemHint,
 } from "../core/schedule/cue.ts";
+import { probeBilling } from "../lib/agent-launch/billing.ts";
 import { checkGitHooks, gitHooksInstalled } from "../lib/instructions/git-hooks.ts";
 import { findRg, installRg, managedRgPath, rgInstallSupported } from "../lib/tools/ripgrep.ts";
 
