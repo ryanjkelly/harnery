@@ -266,10 +266,6 @@ const SPAWN_MODES: Record<string, Partial<SpawnRequest>> = {
 };
 
 describe("workflow spawners", () => {
-  // KNOWN: child-env.ts deletes every CLAUDE* and CURSOR* variable, so
-  // CLAUDE_CONFIG_DIR and CURSOR_CONFIG_DIR never reach a worker and a second
-  // Claude or Cursor account falls back to the default one; changes in plan
-  // Track B (environment builder, `workflow-child` profile).
   // KNOWN: the antigravity spawner passes `--effort` to agy while consult puts
   // the effort in the model name; at most one is right; changes in plan Track C.
   // NOTE: the parent's HARNERY_AGENT_NAME and every secret-named variable pass

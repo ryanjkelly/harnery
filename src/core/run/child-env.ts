@@ -4,12 +4,12 @@
  * Rules (the first is a hard-won Phase 1 spike finding):
  * 1. **Delete inherited adapter-session vars, never blank them.** A nested
  *    adapter CLI under a live session inherits vars that make it exit 1 with
- *    empty output; an empty-string var still reads as set. Scrub all three
- *    families (CLAUDE*, CODEX*, CURSOR*) regardless of which adapter spawns —
+ *    empty output; an empty-string var still reads as set. Scrub every
+ *    family (CLAUDE*, CODEX*, CURSOR*, ANTIGRAVITY*, OPENCODE*) regardless of which adapter spawns —
  *    a codex child launched from inside a Claude Code session must not inherit
- *    CLAUDE* either. Preserve explicit auth/config locators such as CODEX_HOME:
- *    changing the home silently changes which subscription account the child
- *    uses.
+ *    CLAUDE* either. Preserve the auth/config locators (CLAUDE_CONFIG_DIR,
+ *    CODEX_HOME, CURSOR_CONFIG_DIR): changing one silently changes which
+ *    subscription account the child uses.
  * 2. **The scrub targets SESSION vars, not credentials or auth locators.** CURSOR_API_KEY
  *    matches the CURSOR* prefix but is an auth credential, so it is carved
  *    out and re-added — a key-only cursor host must keep working. CODEX_HOME
@@ -17,7 +17,7 @@
  *    from `$CODEX_HOME/auth.json`. (The other two key vars,
  *    ANTHROPIC_API_KEY and OPENAI_API_KEY, don't collide with the scrub
  *    prefixes.)
- * 3. **subscriptionOnly deletes every API-key var** (see billing.ts) so the
+ * 3. **subscriptionOnly deletes every API-key var** (`API_KEY_VARS` in lib/agent-launch/env.ts) so the
  *    child can only authenticate via its stored subscription login — the
  *    guarantee behind `workflow run --subscription-only`.
  * 4. **Mark the child as a workflow child** (HARNERY_WORKFLOW_CHILD=1): the
@@ -33,15 +33,12 @@
  *    attribute in-flight activity to a particular agent.
  *
  * An `allowList` replaces all of the above with a closed environment: only the
- * named variables, the preserved adapter locators, and the values it sets.
+ * named variables, `CODEX_HOME`, and the values it sets.
  * API-key variables are never copied in that mode, and no workflow marker is
  * added. A caller with no `allowList` gets exactly the rules above.
  */
 
-import { API_KEY_VARS } from "./billing.ts";
-
-const SCRUB_PREFIXES = ["CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY"];
-const PRESERVED_ADAPTER_VARS = new Set(["CODEX_HOME"]);
+import { buildAgentEnv, isApiKeyVar } from "../../lib/agent-launch/env.ts";
 
 /** A closed child environment: nothing is inherited unless it is named here. */
 export interface ChildEnvAllowList {
@@ -63,43 +60,33 @@ export interface ChildEnvOpts {
 }
 
 /**
- * The closed environment: the allow-listed names plus the adapter locators that
- * name where a stored sign-in and config live (`CODEX_HOME`), never an API-key
- * variable, then the values in `set`.
+ * The closed environment: the allow-listed names plus `CODEX_HOME`, never an
+ * API-key variable, then the values in `set` (an API-key name there is dropped).
+ * Built by `buildAgentEnv`'s `allowlist` profile.
  */
 export function buildAllowListedChildEnv(allowList: ChildEnvAllowList): Record<string, string> {
-  const source = allowList.source ?? process.env;
-  const keyVars = new Set<string>(Object.values(API_KEY_VARS));
-  const env: Record<string, string> = {};
-  for (const name of [...allowList.names, ...PRESERVED_ADAPTER_VARS]) {
-    if (keyVars.has(name)) continue;
-    const value = source[name];
-    if (value !== undefined) env[name] = value;
-  }
-  for (const [k, v] of Object.entries(allowList.set ?? {})) {
-    if (!keyVars.has(k)) env[k] = v;
-  }
-  return env;
+  const set = Object.fromEntries(
+    Object.entries(allowList.set ?? {}).filter(([k]) => !isApiKeyVar(k)),
+  );
+  return buildAgentEnv({
+    profile: "allowlist",
+    source: allowList.source ?? process.env,
+    allowNames: allowList.names,
+    set,
+  });
 }
 
+/** A worker's environment: `buildAgentEnv`'s `workflow-child` profile plus the workflow markers. */
 export function buildChildEnv(runId?: string, opts: ChildEnvOpts = {}): Record<string, string> {
   if (opts.allowList) return buildAllowListedChildEnv(opts.allowList);
-  const env: Record<string, string> = {};
-  const keyVars = new Set<string>(Object.values(API_KEY_VARS));
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined) continue;
-    if (opts.subscriptionOnly && keyVars.has(k)) continue;
-    if (
-      SCRUB_PREFIXES.some((p) => k.startsWith(p)) &&
-      !keyVars.has(k) &&
-      !PRESERVED_ADAPTER_VARS.has(k)
-    ) {
-      continue;
-    }
-    env[k] = v;
-  }
-  env.HARNERY_WORKFLOW_CHILD = "1";
-  if (runId) env.HARNERY_WORKFLOW_RUN_ID = runId;
-  if (opts.agentId) env.HARNERY_WORKFLOW_AGENT_ID = opts.agentId;
-  return env;
+  return buildAgentEnv({
+    profile: "workflow-child",
+    source: process.env,
+    ...(opts.subscriptionOnly ? { subscriptionOnly: true } : {}),
+    set: {
+      HARNERY_WORKFLOW_CHILD: "1",
+      ...(runId ? { HARNERY_WORKFLOW_RUN_ID: runId } : {}),
+      ...(opts.agentId ? { HARNERY_WORKFLOW_AGENT_ID: opts.agentId } : {}),
+    },
+  });
 }

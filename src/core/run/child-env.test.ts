@@ -13,6 +13,9 @@ const PARENT_VARS: Record<string, string> = {
   CODEX_CHILD_ENV_TEST: "session",
   ANTIGRAVITY_CHILD_ENV_TEST: "session",
   CODEX_HOME: "/codex-home",
+  CLAUDE_CONFIG_DIR: "/claude-second",
+  CURSOR_CONFIG_DIR: "/cursor-second",
+  OPENCODE_CHILD_ENV_TEST: "session",
   OPENAI_API_KEY: "sk-test",
   ANTHROPIC_API_KEY: "sk-ant-test",
   CURSOR_API_KEY: "cursor-test",
@@ -36,20 +39,32 @@ afterEach(() => {
   }
 });
 
-/** The rules buildChildEnv followed before the allow-list option existed. */
+/** The rules buildChildEnv follows without an allow-list (account locators kept). */
 function previousRules(
   runId: string | undefined,
   opts: { subscriptionOnly?: boolean; agentId?: string },
 ): Record<string, string> {
-  const keyVars = new Set(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CURSOR_API_KEY"]);
+  const keyVars = new Set([
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "CURSOR_API_KEY",
+    "GEMINI_API_KEY",
+  ]);
+  const locators = new Set([
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "CURSOR_CONFIG_DIR",
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_DIR",
+  ]);
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
     if (opts.subscriptionOnly && keyVars.has(k)) continue;
     if (
-      ["CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY"].some((p) => k.startsWith(p)) &&
+      ["CLAUDE", "CODEX", "CURSOR", "ANTIGRAVITY", "OPENCODE"].some((p) => k.startsWith(p)) &&
       !keyVars.has(k) &&
-      k !== "CODEX_HOME"
+      !locators.has(k)
     )
       continue;
     env[k] = v;
@@ -60,7 +75,7 @@ function previousRules(
   return env;
 }
 
-describe("buildChildEnv without an allow-list is unchanged", () => {
+describe("buildChildEnv without an allow-list", () => {
   const cases: [string, string | undefined, ChildEnvOpts][] = [
     ["defaults", undefined, {}],
     ["run and agent ids", "run-1", { agentId: "a1" }],
@@ -72,6 +87,17 @@ describe("buildChildEnv without an allow-list is unchanged", () => {
       expect(buildChildEnv(runId, opts)).toEqual(previousRules(runId, opts));
     });
   }
+});
+
+test("a worker keeps every account locator and loses session vars", () => {
+  const env = buildChildEnv("run-1", { subscriptionOnly: true });
+  expect(env.CLAUDE_CONFIG_DIR).toBe("/claude-second");
+  expect(env.CURSOR_CONFIG_DIR).toBe("/cursor-second");
+  expect(env.CODEX_HOME).toBe("/codex-home");
+  expect(env.CLAUDE_CHILD_ENV_TEST).toBeUndefined();
+  expect(env.OPENCODE_CHILD_ENV_TEST).toBeUndefined();
+  expect(env.CURSOR_API_KEY).toBeUndefined();
+  expect(env.HARNERY_WORKFLOW_RUN_ID).toBe("run-1");
 });
 
 describe("buildChildEnv with an allow-list", () => {

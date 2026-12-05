@@ -20,17 +20,13 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { API_KEY_VARS } from "../../lib/agent-launch/env.ts";
 import type { AdapterName } from "./types.ts";
 
 /** The env var each adapter CLI reads as an API key (preferred over a stored
- * login when set). Shared with the child-env builder's subscription-only
- * scrub. */
-export const API_KEY_VARS: Record<string, string> = {
-  "claude-code": "ANTHROPIC_API_KEY",
-  codex: "OPENAI_API_KEY",
-  cursor: "CURSOR_API_KEY",
-  antigravity: "GEMINI_API_KEY",
-};
+ * login when set). Owned by lib/agent-launch/env.ts, shared with the child-env
+ * builder's subscription-only scrub. */
+export { API_KEY_VARS };
 
 export type LoginState = "present" | "absent" | "unknown";
 

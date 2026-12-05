@@ -109,6 +109,14 @@ export interface LaunchRequest {
   fullAccess?: boolean;
   /** Extra arguments the caller adds at the end. */
   extraArgs?: readonly string[];
+  /**
+   * Where a CLI that delivers its final message out of band writes it
+   * (Codex `--output-last-message`; required there). The runner reads it
+   * back into `RawRun.outputFileText`.
+   */
+  outputFile?: string;
+  /** Extra writable roots for a CLI with a vendor sandbox (Codex). */
+  writableRoots?: readonly string[];
 }
 
 /** A CLI's reply, normalized. */
@@ -134,6 +142,12 @@ export interface RawRun {
   timedOut: boolean;
   durationMs: number;
   spawnErrno?: string;
+  /** The text of `LaunchRequest.outputFile` after the run, when it exists. */
+  outputFileText?: string;
+  /** The signal that ended the child (POSIX process-group runs). `exitCode` is then null. */
+  signal?: NodeJS.Signals;
+  /** True when combined output passed the runner's limit and the group was killed. */
+  outputLimitExceeded?: boolean;
 }
 
 export interface CliProfile {

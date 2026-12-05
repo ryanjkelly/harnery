@@ -16,11 +16,12 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import { buildAgentEnv } from "../../lib/agent-launch/env.ts";
 import { builtinAdapterProfile } from "../adapters/profiles.ts";
 import { createBuiltinAdapterRegistry } from "../adapters/registry.ts";
 import type { AdapterProfile } from "../adapters/types.ts";
 import { type BillingProbe, type BillingProber, probeBilling } from "../run/billing.ts";
-import { buildAllowListedChildEnv, type ChildEnvAllowList } from "../run/child-env.ts";
+import type { ChildEnvAllowList } from "../run/child-env.ts";
 import type { Spawner, SpawnResult } from "../run/types.ts";
 import { stateDirMode } from "../storage/modes.ts";
 import { runScheduleGather, SCHEDULE_BASE_ENV_NAMES } from "./gather.ts";
@@ -103,11 +104,21 @@ export function scheduleBillingRefusal(probe: BillingProbe): string | null {
   return null;
 }
 
-/** The closed environment a scheduled agent receives. */
+/** The closed environment a scheduled agent receives, as the spawner's allow-list. */
 export function scheduleAgentChildEnv(
   env: Readonly<Record<string, string | undefined>>,
 ): ChildEnvAllowList {
   return { names: SCHEDULE_BASE_ENV_NAMES, set: { [SCHEDULE_CHILD_ENV]: "1" }, source: env };
+}
+
+/** That closed environment as values: `buildAgentEnv`'s `allowlist` profile. */
+export function scheduleAgentEnv(allowList: ChildEnvAllowList): Record<string, string> {
+  return buildAgentEnv({
+    profile: "allowlist",
+    source: allowList.source ?? process.env,
+    allowNames: allowList.names,
+    ...(allowList.set ? { set: allowList.set } : {}),
+  });
 }
 
 function toPosix(path: string): string {
@@ -201,7 +212,7 @@ async function runAgent(
   if (now() >= deadlineAtMs) return refused(adapter, "deadline passed before the agent started");
   const childEnv = scheduleAgentChildEnv(deps.env ?? process.env);
   const prober: BillingProber =
-    deps.probeBilling ?? ((a) => probeBilling(a, { env: buildAllowListedChildEnv(childEnv) }));
+    deps.probeBilling ?? ((a) => probeBilling(a, { env: scheduleAgentEnv(childEnv) }));
   let probe: BillingProbe;
   try {
     probe = prober(adapter);
