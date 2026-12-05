@@ -16,6 +16,13 @@ import type { AgentCli, CliProfile } from "./types.ts";
 
 export { whichBin } from "../which.ts";
 export {
+  type AccountLaunch,
+  type AccountLaunchOptions,
+  accountLaunchEnv,
+  agentHomeBase,
+  sweepStaleAgentHomes,
+} from "./accounts.ts";
+export {
   type BillingMode,
   type BillingProbe,
   type BillingProber,
