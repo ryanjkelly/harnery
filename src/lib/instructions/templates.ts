@@ -510,6 +510,9 @@ lists them.
 
 - Prefer accessibility routes (agent-desktop refs; cua \`set_value\` and
   invoke) over typing and coordinate clicks.
+- Confirm a checkbox, radio button or selection with a screenshot before
+  you submit. The window tree may not report whether it is ticked, and a
+  background click on one can be lost without an error.
 - Never pass cua's \`delivery_mode: "foreground"\` unless the driver returned
   \`background_unavailable\` or \`delivery_failed\` for that action.
 - A foreground action (cua's \`delivery_mode: "foreground"\` or
@@ -623,6 +626,11 @@ their running browser through the screen-reader route above, or in a
 3. A locked password manager, a passkey, a hardware key, a system prompt
    (Windows Hello, Touch ID), a code sent by email or text, or a window with
    no password manager goes to the person, with exactly what to press.
+4. Before saving or updating a login in the password manager, see which
+   item it will change. Its save dialog can list everyone's logins in a
+   shared account without showing which one is selected, and a blind update
+   overwrites another person's password. Open the item's edit view, read its
+   title and username, and save only from there.
 
 Even with sign-in on, never sign in inside an isolated or
 automation-controlled browser (\`--headed\`, \`--attached\`, a driver-owned
