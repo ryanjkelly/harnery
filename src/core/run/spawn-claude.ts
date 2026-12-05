@@ -23,27 +23,20 @@
  *    a server map is the per-spawn opt-in. Project settings, hooks, and
  *    CLAUDE.md still load: workflow children need them, so this adapter never
  *    passes `--setting-sources ""`.
+ *
+ * Arguments and reply parsing come from the Claude Code profile in
+ * `lib/agent-launch` (ADR 0284); this module adds the engine's checks and
+ * environment.
  */
 
+import { claudeMcpLaunch, claudeProfile } from "../../lib/agent-launch/index.ts";
 import { exec } from "../../lib/exec.ts";
-import { claudeMcpLaunch } from "../../lib/headless/index.ts";
 import { builtinAdapterProfile, validateAdapterEffort } from "../adapters/profiles.ts";
 import type { AdapterInvocation, AdapterRawResult } from "../adapters/types.ts";
-import { notFoundError } from "./adapters.ts";
 import { buildChildEnv } from "./child-env.ts";
 import { resolveFullAccessArgv, resolveSandboxProjection } from "./sandbox-projection.ts";
-import { isUpstreamFailureText, vendorFailureText } from "./spawn-failure.ts";
+import { launchRequestFromSpawn, spawnResultFromReply, toRawRun } from "./spawn-failure.ts";
 import type { Spawner, SpawnRequest, SpawnResult } from "./types.ts";
-
-interface ClaudeEnvelope {
-  type?: string;
-  subtype?: string;
-  is_error?: boolean;
-  result?: string;
-  session_id?: string;
-  total_cost_usd?: number;
-  errors?: string[];
-}
 
 export function buildClaudeInvocation(req: SpawnRequest): AdapterInvocation {
   validateAdapterEffort("claude-code", req.effort);
@@ -55,100 +48,14 @@ export function buildClaudeInvocation(req: SpawnRequest): AdapterInvocation {
       req.filesystemPolicy,
     );
   }
-  const argv = [
-    "claude",
-    "-p",
-    req.prompt,
-    "--output-format",
-    "json",
-    "--max-turns",
-    String(req.maxTurns),
-  ];
   // A qualified launch removes the permission prompt and the Bash sandbox
   // (ADR 0192); an ordinary one leaves Claude Code's own settings in charge.
-  const fullAccess = resolveFullAccessArgv("claude-code", req);
-  if (fullAccess) argv.push(...fullAccess);
-  if (req.model) argv.push("--model", req.model);
-  if (req.effort) argv.push("--effort", req.effort);
-  argv.push(...claudeMcpLaunch(req.mcp).args);
-  return { argv };
+  const fullAccess = Boolean(resolveFullAccessArgv("claude-code", req));
+  return { argv: claudeProfile.buildArgv(launchRequestFromSpawn("claude-code", req, fullAccess)) };
 }
 
 export function normalizeClaudeResult(raw: AdapterRawResult): SpawnResult {
-  if (raw.timedOut) {
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: `claude timed out after ${raw.durationMs}ms and was killed`,
-    };
-  }
-  // Structural environment signal: the binary was never there (spawned directly,
-  // so a missing binary surfaces as ENOENT). Uncharged and not retried.
-  if (raw.spawnErrno === "ENOENT") {
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: notFoundError("claude-code"),
-      class: "environment",
-    };
-  }
-  if (raw.exitCode === 127) {
-    // A bare 127 with no errno is a shell/vendor 127, indistinguishable from a
-    // legitimate one — charged as work rather than classed environment.
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: notFoundError("claude-code"),
-    };
-  }
-  if (raw.exitCode !== 0) {
-    const failureText = vendorFailureText(raw);
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: `claude exited ${raw.exitCode}: ${failureText}`,
-      ...(isUpstreamFailureText(failureText) ? { class: "upstream" as const } : {}),
-    };
-  }
-
-  let envelope: ClaudeEnvelope;
-  try {
-    envelope = JSON.parse(raw.stdout) as ClaudeEnvelope;
-  } catch {
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: `result envelope was not JSON: ${raw.stdout.slice(0, 300)}`,
-    };
-  }
-
-  if (envelope.is_error) {
-    const envelopeError = `${envelope.subtype ?? ""} ${(envelope.errors ?? []).join("; ")} ${String(
-      envelope.result ?? "",
-    )}`;
-    return {
-      ok: false,
-      text: String(envelope.result ?? ""),
-      sessionId: envelope.session_id,
-      costUsd: envelope.total_cost_usd,
-      durationMs: raw.durationMs,
-      error: `adapter error (${envelope.subtype ?? "unknown"}): ${(envelope.errors ?? []).join("; ") || "see envelope"}`,
-      ...(isUpstreamFailureText(envelopeError) ? { class: "upstream" as const } : {}),
-    };
-  }
-
-  return {
-    ok: true,
-    text: String(envelope.result ?? ""),
-    sessionId: envelope.session_id,
-    costUsd: envelope.total_cost_usd,
-    durationMs: raw.durationMs,
-  };
+  return spawnResultFromReply(claudeProfile.parseReply(toRawRun(raw)), raw);
 }
 
 export const claudeCodeSpawner: Spawner = async (req: SpawnRequest): Promise<SpawnResult> => {

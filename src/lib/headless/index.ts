@@ -43,11 +43,24 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import {
+  CLAUDE_NO_CONNECTORS_ENV,
+  CLAUDE_NO_MCP_ARGS,
+  type ClaudeMcpMode,
+  claudeMcpLaunch,
+} from "../agent-launch/clis/claude.ts";
 import { coordEnv } from "../env.ts";
 import { whichBin } from "../which.ts";
 import { windowsLaunch } from "../windows-launch.ts";
 
-export { whichBin };
+// Moved to lib/agent-launch (ADR 0284); re-exported until this module is removed.
+export {
+  CLAUDE_NO_CONNECTORS_ENV,
+  CLAUDE_NO_MCP_ARGS,
+  type ClaudeMcpMode,
+  claudeMcpLaunch,
+  whichBin,
+};
 
 const execFileAsync = promisify(execFile);
 
@@ -81,52 +94,6 @@ export interface HeadlessRequest {
   /** MCP servers the claude-code backend may load (default `"none"`; see
    * `ClaudeMcpMode`). The codex and cursor backends ignore it. */
   mcp?: ClaudeMcpMode;
-}
-
-/**
- * Which MCP servers a spawned `claude` child may load.
- *
- * - `"none"` (the default for every spawn Harnery owns): no MCP servers and no
- *   claude.ai connectors. Measured on a headless child, connectors add tens of
- *   thousands of tokens of tool schemas to every turn.
- * - `"inherit"`: whatever Claude Code would load on its own, connectors
- *   included. The explicit opt-in for a workflow that really uses one.
- * - `{ mcpServers }`: exactly these servers (the `--mcp-config` JSON shape),
- *   with claude.ai connectors still off.
- */
-export type ClaudeMcpMode = "none" | "inherit" | { mcpServers: Record<string, unknown> };
-
-/** The two guards that keep a `claude` child free of MCP servers: strict MCP
- * config with an empty server map, plus the env switch that stops claude.ai
- * connectors attaching mid-session (the flag alone does not cover them). */
-export const CLAUDE_NO_MCP_ARGS: readonly string[] = [
-  "--strict-mcp-config",
-  "--mcp-config",
-  '{"mcpServers":{}}',
-];
-export const CLAUDE_NO_CONNECTORS_ENV: Readonly<Record<string, string>> = {
-  ENABLE_CLAUDEAI_MCP_SERVERS: "false",
-};
-
-/** Resolve an MCP mode to the argv and env additions for a `claude` child.
- * Throws on a malformed server map rather than launching with a guess. */
-export function claudeMcpLaunch(mode: ClaudeMcpMode = "none"): {
-  args: string[];
-  env: Record<string, string>;
-} {
-  if (mode === "inherit") return { args: [], env: {} };
-  if (mode === "none")
-    return { args: [...CLAUDE_NO_MCP_ARGS], env: { ...CLAUDE_NO_CONNECTORS_ENV } };
-  const servers = (mode as { mcpServers?: unknown } | null)?.mcpServers;
-  if (!servers || typeof servers !== "object" || Array.isArray(servers)) {
-    throw new Error(
-      'mcp must be "none", "inherit", or { mcpServers: { <name>: <server config> } }',
-    );
-  }
-  return {
-    args: ["--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: servers })],
-    env: { ...CLAUDE_NO_CONNECTORS_ENV },
-  };
 }
 
 export interface HeadlessResult {

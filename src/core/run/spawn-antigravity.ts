@@ -3,32 +3,29 @@
  * subprocess with `--output-format json` and unwraps the result envelope.
  *
  * Verified against live Antigravity CLI docs on 2026-12-03:
- *   - `-p <prompt> --output-format json` prints a single JSON envelope carrying
+ *   - `-p <prompt> --output-format json` prints a JSON envelope carrying
  *     `conversation_id`, `status`, `response`, `error`, `duration_seconds`,
- *     `num_turns`, and `usage`.
+ *     `num_turns`, and `usage`, sometimes after a notice line; the parser
+ *     reads the last JSON object.
  *   - `--model <m>` and `--effort <low|medium|high|xhigh|max>` select the model
- *     and reasoning level.
+ *     and reasoning level; a model id that already ends in an effort takes no
+ *     `--effort` (checked live against agy 1.5.25 on 2026-12-05).
  *   - `--dangerously-skip-permissions` removes permission prompts/containment
  *     only when a qualified full-access launch requests it (ADR 0192).
+ *
+ * Arguments and reply parsing come from the Antigravity profile in
+ * `lib/agent-launch` (ADR 0284); this module adds the engine's checks and
+ * environment.
  */
 
+import { antigravityProfile } from "../../lib/agent-launch/index.ts";
 import { exec } from "../../lib/exec.ts";
 import { builtinAdapterProfile, validateAdapterEffort } from "../adapters/profiles.ts";
 import type { AdapterInvocation, AdapterRawResult } from "../adapters/types.ts";
-import { notFoundError } from "./adapters.ts";
 import { buildChildEnv } from "./child-env.ts";
 import { resolveFullAccessArgv, resolveSandboxProjection } from "./sandbox-projection.ts";
-import { isUpstreamFailureText, vendorFailureText } from "./spawn-failure.ts";
+import { launchRequestFromSpawn, spawnResultFromReply, toRawRun } from "./spawn-failure.ts";
 import type { Spawner, SpawnRequest, SpawnResult } from "./types.ts";
-
-interface AntigravityEnvelope {
-  conversation_id?: string;
-  status?: string;
-  response?: string;
-  error?: string;
-  duration_seconds?: number;
-  num_turns?: number;
-}
 
 export function buildAntigravityInvocation(req: SpawnRequest): AdapterInvocation {
   validateAdapterEffort("antigravity", req.effort);
@@ -40,86 +37,16 @@ export function buildAntigravityInvocation(req: SpawnRequest): AdapterInvocation
       req.filesystemPolicy,
     );
   }
-  const argv = ["agy", "-p", req.prompt, "--output-format", "json"];
-  const fullAccess = resolveFullAccessArgv("antigravity", req);
-  if (fullAccess) argv.push(...fullAccess);
-  if (req.model) argv.push("--model", req.model);
-  if (req.effort) argv.push("--effort", req.effort);
-  return { argv };
+  // The profile drops `--effort` when the model id already ends in it and
+  // refuses a conflicting pair (ADR 0284, checked live against agy 1.5.25).
+  const fullAccess = Boolean(resolveFullAccessArgv("antigravity", req));
+  return {
+    argv: antigravityProfile.buildArgv(launchRequestFromSpawn("antigravity", req, fullAccess)),
+  };
 }
 
 export function normalizeAntigravityResult(raw: AdapterRawResult): SpawnResult {
-  if (raw.timedOut) {
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: `agy timed out after ${raw.durationMs}ms and was killed`,
-    };
-  }
-  if (raw.spawnErrno === "ENOENT") {
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: notFoundError("antigravity"),
-      class: "environment",
-    };
-  }
-  if (raw.exitCode === 127) {
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: notFoundError("antigravity"),
-    };
-  }
-  if (raw.exitCode !== 0) {
-    const failureText = vendorFailureText(raw);
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: `agy exited ${raw.exitCode}: ${failureText}`,
-      ...(isUpstreamFailureText(failureText) ? { class: "upstream" as const } : {}),
-    };
-  }
-
-  let envelope: AntigravityEnvelope;
-  try {
-    envelope = JSON.parse(raw.stdout) as AntigravityEnvelope;
-  } catch {
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: `result envelope was not JSON: ${raw.stdout.slice(0, 300)}`,
-    };
-  }
-
-  const failedStatus =
-    typeof envelope.status === "string" &&
-    envelope.status.length > 0 &&
-    envelope.status !== "SUCCESS";
-  if (failedStatus || envelope.error) {
-    const errMsg = envelope.error || envelope.status || "unknown error";
-    const failureText = `${errMsg} ${String(envelope.response ?? "")}`;
-    return {
-      ok: false,
-      text: String(envelope.response ?? ""),
-      sessionId: envelope.conversation_id,
-      durationMs: raw.durationMs,
-      error: `adapter error (${envelope.status ?? "ERROR"}): ${errMsg}`,
-      ...(isUpstreamFailureText(failureText) ? { class: "upstream" as const } : {}),
-    };
-  }
-
-  return {
-    ok: true,
-    text: String(envelope.response ?? ""),
-    sessionId: envelope.conversation_id,
-    durationMs: raw.durationMs,
-  };
+  return spawnResultFromReply(antigravityProfile.parseReply(toRawRun(raw)), raw);
 }
 
 export const antigravitySpawner: Spawner = async (req: SpawnRequest): Promise<SpawnResult> => {

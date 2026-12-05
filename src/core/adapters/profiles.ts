@@ -1,3 +1,9 @@
+import { antigravityFacts } from "../../lib/agent-launch/clis/antigravity.ts";
+import { claudeFacts } from "../../lib/agent-launch/clis/claude.ts";
+import { codexFacts } from "../../lib/agent-launch/clis/codex.ts";
+import { cursorFacts } from "../../lib/agent-launch/clis/cursor.ts";
+import { opencodeFacts } from "../../lib/agent-launch/clis/opencode.ts";
+import type { CliFacts } from "../../lib/agent-launch/types.ts";
 import type { AdapterCapabilities, AdapterProfile, CapabilityClaim } from "./types.ts";
 
 const supported = (note?: string): CapabilityClaim => ({ support: "supported", note });
@@ -30,34 +36,33 @@ function capabilities(overrides: Partial<AdapterCapabilities>): AdapterCapabilit
   };
 }
 
+/** The launch facts an adapter profile takes from its CLI profile in
+ * `lib/agent-launch` (ADR 0284), so the two never repeat each other. The
+ * capability claims below are the core's own. */
+function launchFacts(facts: CliFacts) {
+  return {
+    displayName: facts.displayName,
+    binary: facts.binary,
+    installHint: facts.installHint,
+    loginHint: facts.loginHint,
+    apiKeyEnv: facts.apiKeyEnv,
+    effortValues: facts.effortValues,
+    // Full-access arguments (ADR 0192) are checked per CLI in lib/agent-launch.
+    ...(facts.fullAccessArgv ? { fullAccess: { argv: facts.fullAccessArgv } } : {}),
+  };
+}
+
 /** The one built-in profile catalog. Adding a fourth adapter starts here; CLI
  * choices, doctor metadata, workflow dispatch, and the bench derive from it. */
 export const BUILTIN_ADAPTER_PROFILES = {
   "claude-code": {
     id: "claude-code",
-    displayName: "Claude Code",
-    binary: "claude",
-    installHint: "npm install -g @anthropic-ai/claude-code",
-    loginHint: "run `claude` and use /login",
-    apiKeyEnv: "ANTHROPIC_API_KEY",
+    ...launchFacts(claudeFacts),
     integrationMode: "cli-subprocess",
     authModel: "own-auth",
     modelFamily: "claude",
-    effortValues: ["low", "medium", "high", "xhigh", "max"],
     modelLadder: ["haiku", "sonnet", "opus", "fable"],
     verified: { date: "2026-08-18", version: "2.1.233 (Claude Code)" },
-    // Checked against 2.1.283 (ADR 0192). Claude Code has no sandbox mode flag;
-    // its permission mode and its optional Bash sandbox are separate, so full
-    // access needs both: bypass permissions, and a settings layer that turns
-    // the Bash sandbox off in case a user or project settings file enabled it.
-    fullAccess: {
-      argv: [
-        "--permission-mode",
-        "bypassPermissions",
-        "--settings",
-        '{"sandbox":{"enabled":false}}',
-      ],
-    },
     capabilities: capabilities({
       effortSelection: supported("Mapped to `--effort <level>`."),
       maxTurns: supported("Mapped to `--max-turns <n>`."),
@@ -74,26 +79,21 @@ export const BUILTIN_ADAPTER_PROFILES = {
   },
   codex: {
     id: "codex",
-    displayName: "Codex",
-    binary: "codex",
-    installHint: "npm install -g @openai/codex",
-    loginHint: "codex login",
-    apiKeyEnv: "OPENAI_API_KEY",
+    ...launchFacts(codexFacts),
     integrationMode: "cli-subprocess",
     authModel: "own-auth",
     modelFamily: "gpt",
-    effortValues: ["none", "minimal", "low", "medium", "high", "xhigh"],
     verified: { date: "2026-08-04", version: "codex-cli 0.144.5" },
     // Verified against codex-cli 0.144.5: `--sandbox <mode>` plus
     // `sandbox_workspace_write.writable_roots`. Without the writable-root entry
     // a workspace-write child still cannot write a repository's .git directory.
     sandboxProjection: {
-      modes: { "read-only": "read-only", "workspace-write": "workspace-write" },
+      modes: {
+        "read-only": codexFacts.sandboxModes?.["read-only"] ?? null,
+        "workspace-write": codexFacts.sandboxModes?.["workspace-write"] ?? null,
+      },
       writableRoots: true,
     },
-    // Checked against codex-cli 0.155.1 (ADR 0192): `--sandbox` accepts
-    // danger-full-access, and `codex exec` never prompts for approval.
-    fullAccess: { argv: ["--sandbox", "danger-full-access"] },
     capabilities: capabilities({
       effortSelection: supported('Mapped to `-c model_reasoning_effort="<level>"`.'),
       filesystemPolicyProjection: supported(
@@ -113,20 +113,11 @@ export const BUILTIN_ADAPTER_PROFILES = {
   },
   cursor: {
     id: "cursor",
-    displayName: "Cursor Agent",
-    binary: "cursor-agent",
-    installHint: "curl https://cursor.com/install -fsS | bash",
-    loginHint: "cursor-agent login",
-    apiKeyEnv: "CURSOR_API_KEY",
+    ...launchFacts(cursorFacts),
     integrationMode: "cli-subprocess",
     authModel: "own-auth",
     modelFamily: "multi",
-    effortValues: [],
     verified: { date: "2026-09-20", version: "2026.09.18-9a7762b" },
-    // Checked against 2026.09.26-dd393fe (ADR 0192): `--sandbox disabled`
-    // overrides the configured sandbox. Cursor carries effort inside the model
-    // id, so a full-access floor for it names exact model ids.
-    fullAccess: { argv: ["--sandbox", "disabled"] },
     capabilities: capabilities({
       effortSelection: unsupported(
         "Cursor embeds effort in some parameterized model ids; Harnery does not rewrite model ids.",
@@ -147,11 +138,7 @@ export const BUILTIN_ADAPTER_PROFILES = {
   },
   opencode: {
     id: "opencode",
-    displayName: "OpenCode",
-    binary: "opencode",
-    installHint: "curl -fsSL https://opencode.ai/install | bash",
-    loginHint: "opencode auth login",
-    apiKeyEnv: "OPENCODE_API_KEY",
+    ...launchFacts(opencodeFacts),
     integrationMode: "cli-subprocess",
     authModel: "own-auth",
     modelFamily: "multi",
@@ -159,7 +146,6 @@ export const BUILTIN_ADAPTER_PROFILES = {
     // OpenCode exposes no separate effort dial for Harnery to map. It also has
     // no vendor sandbox to remove, so it declares no full-access rendering and
     // a worker on it is never granted one (ADR 0192).
-    effortValues: [],
     verified: { date: "2026-09-20", version: "opencode v2.0.11" },
     capabilities: capabilities({
       effortSelection: unsupported(
@@ -186,22 +172,14 @@ export const BUILTIN_ADAPTER_PROFILES = {
   },
   antigravity: {
     id: "antigravity",
-    displayName: "Google Antigravity",
-    binary: "agy",
-    installHint: "https://antigravity.google/docs/install",
-    loginHint: "run `agy` and complete sign-in",
-    apiKeyEnv: "GEMINI_API_KEY",
+    ...launchFacts(antigravityFacts),
     integrationMode: "cli-subprocess",
     authModel: "own-auth",
     modelFamily: "multi",
-    effortValues: ["low", "medium", "high", "xhigh", "max"],
-    // Checked against live Antigravity CLI docs on 2026-12-03:
-    // `--dangerously-skip-permissions` auto-approves all tool requests without
-    // prompts or sandbox containment; ordinary spawns omit it so Antigravity's
-    // own settings stay in charge (ADR 0192).
-    fullAccess: { argv: ["--dangerously-skip-permissions"] },
     capabilities: capabilities({
-      effortSelection: supported("Mapped to `--effort <level>`."),
+      effortSelection: supported(
+        "Mapped to `--effort <level>`, omitted when the model id already ends in that effort; a conflicting pair is refused.",
+      ),
       maxTurns: unsupported("`agy -p` exposes no turn-ceiling flag."),
       sessionId: supported("Read from `conversation_id` in the `--output-format json` envelope."),
       cost: unsupported(

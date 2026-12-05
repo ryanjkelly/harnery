@@ -17,41 +17,22 @@
  *   exited 0, the raw stdout is returned as the reply text.
  * - No per-run cost surface → undefined. No max-turns equivalent → `maxTurns`
  *   accepted and ignored (documented in the CLI docs page).
+ *
+ * Arguments and reply parsing come from the Cursor Agent profile in
+ * `lib/agent-launch` (ADR 0284); this module adds the engine's checks and
+ * environment.
  */
 
+import { cursorProfile, parseCursorOutput } from "../../lib/agent-launch/index.ts";
 import { exec } from "../../lib/exec.ts";
 import { builtinAdapterProfile, validateAdapterEffort } from "../adapters/profiles.ts";
 import type { AdapterInvocation, AdapterRawResult } from "../adapters/types.ts";
-import { notFoundError } from "./adapters.ts";
 import { buildChildEnv } from "./child-env.ts";
 import { resolveFullAccessArgv, resolveSandboxProjection } from "./sandbox-projection.ts";
-import { isUpstreamFailureText, vendorFailureText } from "./spawn-failure.ts";
+import { launchRequestFromSpawn, spawnResultFromReply, toRawRun } from "./spawn-failure.ts";
 import type { Spawner, SpawnRequest, SpawnResult } from "./types.ts";
 
-interface CursorEnvelope {
-  type?: string;
-  is_error?: boolean;
-  result?: string;
-  session_id?: string;
-}
-
-/** Exported for unit tests (no live binary to test against). */
-export function parseCursorOutput(stdout: string): {
-  text: string;
-  sessionId?: string;
-  isError: boolean;
-} {
-  try {
-    const envelope = JSON.parse(stdout) as CursorEnvelope;
-    return {
-      text: String(envelope.result ?? ""),
-      sessionId: envelope.session_id,
-      isError: Boolean(envelope.is_error),
-    };
-  } catch {
-    return { text: stdout, isError: false };
-  }
-}
+export { parseCursorOutput };
 
 export function buildCursorInvocation(req: SpawnRequest): AdapterInvocation {
   validateAdapterEffort("cursor", req.effort);
@@ -63,73 +44,15 @@ export function buildCursorInvocation(req: SpawnRequest): AdapterInvocation {
       req.filesystemPolicy,
     );
   }
-  // --trust: headless cursor-agent refuses untrusted workspaces (exit 1,
-  // "Workspace Trust Required"). --force: a print-mode child has no interactive
-  // approval channel, so host-authorized workflow dispatch must let it run
-  // commands. Neither flag maps host policy into child tools; that capability
-  // remains explicitly unsupported.
-  const argv = ["cursor-agent", "-p", req.prompt, "--output-format", "json", "--trust", "--force"];
-  // A qualified launch also turns the Cursor sandbox off (ADR 0192); an
-  // ordinary one leaves the configured sandbox setting untouched.
-  const fullAccess = resolveFullAccessArgv("cursor", req);
-  if (fullAccess) argv.push(...fullAccess);
-  if (req.model) argv.push("--model", req.model);
-  return { argv };
+  // --trust and --force come from the profile: headless cursor-agent refuses
+  // untrusted workspaces, and a print-mode child has no approval channel. A
+  // qualified launch also turns the Cursor sandbox off (ADR 0192).
+  const fullAccess = Boolean(resolveFullAccessArgv("cursor", req));
+  return { argv: cursorProfile.buildArgv(launchRequestFromSpawn("cursor", req, fullAccess)) };
 }
 
 export function normalizeCursorResult(raw: AdapterRawResult): SpawnResult {
-  if (raw.timedOut) {
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: `cursor timed out after ${raw.durationMs}ms and was killed`,
-    };
-  }
-  // Structural environment signal: the binary was never there (spawned directly,
-  // so a missing binary surfaces as ENOENT). Uncharged and not retried.
-  if (raw.spawnErrno === "ENOENT") {
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: notFoundError("cursor"),
-      class: "environment",
-    };
-  }
-  if (raw.exitCode === 127) {
-    // A bare 127 with no errno is a shell/vendor 127, indistinguishable from a
-    // legitimate one — charged as work rather than classed environment.
-    return { ok: false, text: "", durationMs: raw.durationMs, error: notFoundError("cursor") };
-  }
-  if (raw.exitCode !== 0) {
-    const failureText = vendorFailureText(raw);
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: `cursor-agent exited ${raw.exitCode}: ${failureText}`,
-      ...(isUpstreamFailureText(failureText) ? { class: "upstream" as const } : {}),
-    };
-  }
-
-  const parsed = parseCursorOutput(raw.stdout);
-  if (parsed.isError) {
-    return {
-      ok: false,
-      text: parsed.text,
-      sessionId: parsed.sessionId,
-      durationMs: raw.durationMs,
-      error: `cursor-agent reported is_error: ${parsed.text.slice(0, 300)}`,
-      ...(isUpstreamFailureText(parsed.text) ? { class: "upstream" as const } : {}),
-    };
-  }
-  return {
-    ok: true,
-    text: parsed.text,
-    sessionId: parsed.sessionId,
-    durationMs: raw.durationMs,
-  };
+  return spawnResultFromReply(cursorProfile.parseReply(toRawRun(raw)), raw);
 }
 
 export const cursorSpawner: Spawner = async (req: SpawnRequest): Promise<SpawnResult> => {

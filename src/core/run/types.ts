@@ -7,7 +7,7 @@
  * Design record: decision 0015 (portable coordination-aware workflows).
  */
 
-import type { ClaudeMcpMode } from "../../lib/headless/index.ts";
+import type { ClaudeMcpMode } from "../../lib/agent-launch/index.ts";
 import type { HelperLimit } from "../helper-limit.ts";
 import type { HelperUsageLine } from "../helper-usage.ts";
 import type {

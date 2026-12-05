@@ -15,108 +15,51 @@
  * - No per-run cost or session-id surface in this mode → both left undefined.
  * - No max-turns equivalent → `maxTurns` is accepted and ignored (documented
  *   in the CLI docs page).
+ *
+ * Arguments and reply parsing come from the Codex profile in
+ * `lib/agent-launch` (ADR 0284); this module adds the engine's checks, the
+ * sandbox projection and the environment.
  */
 
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { codexProfile } from "../../lib/agent-launch/index.ts";
 import { exec } from "../../lib/exec.ts";
 import { builtinAdapterProfile, validateAdapterEffort } from "../adapters/profiles.ts";
 import type { AdapterInvocation, AdapterRawResult } from "../adapters/types.ts";
-import { notFoundError } from "./adapters.ts";
 import { buildChildEnv } from "./child-env.ts";
 import { resolveFullAccessArgv, resolveSandboxProjection } from "./sandbox-projection.ts";
-import { isUpstreamFailureText, vendorFailureText } from "./spawn-failure.ts";
+import { launchRequestFromSpawn, spawnResultFromReply, toRawRun } from "./spawn-failure.ts";
 import type { Spawner, SpawnRequest, SpawnResult } from "./types.ts";
 
 export function buildCodexInvocation(req: SpawnRequest, resultFile?: string): AdapterInvocation {
   validateAdapterEffort("codex", req.effort);
   if (!resultFile) throw new Error("codex adapter requires a final-message result file");
-  const fullAccess = resolveFullAccessArgv("codex", req);
-  if (fullAccess) {
-    const argv = [
-      "codex",
-      "exec",
-      req.prompt,
-      "--output-last-message",
-      resultFile,
-      "--skip-git-repo-check",
-      ...fullAccess,
-    ];
-    if (req.model) argv.push("--model", req.model);
-    if (req.effort) argv.push("-c", `model_reasoning_effort=${JSON.stringify(req.effort)}`);
-    return { argv, resultFile };
-  }
+  const fullAccess = Boolean(resolveFullAccessArgv("codex", req));
   // Default stays workspace-write so an unprojected request is unchanged.
-  const projection = req.filesystemPolicy
-    ? resolveSandboxProjection(
-        "codex",
-        builtinAdapterProfile("codex")?.sandboxProjection,
-        req.filesystemPolicy,
-      )
-    : undefined;
-  const argv = [
-    "codex",
-    "exec",
-    req.prompt,
-    "--output-last-message",
-    resultFile,
-    "--skip-git-repo-check",
-    "--sandbox",
-    projection?.nativeMode ?? "workspace-write",
-  ];
-  if (projection && projection.writableRoots.length > 0) {
-    argv.push(
-      "-c",
-      `sandbox_workspace_write.writable_roots=${JSON.stringify(projection.writableRoots)}`,
-    );
-  }
-  if (req.model) argv.push("--model", req.model);
-  if (req.effort) argv.push("-c", `model_reasoning_effort=${JSON.stringify(req.effort)}`);
+  const projection =
+    !fullAccess && req.filesystemPolicy
+      ? resolveSandboxProjection(
+          "codex",
+          builtinAdapterProfile("codex")?.sandboxProjection,
+          req.filesystemPolicy,
+        )
+      : undefined;
+  const argv = codexProfile.buildArgv({
+    ...launchRequestFromSpawn("codex", req, fullAccess),
+    outputFile: resultFile,
+    ...(projection?.nativeMode === "read-only" ? { readOnly: true } : {}),
+    ...(projection && projection.writableRoots.length > 0
+      ? { writableRoots: projection.writableRoots }
+      : {}),
+  });
   return { argv, resultFile };
 }
 
 export function normalizeCodexResult(raw: AdapterRawResult): SpawnResult {
-  if (raw.timedOut) {
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: `codex timed out after ${raw.durationMs}ms and was killed`,
-    };
-  }
-  // Structural environment signal: the binary was never there (spawned directly,
-  // so a missing binary surfaces as ENOENT). Uncharged and not retried.
-  if (raw.spawnErrno === "ENOENT") {
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: notFoundError("codex"),
-      class: "environment",
-    };
-  }
-  if (raw.exitCode === 127) {
-    // A bare 127 with no errno is a shell/vendor 127, indistinguishable from a
-    // legitimate one — charged as work rather than classed environment.
-    return { ok: false, text: "", durationMs: raw.durationMs, error: notFoundError("codex") };
-  }
-  if (raw.exitCode !== 0) {
-    const failureText = vendorFailureText(raw);
-    return {
-      ok: false,
-      text: "",
-      durationMs: raw.durationMs,
-      error: `codex exited ${raw.exitCode}: ${failureText}`,
-      ...(isUpstreamFailureText(failureText) ? { class: "upstream" as const } : {}),
-    };
-  }
-  return {
-    ok: true,
-    text: (raw.resultFileText ?? raw.stdout).trim(),
-    durationMs: raw.durationMs,
-  };
+  return spawnResultFromReply(codexProfile.parseReply(toRawRun(raw)), raw);
 }
 
 export const codexSpawner: Spawner = async (req: SpawnRequest): Promise<SpawnResult> => {
