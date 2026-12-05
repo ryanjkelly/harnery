@@ -10,7 +10,13 @@
  * them and every launcher honours the same hit.
  */
 
-import type { DevtoolName } from "../devtools-accounts.ts";
+
+/**
+ * The tools whose usage Harnery reads. `devtools-accounts.ts` re-exports this
+ * as `DevtoolName`; it lives here so the usage record has no import that pulls
+ * in the usage reader (and its process helpers) when only these types are needed.
+ */
+export type UsageTool = "claude-code" | "codex" | "cursor" | "antigravity";
 
 /**
  * Canonical pools. `account` is the whole account (a hit there stops every
@@ -30,7 +36,7 @@ export interface LimitNotice {
 
 /** One line of `~/.cache/harnery/devtools/limit-hits.jsonl`. */
 export interface LimitHit {
-  tool: DevtoolName;
+  tool: UsageTool;
   /**
    * The usage reader's account id. When no account matches, the absolute
    * sign-in folder as `<tool>:dir:<path>`, never a `~` form.

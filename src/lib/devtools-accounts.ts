@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import type { UsageTool } from "./usage/types.ts";
 
 /**
  * Account discovery for `devtools` (ADR 0273): find every Claude Code, Codex,
@@ -32,7 +33,7 @@ import { basename, join, resolve } from "node:path";
  * `bun:sqlite`), never on `src/core/`.
  */
 
-export type DevtoolName = "claude-code" | "codex" | "cursor" | "antigravity";
+export type DevtoolName = UsageTool;
 
 export type StoreKind =
   | "claude-dir"

@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { DevtoolName } from "../devtools-accounts.ts";
+import type { UsageTool as DevtoolName } from "./types.ts";
 import { isLimitPool, limitPoolFor, poolBlockedBy } from "./pools.ts";
 import type { LimitHit, LimitPool } from "./types.ts";
 

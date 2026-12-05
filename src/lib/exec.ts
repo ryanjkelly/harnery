@@ -137,7 +137,7 @@ function untrackGroup(pgid: number): void {
  */
 export function exec(cmd: string[], opts: ExecOpts = {}): Promise<ExecResult> {
   const env = (opts.env ?? { ...process.env }) as Record<string, string>;
-  const launch = windowsLaunch(cmd[0] ?? "", cmd.slice(1), env);
+  const launch = windowsLaunch(cmd[0] ?? "", cmd.slice(1), env as NodeJS.ProcessEnv);
   if ("error" in launch) {
     return Promise.resolve({
       stdout: "",
@@ -157,7 +157,8 @@ export function exec(cmd: string[], opts: ExecOpts = {}): Promise<ExecResult> {
     const proc = spawn(file, args, {
       windowsHide: true,
       cwd: opts.cwd ?? process.cwd(),
-      env,
+      // Cast: a host app's ProcessEnv augmentation (Next.js requires NODE_ENV) must not reject a plain map.
+      env: env as NodeJS.ProcessEnv,
       stdio: ["ignore", "pipe", "pipe"],
       ...(groupOpts ? { detached: true } : {}),
     });

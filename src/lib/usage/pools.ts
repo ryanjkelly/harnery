@@ -12,7 +12,7 @@
  */
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import type { DevtoolName } from "../devtools-accounts.ts";
+import type { UsageTool as DevtoolName } from "./types.ts";
 import type { LimitPool } from "./types.ts";
 
 const MINUTE = 60_000;
