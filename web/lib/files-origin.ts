@@ -32,9 +32,10 @@ export function isFilesOriginHost(hostHeader: string | null | undefined): boolea
  * `next start` keeps the browser's Host on the rewritten request, but
  * `next dev` replaces it with the server's own host and moves the original to
  * `x-forwarded-host`. The forwarded host counts only together with the path
- * header the middleware sets on its rewrite, and the middleware strips that
- * header from every other request, so a dashboard-origin caller cannot opt
- * into navigable HTML by sending either header itself.
+ * header the middleware sets on its rewrite; the middleware strips that header
+ * from any request that does not match here. A browser cannot attach either
+ * header to a navigation, so a dashboard-origin page still cannot become a
+ * navigable HTML document.
  */
 export function isFilesOriginRequest(headers: Headers): boolean {
   if (isFilesOriginHost(headers.get("host"))) return true;

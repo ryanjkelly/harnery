@@ -12,7 +12,12 @@
  */
 
 import { type NextRequest, NextResponse } from "next/server";
-import { FILES_ORIGIN_HEADER, FILES_ORIGIN_HOST, isFilesOriginHost } from "@/lib/files-origin";
+import {
+  FILES_ORIGIN_HEADER,
+  FILES_ORIGIN_HOST,
+  isFilesOriginHost,
+  isFilesOriginRequest,
+} from "@/lib/files-origin";
 import { checkWriteOrigin, isStateChangingMethod } from "@/lib/write-origin";
 
 export function middleware(req: NextRequest) {
@@ -27,10 +32,11 @@ export function middleware(req: NextRequest) {
   }
 
   if (!isFilesOriginHost(req.headers.get("host"))) {
-    // Only this middleware may set the files-origin path header. Route
-    // handlers accept it as proof of a files-origin rewrite under `next dev`,
-    // which replaces Host, so a client-sent copy is removed here.
-    if (req.headers.has(FILES_ORIGIN_HEADER)) {
+    // `next dev` runs the rewritten /api/file request through this function
+    // again with Host replaced and the files host in x-forwarded-host; that
+    // request keeps the path header. Any other request carrying the header
+    // loses it, so it never reaches a dashboard-origin route handler.
+    if (req.headers.has(FILES_ORIGIN_HEADER) && !isFilesOriginRequest(req.headers)) {
       const requestHeaders = new Headers(req.headers);
       requestHeaders.delete(FILES_ORIGIN_HEADER);
       return NextResponse.next({ request: { headers: requestHeaders } });
