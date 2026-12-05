@@ -1,0 +1,1893 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`workflow spawners spawn claude default 1`] = `
+{
+  "argv": [
+    "claude",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--max-turns",
+    "7",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{"mcpServers":{}}",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "ENABLE_CLAUDEAI_MCP_SERVERS",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn claude model-effort 1`] = `
+{
+  "argv": [
+    "claude",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--max-turns",
+    "7",
+    "--model",
+    "model-x",
+    "--effort",
+    "high",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{"mcpServers":{}}",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "ENABLE_CLAUDEAI_MCP_SERVERS",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn claude model-only 1`] = `
+{
+  "argv": [
+    "claude",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--max-turns",
+    "7",
+    "--model",
+    "model-x",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{"mcpServers":{}}",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "ENABLE_CLAUDEAI_MCP_SERVERS",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn claude subscription-only 1`] = `
+{
+  "argv": [
+    "claude",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--max-turns",
+    "7",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{"mcpServers":{}}",
+  ],
+  "env": {
+    "keys": [
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "ENABLE_CLAUDEAI_MCP_SERVERS",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn claude full-access 1`] = `
+{
+  "argv": [
+    "claude",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--max-turns",
+    "7",
+    "--permission-mode",
+    "bypassPermissions",
+    "--settings",
+    "{"sandbox":{"enabled":false}}",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{"mcpServers":{}}",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "ENABLE_CLAUDEAI_MCP_SERVERS",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn claude read-only-policy 1`] = `
+{
+  "refused": "claude-code cannot project a filesystem policy into its sandbox; remove the policy or use a adapter that can",
+}
+`;
+
+exports[`workflow spawners spawn claude mcp-inherit 1`] = `
+{
+  "argv": [
+    "claude",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--max-turns",
+    "7",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn codex default 1`] = `
+{
+  "argv": [
+    "codex",
+    "exec",
+    "<prompt>",
+    "--output-last-message",
+    "<tmp:harnery-codex>.txt",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "workspace-write",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn codex model-effort 1`] = `
+{
+  "argv": [
+    "codex",
+    "exec",
+    "<prompt>",
+    "--output-last-message",
+    "<tmp:harnery-codex>.txt",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "workspace-write",
+    "--model",
+    "model-x",
+    "-c",
+    "model_reasoning_effort="high"",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn codex model-only 1`] = `
+{
+  "argv": [
+    "codex",
+    "exec",
+    "<prompt>",
+    "--output-last-message",
+    "<tmp:harnery-codex>.txt",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "workspace-write",
+    "--model",
+    "model-x",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn codex subscription-only 1`] = `
+{
+  "argv": [
+    "codex",
+    "exec",
+    "<prompt>",
+    "--output-last-message",
+    "<tmp:harnery-codex>.txt",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "workspace-write",
+  ],
+  "env": {
+    "keys": [
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn codex full-access 1`] = `
+{
+  "argv": [
+    "codex",
+    "exec",
+    "<prompt>",
+    "--output-last-message",
+    "<tmp:harnery-codex>.txt",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "danger-full-access",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn codex read-only-policy 1`] = `
+{
+  "argv": [
+    "codex",
+    "exec",
+    "<prompt>",
+    "--output-last-message",
+    "<tmp:harnery-codex>.txt",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "read-only",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn codex mcp-inherit 1`] = `
+{
+  "argv": [
+    "codex",
+    "exec",
+    "<prompt>",
+    "--output-last-message",
+    "<tmp:harnery-codex>.txt",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "workspace-write",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn cursor default 1`] = `
+{
+  "argv": [
+    "cursor-agent",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--trust",
+    "--force",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn cursor model-effort 1`] = `
+{
+  "refused": "effort "high" is not supported by cursor; supported values: none",
+}
+`;
+
+exports[`workflow spawners spawn cursor model-only 1`] = `
+{
+  "argv": [
+    "cursor-agent",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--trust",
+    "--force",
+    "--model",
+    "model-x",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn cursor subscription-only 1`] = `
+{
+  "argv": [
+    "cursor-agent",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--trust",
+    "--force",
+  ],
+  "env": {
+    "keys": [
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn cursor full-access 1`] = `
+{
+  "argv": [
+    "cursor-agent",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--trust",
+    "--force",
+    "--sandbox",
+    "disabled",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn cursor read-only-policy 1`] = `
+{
+  "refused": "cursor cannot project a filesystem policy into its sandbox; remove the policy or use a adapter that can",
+}
+`;
+
+exports[`workflow spawners spawn cursor mcp-inherit 1`] = `
+{
+  "argv": [
+    "cursor-agent",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--trust",
+    "--force",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn antigravity default 1`] = `
+{
+  "argv": [
+    "agy",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn antigravity model-effort 1`] = `
+{
+  "argv": [
+    "agy",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--model",
+    "model-x",
+    "--effort",
+    "high",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn antigravity model-only 1`] = `
+{
+  "argv": [
+    "agy",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--model",
+    "model-x",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn antigravity subscription-only 1`] = `
+{
+  "argv": [
+    "agy",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+  ],
+  "env": {
+    "keys": [
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn antigravity full-access 1`] = `
+{
+  "argv": [
+    "agy",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--dangerously-skip-permissions",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn antigravity read-only-policy 1`] = `
+{
+  "refused": "antigravity cannot project a filesystem policy into its sandbox; remove the policy or use a adapter that can",
+}
+`;
+
+exports[`workflow spawners spawn antigravity mcp-inherit 1`] = `
+{
+  "argv": [
+    "agy",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn opencode default 1`] = `
+{
+  "argv": [
+    "opencode",
+    "run",
+    "--format",
+    "json",
+    "--auto",
+    "<prompt>",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn opencode model-effort 1`] = `
+{
+  "refused": "effort "high" is not supported by opencode; supported values: none",
+}
+`;
+
+exports[`workflow spawners spawn opencode model-only 1`] = `
+{
+  "argv": [
+    "opencode",
+    "run",
+    "--format",
+    "json",
+    "--auto",
+    "--model",
+    "model-x",
+    "<prompt>",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn opencode subscription-only 1`] = `
+{
+  "argv": [
+    "opencode",
+    "run",
+    "--format",
+    "json",
+    "--auto",
+    "<prompt>",
+  ],
+  "env": {
+    "keys": [
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn opencode full-access 1`] = `
+{
+  "refused": "opencode declares no full-access mode, so a worker on it cannot run without its sandbox",
+}
+`;
+
+exports[`workflow spawners spawn opencode read-only-policy 1`] = `
+{
+  "refused": "opencode cannot project a filesystem policy into its sandbox; remove the policy or use a adapter that can",
+}
+`;
+
+exports[`workflow spawners spawn opencode mcp-inherit 1`] = `
+{
+  "argv": [
+    "opencode",
+    "run",
+    "--format",
+    "json",
+    "--auto",
+    "<prompt>",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_AGENT_ID",
+      "HARNERY_WORKFLOW_CHILD",
+      "HARNERY_WORKFLOW_RUN_ID",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_AGENT_ID": "a1",
+      "HARNERY_WORKFLOW_CHILD": "1",
+      "HARNERY_WORKFLOW_RUN_ID": "run-1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`workflow spawners spawn codex closed-allowlist 1`] = `
+{
+  "argv": [
+    "codex",
+    "exec",
+    "<prompt>",
+    "--output-last-message",
+    "<tmp:harnery-codex>.txt",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "workspace-write",
+  ],
+  "env": {
+    "keys": [
+      "CODEX_HOME",
+      "HARNERY_X",
+      "HOME",
+      "PATH",
+      "PLAIN_VAR",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_X": "1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`semantic adapters semantic claude-code default 1`] = `
+{
+  "argv": [
+    "claude",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--json-schema",
+    "{"additionalProperties":false,"type":"object","required":["schema_version","generation_id","evidence_digest","meaning"],"properties":{"schema_version":{"const":2,"type":"number"},"generation_id":{"pattern":"^gen_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"},"evidence_digest":{"pattern":"^sha256:[a-f0-9]{64}$","type":"string"},"meaning":{"additionalProperties":false,"type":"object","required":["headline","summary","phase"],"properties":{"headline":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":60,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"summary":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":240,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"phase":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"anyOf":[{"const":"orienting","type":"string"},{"const":"researching","type":"string"},{"const":"planning","type":"string"},{"const":"implementing","type":"string"},{"const":"verifying","type":"string"},{"const":"coordinating","type":"string"},{"const":"waiting","type":"string"},{"const":"recovering","type":"string"},{"const":"wrapping-up","type":"string"},{"const":"unknown","type":"string"}]},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"expression_cue":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"anyOf":[{"const":"focused","type":"string"},{"const":"curious","type":"string"},{"const":"deliberating","type":"string"},{"const":"investigating","type":"string"},{"const":"building","type":"string"},{"const":"coordinating","type":"string"},{"const":"planning","type":"string"},{"const":"verifying","type":"string"},{"const":"weighing","type":"string"},{"const":"wrapping-up","type":"string"}]},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"purpose":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":180,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"recent_result":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":180,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"attention":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":180,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"next_step":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":180,"type":"string"},"basis":{"const":"prediction","type":"string"},"confidence":{"const":"low","type":"string"},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"tags":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"maxItems":8,"uniqueItems":true,"type":"array","items":{"anyOf":[{"const":"research","type":"string"},{"const":"planning","type":"string"},{"const":"implementation","type":"string"},{"const":"verification","type":"string"},{"const":"coordination","type":"string"},{"const":"waiting","type":"string"},{"const":"recovery","type":"string"},{"const":"delivery","type":"string"},{"const":"documentation","type":"string"},{"const":"infrastructure","type":"string"}]}},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":0,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}}}}}}",
+    "--model",
+    "claude-haiku-4-5-20251001",
+    "--effort",
+    "low",
+    "--max-turns",
+    "1",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{"mcpServers":{}}",
+    "--safe-mode",
+    "--no-session-persistence",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`semantic adapters semantic codex default 1`] = `
+{
+  "argv": [
+    "codex",
+    "exec",
+    "--model",
+    "gpt-5.6-luna",
+    "--sandbox",
+    "read-only",
+    "--skip-git-repo-check",
+    "--ephemeral",
+    "--ignore-user-config",
+    "--ignore-rules",
+    "--json",
+    "--output-last-message",
+    "<tmp:harnery-semantic>/last-message.json",
+    "--cd",
+    "<tmp:harnery-semantic>",
+    "<prompt>",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`semantic adapters semantic cursor default 1`] = `
+{
+  "argv": [
+    "cursor-agent",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "stream-json",
+    "--mode",
+    "ask",
+    "--sandbox",
+    "enabled",
+    "--trust",
+    "--model",
+    "composer-2.5",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`semantic adapters semantic antigravity default 1`] = `
+{
+  "argv": [
+    "agy",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--json-schema",
+    "{"additionalProperties":false,"type":"object","required":["schema_version","generation_id","evidence_digest","meaning"],"properties":{"schema_version":{"const":2,"type":"number"},"generation_id":{"pattern":"^gen_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"},"evidence_digest":{"pattern":"^sha256:[a-f0-9]{64}$","type":"string"},"meaning":{"additionalProperties":false,"type":"object","required":["headline","summary","phase"],"properties":{"headline":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":60,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"summary":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":240,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"phase":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"anyOf":[{"const":"orienting","type":"string"},{"const":"researching","type":"string"},{"const":"planning","type":"string"},{"const":"implementing","type":"string"},{"const":"verifying","type":"string"},{"const":"coordinating","type":"string"},{"const":"waiting","type":"string"},{"const":"recovering","type":"string"},{"const":"wrapping-up","type":"string"},{"const":"unknown","type":"string"}]},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"expression_cue":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"anyOf":[{"const":"focused","type":"string"},{"const":"curious","type":"string"},{"const":"deliberating","type":"string"},{"const":"investigating","type":"string"},{"const":"building","type":"string"},{"const":"coordinating","type":"string"},{"const":"planning","type":"string"},{"const":"verifying","type":"string"},{"const":"weighing","type":"string"},{"const":"wrapping-up","type":"string"}]},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"purpose":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":180,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"recent_result":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":180,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"attention":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":180,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"next_step":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":180,"type":"string"},"basis":{"const":"prediction","type":"string"},"confidence":{"const":"low","type":"string"},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"tags":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"maxItems":8,"uniqueItems":true,"type":"array","items":{"anyOf":[{"const":"research","type":"string"},{"const":"planning","type":"string"},{"const":"implementation","type":"string"},{"const":"verification","type":"string"},{"const":"coordination","type":"string"},{"const":"waiting","type":"string"},{"const":"recovery","type":"string"},{"const":"delivery","type":"string"},{"const":"documentation","type":"string"},{"const":"infrastructure","type":"string"}]}},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":0,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}}}}}}",
+    "--model",
+    "gemini-4-hydrogen",
+    "--effort",
+    "low",
+    "--mode",
+    "plan",
+    "--disable-slash-commands",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "BP_OPERATOR",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`scheduled jobs schedule codex agent 1`] = `
+{
+  "argv": [
+    "codex",
+    "exec",
+    "<prompt>",
+    "--output-last-message",
+    "<tmp:harnery-codex>.txt",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "read-only",
+    "--model",
+    "model-x",
+    "-c",
+    "model_reasoning_effort="high"",
+  ],
+  "env": {
+    "keys": [
+      "CODEX_HOME",
+      "HARNERY_SCHEDULE_CHILD",
+      "HOME",
+      "PATH",
+    ],
+    "markers": {
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_SCHEDULE_CHILD": "1",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`scheduled jobs schedule claude-code agent 1`] = `
+{
+  "refused": "adapter cannot enforce read-only: claude-code",
+}
+`;
+
+exports[`scheduled jobs schedule cursor agent 1`] = `
+{
+  "refused": "adapter cannot enforce read-only: cursor",
+}
+`;
+
+exports[`scheduled jobs schedule antigravity agent 1`] = `
+{
+  "refused": "adapter cannot enforce read-only: antigravity",
+}
+`;
+
+exports[`scheduled jobs schedule opencode agent 1`] = `
+{
+  "refused": "adapter cannot enforce read-only: opencode",
+}
+`;
+
+exports[`lib/headless headless claude-code default 1`] = `
+{
+  "argv": [
+    "claude",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--max-turns",
+    "4",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{"mcpServers":{}}",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "ANTIGRAVITY_CONVERSATION_ID",
+      "BP_OPERATOR",
+      "CLAUDECODE",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CODEX_THREAD_ID",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "ENABLE_CLAUDEAI_MCP_SERVERS",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_CHILD",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_CHILD": "0",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`lib/headless headless claude-code image-model 1`] = `
+{
+  "argv": [
+    "claude",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--max-turns",
+    "4",
+    "--allowedTools",
+    "Read",
+    "--model",
+    "model-x",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{"mcpServers":{}}",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "ANTIGRAVITY_CONVERSATION_ID",
+      "BP_OPERATOR",
+      "CLAUDECODE",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CODEX_THREAD_ID",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "ENABLE_CLAUDEAI_MCP_SERVERS",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_CHILD",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_CHILD": "0",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`lib/headless headless codex default 1`] = `
+{
+  "argv": [
+    "codex",
+    "exec",
+    "--skip-git-repo-check",
+    "--output-last-message",
+    "<tmp:harnery-headless>/last-message.txt",
+    "<prompt>",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "ANTIGRAVITY_CONVERSATION_ID",
+      "BP_OPERATOR",
+      "CLAUDECODE",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CODEX_THREAD_ID",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_CHILD",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_CHILD": "0",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`lib/headless headless codex image-model 1`] = `
+{
+  "argv": [
+    "codex",
+    "exec",
+    "--skip-git-repo-check",
+    "-i",
+    "<tmp:harnery-headless>/image-1.png",
+    "--output-last-message",
+    "<tmp:harnery-headless>/last-message.txt",
+    "-m",
+    "model-x",
+    "<prompt>",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "ANTIGRAVITY_CONVERSATION_ID",
+      "BP_OPERATOR",
+      "CLAUDECODE",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CODEX_THREAD_ID",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_CHILD",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_CHILD": "0",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`lib/headless headless cursor default 1`] = `
+{
+  "argv": [
+    "cursor-agent",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "text",
+    "-f",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "ANTIGRAVITY_CONVERSATION_ID",
+      "BP_OPERATOR",
+      "CLAUDECODE",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CODEX_THREAD_ID",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_CHILD",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_CHILD": "0",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`lib/headless headless cursor image-model 1`] = `
+{
+  "argv": [
+    "cursor-agent",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "text",
+    "-f",
+    "--model",
+    "model-x",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "ANTIGRAVITY_CONVERSATION_ID",
+      "BP_OPERATOR",
+      "CLAUDECODE",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CODEX_THREAD_ID",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_CHILD",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_CHILD": "0",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`lib/headless headless antigravity default 1`] = `
+{
+  "argv": [
+    "agy",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "ANTIGRAVITY_CONVERSATION_ID",
+      "BP_OPERATOR",
+      "CLAUDECODE",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CODEX_THREAD_ID",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_CHILD",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_CHILD": "0",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`lib/headless headless antigravity image-model 1`] = `
+{
+  "argv": [
+    "agy",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--model",
+    "model-x",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "ANTIGRAVITY_CONVERSATION_ID",
+      "BP_OPERATOR",
+      "CLAUDECODE",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CODEX_THREAD_ID",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_CHILD",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_CHILD": "0",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
+
+exports[`lib/headless headless claude-code mcp-inherit 1`] = `
+{
+  "argv": [
+    "claude",
+    "-p",
+    "<prompt>",
+    "--output-format",
+    "json",
+    "--max-turns",
+    "4",
+  ],
+  "env": {
+    "keys": [
+      "ANTHROPIC_API_KEY",
+      "ANTIGRAVITY_CONVERSATION_ID",
+      "BP_OPERATOR",
+      "CLAUDECODE",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "CODEX_THREAD_ID",
+      "CURSOR_API_KEY",
+      "CURSOR_CONFIG_DIR",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "HARNERY_AGENT_NAME",
+      "HARNERY_WORKFLOW_CHILD",
+      "HOME",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PLAIN_VAR",
+      "SOME_SECRET",
+    ],
+    "markers": {
+      "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
+      "CODEX_HOME": "/home/tester/.codex-second",
+      "HARNERY_AGENT_NAME": "agent-Parent",
+      "HARNERY_WORKFLOW_CHILD": "0",
+      "HOME": "/home/tester",
+    },
+  },
+}
+`;
