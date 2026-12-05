@@ -63,7 +63,7 @@ Antigravity does not currently expose `PreCompact` or `PostCompact` hooks.
 
 ## Usage and permissions
 
-- **Accounts and quotas:** `harn devtools --tool antigravity` discovers local Antigravity ACP stores (`~/.gemini/antigravity-acp` and `~/.t3/userdata/providers/antigravity/*/antigravity-acp`) holding `antigravity-oauth-token` and queries Cloud Code Assist quota summaries. When a 1-hour Google access token expires, Harnery performs an in-memory exchange using Google's non-rotating OAuth2 refresh token without writing back to disk.
+- **Accounts and quotas:** `harn devtools --tool antigravity` discovers local Antigravity ACP stores (`~/.gemini/antigravity-acp` and `~/.t3/userdata/providers/antigravity/*/antigravity-acp`) and the standalone `agy` CLI sign-in (`~/.gemini/antigravity-cli`), each holding `antigravity-oauth-token`, and queries Cloud Code Assist quota summaries. When a 1-hour Google access token expires, Harnery performs an in-memory exchange using Google's non-rotating OAuth2 refresh token without writing back to disk.
 - **Permissions:** `harn permissions` reads `~/.gemini/antigravity-cli/settings.json` for agent mode, tool permission policy, terminal sandbox, non-workspace access, project trust, and allow/ask/deny rules.
 
 ## Diagnostics and removal

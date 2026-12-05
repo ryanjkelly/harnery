@@ -32,7 +32,7 @@ Discovery reads files only, with no network call:
 | Claude Code | `$CLAUDE_CONFIG_DIR`, `~/.claude`, every `~/.claude*` directory holding `.credentials.json`, and on macOS the Keychain item Claude Code writes (best effort). Email and account id come from the store's `.claude.json` (`~/.claude.json` for the default directory). |
 | Codex | `$CODEX_HOME`, `~/.codex`, every `~/.codex*` directory holding `auth.json`. Identity comes from the `id_token` claims and `account_id`. |
 | Cursor | The CLI's `~/.config/cursor/auth.json` (a JWT) and the IDE's `state.vscdb`. The IDE token is opaque; the user id comes from `cursorAuth/cachedScopedProfile`. |
-| Antigravity | Local Antigravity ACP stores (`~/.gemini/antigravity-acp` and `~/.t3/userdata/providers/antigravity/*/antigravity-acp`) holding `antigravity-oauth-token`. |
+| Antigravity | Local Antigravity ACP stores (`~/.gemini/antigravity-acp` and `~/.t3/userdata/providers/antigravity/*/antigravity-acp`) and the standalone `agy` CLI sign-in (`~/.gemini/antigravity-cli`), each holding `antigravity-oauth-token`. |
 | CLI Proxy API | `claude-*.json` and `codex-*.json` in `~/.cli-proxy-api` and in the `auth-dir` its `config.yaml` names. |
 
 Under WSL the same places under each `/mnt/c/Users/<name>/` are read too, but

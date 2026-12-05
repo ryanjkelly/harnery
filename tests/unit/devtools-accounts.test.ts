@@ -533,6 +533,48 @@ describe("Antigravity", () => {
     }
   }
 
+  test("discovers a standalone agy CLI sign-in and groups it with the same email's ACP store", () => {
+    seedAgy(".gemini/antigravity-cli", {
+      email: "solo@example.com",
+      accessToken: "ya29.secret-solo",
+      expiry: "2099-01-01T00:00:00Z",
+    });
+    seedAgy(".t3/userdata/providers/antigravity/inst-1/antigravity-acp", {
+      email: "a@example.com",
+      accessToken: "ya29.secret-A",
+      expiry: "2099-01-01T00:00:00Z",
+    });
+    seedAgy(".gemini/antigravity-acp", {
+      email: "a@example.com",
+      accessToken: "ya29.secret-A-dup",
+      expiry: "2099-01-01T00:00:00Z",
+    });
+
+    const stores = discoverStores({ home, now: NOW, includeHost: false, only: ["antigravity"] });
+    const solo = stores.find((s) => s.identity.email === "solo@example.com");
+    expect(solo?.storeKind).toBe("antigravity-cli");
+    expect(solo?.path).toBe(path.join(home, ".gemini", "antigravity-cli"));
+    expect(solo?.loggedIn).toBe(true);
+    expect(solo?.oauthRefresh).toBeNull();
+    expect(stores.filter((s) => s.storeKind === "antigravity-acp")).toHaveLength(2);
+
+    const groups = groupAccounts(stores);
+    expect(groups.map((g) => g.identity.email).sort()).toEqual([
+      "a@example.com",
+      "solo@example.com",
+    ]);
+
+    // A standalone sign-in alone still counts as an installed, signed-in tool.
+    removeDir(path.join(home, ".gemini", "antigravity-acp"));
+    removeDir(path.join(home, ".t3"));
+    const report = readDevtools({ home, now: NOW, only: ["antigravity"] });
+    const agy = tool(report.tools, "antigravity");
+    expect(agy.installed).toBe(true);
+    expect(agy.accounts.map((a) => a.email)).toEqual(["solo@example.com"]);
+    expect(JSON.stringify(report)).not.toContain("ya29.secret-solo");
+    expect(JSON.stringify(report)).not.toContain("rtok-live");
+  });
+
   test("discovers ACP stores, groups by email, reads live quota + plan with hub User-Agent", async () => {
     seedAgy(".t3/userdata/providers/antigravity/inst-1/antigravity-acp", {
       email: "a@example.com",

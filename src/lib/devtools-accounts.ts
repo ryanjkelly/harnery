@@ -41,6 +41,7 @@ export type StoreKind =
   | "cursor-cli"
   | "cursor-ide"
   | "antigravity-acp"
+  | "antigravity-cli"
   | "cliproxy-file";
 
 /**
@@ -556,11 +557,18 @@ function parseIsoMs(raw: string | null): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
+/**
+ * Antigravity sign-in stores: the ACP store (`~/.gemini/antigravity-acp`), each
+ * T3 Code profile's ACP store, and the standalone `agy` CLI's own sign-in
+ * (`~/.gemini/antigravity-cli`). All hold the same `antigravity-oauth-token`
+ * format; only ACP stores carry a sibling `acp_token.json`.
+ */
 function discoverAntigravity(home: string, winHomes: string[], now: number): StoreCandidate[] {
-  const dirs: string[] = [];
-  const add = (dir: string) => {
+  const dirs: { dir: string; kind: "antigravity-acp" | "antigravity-cli" }[] = [];
+  const add = (dir: string, kind: "antigravity-acp" | "antigravity-cli" = "antigravity-acp") => {
     const r = resolve(dir);
-    if (!dirs.includes(r) && existsSync(join(r, "antigravity-oauth-token"))) dirs.push(r);
+    if (dirs.some((d) => d.dir === r) || !existsSync(join(r, "antigravity-oauth-token"))) return;
+    dirs.push({ dir: r, kind });
   };
   for (const h of [home, ...winHomes]) {
     add(join(h, ".gemini", "antigravity-acp"));
@@ -568,12 +576,13 @@ function discoverAntigravity(home: string, winHomes: string[], now: number): Sto
     for (const name of safeReaddir(providersRoot).sort()) {
       add(join(providersRoot, name, "antigravity-acp"));
     }
+    add(join(h, ".gemini", "antigravity-cli"), "antigravity-cli");
   }
   if (!dirs.length) return [];
 
   const version = antigravityClientVersion(home, winHomes);
   const out: StoreCandidate[] = [];
-  for (const dir of dirs) {
+  for (const { dir, kind } of dirs) {
     const oauth = readJson<{
       token?: {
         access_token?: unknown;
@@ -619,7 +628,7 @@ function discoverAntigravity(home: string, winHomes: string[], now: number): Sto
 
     out.push({
       tool: "antigravity",
-      storeKind: "antigravity-acp",
+      storeKind: kind,
       path: dir,
       identity: {
         key: identityKey("antigravity", null, email, null, dir),
