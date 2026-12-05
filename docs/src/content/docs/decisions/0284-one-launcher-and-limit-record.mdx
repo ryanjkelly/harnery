@@ -1,0 +1,122 @@
+---
+title: "0284: One launcher and one usage-limit record for the agent CLIs"
+description: "ADR: the toolkit layer gains one launcher for the agent CLIs (per-CLI profiles, one process runner, one environment builder with a required profile) and one append-only record of the usage limits launches hit, keyed by account and pool; the run engine, the semantic layer and scheduled jobs build on them."
+---
+
+**Status:** accepted (2026-12-05) · **Scope:** `lib/agent-launch` (new), `lib/usage` (new), `lib/usage-route`, `core/run` spawners and `child-env`, `core/run/billing`, `core/adapters/profiles`, `core/semantic/adapters`, `core/schedule/launch`, `lib/headless` (removed), the usage dashboard
+
+## Context
+
+Harnery starts the agent CLIs (Claude Code, Codex, Cursor Agent, Antigravity,
+OpenCode) from several places, and each builds its own arguments, cleans the
+environment its own way and reads the reply its own way:
+
+- the `harn run` spawners in `core/run/spawn-*.ts`, with `core/run/child-env.ts`;
+- the semantic layer in `core/semantic/adapters.ts`, with its own scrub and
+  in-process timeouts;
+- scheduled jobs in `core/schedule/launch.ts`, with a closed allow-list;
+- `lib/headless`, whose `runHeadless` has no production caller.
+
+Host CLIs that embed Harnery carry further copies for one-shot children such
+as a second-opinion consult or a screenshot critique, each with its own record
+of which account hit a usage limit.
+
+The copies have drifted, and the drift is visible:
+
+- `child-env.ts` deletes every `CLAUDE*` and `CURSOR*` variable and keeps only
+  `CODEX_HOME`, so a worker started from a session on a second Claude or Cursor
+  account runs on the default account.
+- Three parsers read Antigravity's whole output as one JSON value. `agy`
+  sometimes prints a line before the envelope (observed 2026-12-05: an
+  `error:` line ahead of the JSON on an invalid model selection), which breaks
+  them.
+- The billing probe ignores `CLAUDE_CONFIG_DIR` and never looks at the
+  standalone Antigravity CLI sign-in in `~/.gemini/antigravity-cli/`.
+- Limit records keyed by folder (`claude-code:~/.claude` in one host record,
+  the absolute path in another) never match each other or the account ids the
+  usage dashboard shows.
+
+## Decision
+
+1. **Both modules live in the toolkit layer.** `lib/agent-launch` and
+   `lib/usage` are `./lib/*` exports, so a host's one-shot launcher can use
+   them without importing the coordination core (ADR 0010). The core keeps
+   the run engine, run and agent identity stamping, worker access, approvals
+   and transcripts, and the refusal to bill an API key. Routing (which tool,
+   which fallback, which substitute model) stays with each caller.
+2. **The launcher is three pieces, each usable alone.**
+   - A **CLI profile** per tool: fixed facts (binary, API-key variable,
+     effort values, install and sign-in hints, full-access arguments, vendor
+     sandbox modes), an argument builder and a reply parser, with no I/O. The
+     core's adapter catalog composes its capability claims on top of these
+     facts instead of repeating them.
+   - One **process runner** over `lib/exec`: process-group kill on timeout,
+     closed stdin, the Windows command-shim launch.
+   - One **environment builder** with a required profile and no default:
+     `workflow-child` (keeps credentials and the sign-in locators
+     `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `CURSOR_CONFIG_DIR`), `isolated`
+     (strips secrets, API keys, coordination identity, adapter session
+     variables and any prefixes the host names), and `allowlist` (named
+     variables plus the sign-in locators, never an API key). Account
+     selection is applied after the scrub. A default would let a one-shot
+     child inherit an API key and bill per token, or strip a worker of the
+     credentials it needs.
+3. **Read-only has three named kinds.** Each CLI profile declares
+   `os-sandbox` (the vendor's filesystem sandbox, Codex today),
+   `tool-restricted` (only reading tools are offered; the process could still
+   write) or `none`. Scheduled jobs admit only `os-sandbox` (ADR 0039), and a
+   run's proof records the kind that was in force.
+4. **One record of usage limits, keyed by account and pool.**
+   `~/.cache/harnery/devtools/limit-hits.jsonl` is append-only: parallel
+   children append without losing each other's lines, and expired lines are
+   ignored when read. Each line names the tool, the usage reader's account id
+   (or `<tool>:dir:<absolute path>` when no account matches), a canonical pool
+   (`account`, `fable`, `api`, `auto`, `monthly`, `gemini`, `claude-gpt`), the
+   hit and reset times, and whether the reset was stated or assumed. An
+   `account` hit stops every pool of that account and a `monthly` hit stops
+   `api` and `auto`. Room calculations treat an active hit as zero room until
+   its reset passes or a newer live reading shows room; the dashboard shows it
+   on the pool. Usage history is never rewritten.
+5. **Antigravity effort follows the CLI.** Checked live on 2026-12-05 against
+   `agy` 1.5.25: `--model <base> --effort <level>` and a full model id that
+   already ends in an effort (`gemini-4-neon-xhigh`) both work, and a full id
+   with a different `--effort` is rejected. The profile passes `--effort`
+   only when the model id carries no effort, and refuses a conflicting pair
+   before launching.
+6. **Account selection is a launch option.** An account becomes environment
+   values (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) or, for Antigravity, a private
+   temporary home holding a copy of that account's sign-in token: created
+   under `$XDG_RUNTIME_DIR` with mode `0700`, the token written `0600` in one
+   step, offered only to read-only launches without a shell, removed after the
+   run and swept at the next launch. Checked live on 2026-12-05: `agy`
+   refreshes the access token inside the copy and leaves the refresh token
+   unchanged, so the original sign-in keeps working.
+7. **Alpha cut-over.** `lib/headless` is removed; its two live helpers move to
+   `lib/agent-launch`. No aliases or dual readers are kept.
+
+## Alternatives considered
+
+- **One environment rule set.** Rejected: the run engine keeps credentials on
+  purpose, one-shot children strip them on purpose, and scheduled jobs use a
+  closed list.
+- **One read-only switch.** Rejected: it would let a scheduled job run behind
+  a tool restriction while believing it had a filesystem sandbox.
+- **The launcher in `core/run`.** Rejected: hosts' one-shot launchers would
+  have to import the coordination core, and the launcher must write into the
+  usage module, which sits in the toolkit.
+- **Limit hits in one JSON file rewritten through a temporary file.**
+  Rejected: concurrent writers still race between read and rename.
+- **Splitting the usage reader first.** Deferred: it changes nothing a person
+  sees, and the limit record needs only one new module beside it.
+
+## Consequences
+
+- A worker keeps the account it was started on.
+- Antigravity replies parse when `agy` prints a line before the envelope.
+- Every launcher honours a limit any other launcher hit for the same account
+  and pool, and the dashboard shows it.
+- Hosts delete their own environment builders and limit records and call the
+  toolkit; routing policy stays theirs.
+- The golden argument and environment tests in
+  `core/run/launch-golden.test.ts` change only where this record names a
+  change: the kept sign-in locators and the Antigravity effort rule.
