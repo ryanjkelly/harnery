@@ -256,6 +256,34 @@ describe("GET /api/file", () => {
     expect(await res.text()).toContain("decoy");
   });
 
+  test("files origin under next dev: forwarded host plus path header serves navigable HTML", async () => {
+    w("docs/page.html", "<!doctype html><script>window.__x=1</script><h1>Hi</h1>");
+    const res = rawGET(
+      req("docs/ignored.html", {
+        host: "localhost:9000",
+        headers: {
+          "x-forwarded-host": "harnery-files.localhost:9000",
+          "x-harnery-files-path": "docs/page.html",
+        },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(res.headers.get("content-security-policy")).toBeNull();
+  });
+
+  test("forwarded files host without the path header stays on the dashboard origin", async () => {
+    w("docs/page.html", "<h1>Hi</h1>");
+    const res = rawGET(
+      req("docs/page.html", {
+        host: "localhost:9000",
+        headers: { "x-forwarded-host": "harnery-files.localhost:9000" },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toStartWith("text/plain");
+  });
+
   test("HEAD returns headers only", async () => {
     const res = rawHEAD(req("docs/plans/plan.md"));
     expect(res.status).toBe(200);

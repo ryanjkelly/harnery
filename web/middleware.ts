@@ -27,6 +27,14 @@ export function middleware(req: NextRequest) {
   }
 
   if (!isFilesOriginHost(req.headers.get("host"))) {
+    // Only this middleware may set the files-origin path header. Route
+    // handlers accept it as proof of a files-origin rewrite under `next dev`,
+    // which replaces Host, so a client-sent copy is removed here.
+    if (req.headers.has(FILES_ORIGIN_HEADER)) {
+      const requestHeaders = new Headers(req.headers);
+      requestHeaders.delete(FILES_ORIGIN_HEADER);
+      return NextResponse.next({ request: { headers: requestHeaders } });
+    }
     return NextResponse.next();
   }
 

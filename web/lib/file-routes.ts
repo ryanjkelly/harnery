@@ -32,7 +32,7 @@ import {
   TEXT_ENDPOINT_MAX_LINES,
   TEXT_INLINE_CAP_BYTES,
 } from "./files";
-import { FILES_ORIGIN_HEADER, isFilesOriginHost, sandboxedRenderPath } from "./files-origin";
+import { FILES_ORIGIN_HEADER, isFilesOriginRequest, sandboxedRenderPath } from "./files-origin";
 
 /** Cap the archive bytes read into memory for listing (zip-bomb / OOM guard). */
 const ARCHIVE_MAX_BYTES = 64 * 1024 * 1024;
@@ -217,7 +217,7 @@ export function serveRawFile(
   // Files-origin middleware sets x-harnery-files-path (Host-gated). Query
   // ?path= remains the dashboard / embed path. Never accept the header on a
   // non-files Host — that would let a client smuggle a path past the URL.
-  const filesOrigin = isFilesOriginHost(req.headers.get("host"));
+  const filesOrigin = isFilesOriginRequest(req.headers);
   const pathParam =
     opts.pathOverride ??
     (filesOrigin
@@ -250,7 +250,7 @@ function serveRawResolved(
 ): Response {
   // Host is authoritative: never trust a ?filesOrigin= query (that would let
   // dashboard-origin callers opt into navigable HTML/JS and XSS themselves).
-  const filesOrigin = isFilesOriginHost(req.headers.get("host"));
+  const filesOrigin = isFilesOriginRequest(req.headers);
   const headers = baseHeaders(r, { filesOrigin, renderTree: opts.renderTree });
   const download = url.searchParams.get("download");
   const wantRender =
