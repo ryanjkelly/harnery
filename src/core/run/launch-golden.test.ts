@@ -28,11 +28,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  type HeadlessBackendName,
-  type HeadlessRequest,
-  runHeadlessOn,
-} from "../../lib/headless/index.ts";
 import type { ScheduleLaunchRequest } from "../schedule/job-types.ts";
 import { launchScheduledJob } from "../schedule/launch.ts";
 import { createSemanticAdapters } from "../semantic/adapters.ts";
@@ -377,33 +372,3 @@ describe("scheduled jobs", () => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// lib/headless (runHeadlessOn per backend)
-// ---------------------------------------------------------------------------
-
-describe("lib/headless", () => {
-  // NOTE: lib/headless passes the parent environment through unscrubbed
-  // (CLAUDECODE, CODEX_THREAD_ID, HARNERY_*, every secret); only the claude
-  // backend adds ENABLE_CLAUDEAI_MCP_SERVERS. Plan Track B deletes this module.
-  const backends: HeadlessBackendName[] = ["claude-code", "codex", "cursor", "antigravity"];
-  const modes: Record<string, Partial<HeadlessRequest>> = {
-    default: {},
-    "image-model": { images: [{ data: Buffer.from("png") }], model: "model-x" },
-  };
-  for (const backend of backends) {
-    for (const [mode, extra] of Object.entries(modes)) {
-      test(`headless ${backend} ${mode}`, async () => {
-        await runHeadlessOn(backend, { prompt: PROMPT, timeoutMs: 20_000, ...extra }).catch(
-          () => undefined,
-        );
-        expect(onlyLaunch()).toMatchSnapshot();
-      });
-    }
-  }
-  test("headless claude-code mcp-inherit", async () => {
-    await runHeadlessOn("claude-code", { prompt: PROMPT, timeoutMs: 20_000, mcp: "inherit" }).catch(
-      () => undefined,
-    );
-    expect(onlyLaunch()).toMatchSnapshot();
-  });
-});
