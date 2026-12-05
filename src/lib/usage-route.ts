@@ -311,14 +311,36 @@ function routeAccount(tool: DevtoolName, a: AccountUsage): RouteAccount {
     plan: a.plan,
     loggedIn: a.loggedIn,
     stores: a.stores.map((s) => s.path),
-    quota:
-      a.quota?.map((q) => ({
-        window: q.window,
-        usedPercent: q.usedPercent,
-        resetsAt: q.resetsAt,
-      })) ?? null,
+    quota: routeQuota(a),
     stale: a.stale,
   };
+}
+
+/**
+ * Cursor reports its limits as billing-cycle usage, not quota windows. They
+ * become three windows: `monthly` (all included usage), `monthly · API`
+ * (named models such as Gemini or Grok) and `monthly · Auto` (Cursor's own
+ * models), each resetting at the cycle end.
+ */
+export const CURSOR_API_WINDOW = "monthly · API";
+export const CURSOR_AUTO_WINDOW = "monthly · Auto";
+
+function routeQuota(a: AccountUsage): QuotaWindow[] | null {
+  const out: QuotaWindow[] =
+    a.quota?.map((q) => ({ window: q.window, usedPercent: q.usedPercent, resetsAt: q.resetsAt })) ??
+    [];
+  const u = a.usage;
+  if (u) {
+    const cycle: [string, number | null][] = [
+      ["monthly", u.totalPercentUsed],
+      [CURSOR_API_WINDOW, u.apiPercentUsed],
+      [CURSOR_AUTO_WINDOW, u.firstPartyPercentUsed],
+    ];
+    for (const [window, usedPercent] of cycle) {
+      if (usedPercent != null) out.push({ window, usedPercent, resetsAt: u.cycleEnd });
+    }
+  }
+  return a.quota === null && out.length === 0 ? null : out;
 }
 
 /**

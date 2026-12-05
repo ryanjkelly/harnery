@@ -14,6 +14,7 @@ import {
   type RouteInstance,
   readRouteSnapshot,
   readT3Instances,
+  routeAccountsOf,
   routeSnapshotPath,
   scopeMatchesModel,
   windowDurationMs,
@@ -527,5 +528,42 @@ describe("loadRouteAccounts", () => {
     writeRouteSnapshot(report("2026-01-01T00:00:00Z"), home);
     const old = await loadRouteAccounts({ tool: "codex", home, now: NOW, readLive: fail });
     expect(old?.map((a) => a.id)).toEqual(["c1"]);
+  });
+});
+
+describe("Cursor limits", () => {
+  test("billing-cycle usage becomes monthly, API and Auto windows", () => {
+    const report = {
+      generatedAt: "2026-12-05T06:00:00Z",
+      tools: [
+        {
+          tool: "cursor",
+          accounts: [
+            {
+              id: "cursor:u1",
+              email: "u1@example.com",
+              plan: "pro",
+              loggedIn: true,
+              stores: [{ path: "/h/.config/cursor/auth.json" }],
+              quota: null,
+              usage: {
+                cycleStart: null,
+                cycleEnd: "2026-12-09T13:00:00Z",
+                totalPercentUsed: 21,
+                apiPercentUsed: 100,
+                firstPartyPercentUsed: 13,
+                includedLimitCents: 7000,
+              },
+              stale: false,
+            },
+          ],
+        },
+      ],
+    } as unknown as DevtoolsReport;
+    expect(routeAccountsOf(report)[0]?.quota).toEqual([
+      { window: "monthly", usedPercent: 21, resetsAt: "2026-12-09T13:00:00Z" },
+      { window: "monthly · API", usedPercent: 100, resetsAt: "2026-12-09T13:00:00Z" },
+      { window: "monthly · Auto", usedPercent: 13, resetsAt: "2026-12-09T13:00:00Z" },
+    ]);
   });
 });
