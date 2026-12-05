@@ -1,10 +1,21 @@
-import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import type { TSchema } from "@sinclair/typebox";
-import { whichBin } from "../../lib/headless/index.ts";
+import {
+  antigravityProfile,
+  buildAgentEnv,
+  type CliProfile,
+  type CliReply,
+  claudeProfile,
+  codexProfile,
+  cursorProfile,
+  type LaunchRequest,
+  lastJsonObject,
+  type RawRun,
+  runAgent,
+  whichBin,
+} from "../../lib/agent-launch/index.ts";
 import {
   type SemanticHarness,
   SemanticModelReplyV2Schema,
@@ -18,9 +29,17 @@ import {
   unreportedSemanticUsage,
 } from "./usage.ts";
 
-const execFileAsync = promisify(execFile);
+/** Combined stdout and stderr past this stops the reader's process group. */
 const MAX_OUTPUT_BYTES = 512 * 1024;
 const DEFAULT_TIMEOUT_MS = 90_000;
+
+/** The CLI profile (lib/agent-launch) that checks each reader's process outcome and reply. */
+const READER_PROFILES: Record<SemanticHarness, CliProfile> = {
+  "claude-code": claudeProfile,
+  codex: codexProfile,
+  cursor: cursorProfile,
+  antigravity: antigravityProfile,
+};
 
 export interface SemanticAdapterSuccess {
   ok: true;
@@ -115,6 +134,17 @@ function createAdapter(route: SemanticReaderRoute): SemanticAdapter {
   };
 }
 
+/**
+ * The environment a semantic reader starts with: the `isolated` profile, so
+ * the child carries no API key, secret, coordination identity or adapter
+ * session variable and can bill only its stored subscription sign-in.
+ */
+export function semanticReaderEnv(
+  source: Readonly<Record<string, string | undefined>> = process.env,
+): Record<string, string> {
+  return buildAgentEnv({ profile: "isolated", source, set: { HARNERY_WORKFLOW_CHILD: "1" } });
+}
+
 async function invokeRoute(
   route: SemanticReaderRoute,
   prompt: string,
@@ -123,21 +153,39 @@ async function invokeRoute(
 ): Promise<SemanticAdapterResult> {
   const dir = mkdtempSync(join(tmpdir(), "harnery-semantic-"));
   const started = Date.now();
+  const requested = {
+    resolved_model_id: route.invocation_model_id,
+    model_attestation: "requested-only" as const,
+  };
   try {
-    const invocation = buildInvocation(route, prompt, dir, responseSchema);
-    const pending = execFileAsync(route.binary, invocation.args, {
-      windowsHide: true,
+    const invocation = buildSemanticInvocation(route, prompt, dir, responseSchema, timeoutMs);
+    const raw = await runAgent(invocation.argv, {
       cwd: dir,
-      env: semanticChildEnv(),
-      timeout: timeoutMs,
-      maxBuffer: MAX_OUTPUT_BYTES,
+      env: semanticReaderEnv(),
+      timeoutMs,
+      maxOutputBytes: MAX_OUTPUT_BYTES,
+      ...(invocation.outputFile ? { outputFile: invocation.outputFile } : {}),
     });
-    pending.child.stdin?.end();
-    const { stdout } = await pending;
-    const outputFileText = invocation.outputFile
-      ? readFileSync(invocation.outputFile, "utf8")
-      : undefined;
-    const parsed = parseSemanticHarnessOutput(route.harness, stdout, outputFileText);
+    if (raw.spawnErrno === "ENOENT") {
+      return {
+        ok: false,
+        reason_code: "harness_unavailable",
+        duration_ms: Date.now() - started,
+        usage: unreportedSemanticUsage(),
+      };
+    }
+    const reply = READER_PROFILES[route.harness].parseReply(raw);
+    const failure = semanticReplyFailure(route.harness, raw, reply);
+    if (failure) {
+      return {
+        ok: false,
+        reason_code: classifySemanticFailure(failure),
+        ...requested,
+        duration_ms: Date.now() - started,
+        usage: unreportedSemanticUsage(),
+      };
+    }
+    const parsed = parseSemanticHarnessOutput(route.harness, raw.stdout, raw.outputFileText);
     if (!parsed.text.trim()) throw new Error("empty semantic response");
     if (
       parsed.executedModelId &&
@@ -164,9 +212,8 @@ async function invokeRoute(
   } catch (error) {
     return {
       ok: false,
-      reason_code: classifyFailure(error),
-      resolved_model_id: route.invocation_model_id,
-      model_attestation: "requested-only",
+      reason_code: classifySemanticFailure((error as Error).message ?? String(error)),
+      ...requested,
       duration_ms: Date.now() - started,
       usage: unreportedSemanticUsage(),
     };
@@ -175,81 +222,87 @@ async function invokeRoute(
   }
 }
 
-function buildInvocation(
+/**
+ * The failure text for a reader's run, or undefined when it answered.
+ *
+ * The CLI profile's reply parser decides, with one exception: Codex and
+ * Cursor Agent exit 0 after printing a usage-limit notice, so their parsers
+ * treat limit wording in a clean exit as a failure. A semantic reply
+ * summarises agent activity and can quote that wording itself, so a clean
+ * exit whose reply is a JSON object is an answer, not a notice.
+ */
+export function semanticReplyFailure(
+  harness: SemanticHarness,
+  raw: RawRun,
+  reply: CliReply,
+): string | undefined {
+  if (reply.ok) return undefined;
+  if (reply.limit && raw.exitCode === 0 && !raw.timedOut) {
+    const text = parseSemanticHarnessOutput(harness, raw.stdout, raw.outputFileText).text;
+    if (lastJsonObject(text)) return undefined;
+  }
+  return reply.error ?? "the reader returned no answer";
+}
+
+/**
+ * The argv for one reader. Claude Code, Codex and Antigravity use their CLI
+ * profile's lean launch. Cursor Agent keeps its own argv: the reader needs
+ * `stream-json` output, whose init event attests the executed model and whose
+ * result event carries token usage.
+ */
+export function buildSemanticInvocation(
   route: SemanticReaderRoute,
   prompt: string,
   dir: string,
   responseSchema: TSchema,
-): { args: string[]; outputFile?: string } {
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): { argv: string[]; outputFile?: string } {
+  const base: LaunchRequest = {
+    cli: route.harness,
+    prompt,
+    cwd: dir,
+    model: route.invocation_model_id,
+    timeoutMs,
+    lean: true,
+  };
+  const jsonSchema = responseSchema as unknown as Record<string, unknown>;
   if (route.harness === "claude-code") {
     return {
-      args: [
-        "-p",
-        prompt,
-        "--output-format",
-        "json",
-        "--json-schema",
-        JSON.stringify(responseSchema),
-        "--model",
-        route.invocation_model_id,
-        "--effort",
-        "low",
-        "--max-turns",
-        "1",
-        "--tools",
-        "",
-        "--strict-mcp-config",
-        "--mcp-config",
-        '{"mcpServers":{}}',
-        "--safe-mode",
-        "--no-session-persistence",
-      ],
+      argv: claudeProfile.buildArgv({
+        ...base,
+        effort: "low",
+        maxTurns: 1,
+        mcp: "none",
+        jsonSchema,
+        extraArgs: ["--safe-mode"],
+      }),
     };
   }
   if (route.harness === "codex") {
     const outputFile = join(dir, "last-message.json");
     return {
       outputFile,
-      args: [
-        "exec",
-        "--model",
-        route.invocation_model_id,
-        "--sandbox",
-        "read-only",
-        "--skip-git-repo-check",
-        "--ephemeral",
-        "--ignore-user-config",
-        "--ignore-rules",
-        "--json",
-        "--output-last-message",
+      argv: codexProfile.buildArgv({
+        ...base,
+        readOnly: true,
         outputFile,
-        "--cd",
-        dir,
-        prompt,
-      ],
+        extraArgs: ["--json", "--cd", dir],
+      }),
     };
   }
   if (route.harness === "antigravity") {
     return {
-      args: [
-        "-p",
-        prompt,
-        "--output-format",
-        "json",
-        "--json-schema",
-        JSON.stringify(responseSchema),
-        "--model",
-        route.invocation_model_id,
-        "--effort",
-        "low",
-        "--mode",
-        "plan",
-        "--disable-slash-commands",
-      ],
+      argv: antigravityProfile.buildArgv({
+        ...base,
+        effort: "low",
+        jsonSchema,
+        extraArgs: ["--mode", "plan"],
+      }),
     };
   }
   return {
-    args: [
+    argv: [
+      route.binary,
       "-p",
       prompt,
       "--output-format",
@@ -365,42 +418,42 @@ function parseCursorOutput(stdout: string): ParsedSemanticHarnessOutput {
 }
 
 function parseAntigravityOutput(stdout: string): ParsedSemanticHarnessOutput {
-  try {
-    const envelope = JSON.parse(stdout) as {
-      status?: unknown;
-      error?: unknown;
-      response?: unknown;
-      structured_output?: unknown;
-      model?: unknown;
-      usage?: unknown;
-    };
-    const failedStatus =
-      typeof envelope.status === "string" &&
-      envelope.status.length > 0 &&
-      envelope.status !== "SUCCESS";
-    if (failedStatus || (typeof envelope.error === "string" && envelope.error.length > 0)) {
-      throw new Error(
-        typeof envelope.error === "string" && envelope.error.length > 0
-          ? envelope.error
-          : `harness returned status ${String(envelope.status)}`,
-      );
-    }
-    const structured = envelope.structured_output;
-    const usage = parseAntigravityUsage(envelope.usage);
-    return {
-      text:
-        structured !== undefined
-          ? JSON.stringify(structured)
-          : typeof envelope.response === "string"
-            ? envelope.response
-            : "",
-      ...(typeof envelope.model === "string" ? { executedModelId: envelope.model } : {}),
-      ...(usage ? { usage } : {}),
-    };
-  } catch (error) {
-    if (error instanceof SyntaxError) return { text: stdout };
-    throw error;
+  // agy can print a notice line ahead of its JSON envelope, so read the last
+  // JSON object rather than the whole output.
+  const envelope = lastJsonObject(stdout) as
+    | {
+        status?: unknown;
+        error?: unknown;
+        response?: unknown;
+        structured_output?: unknown;
+        model?: unknown;
+        usage?: unknown;
+      }
+    | undefined;
+  if (!envelope) return { text: stdout };
+  const failedStatus =
+    typeof envelope.status === "string" &&
+    envelope.status.length > 0 &&
+    envelope.status !== "SUCCESS";
+  if (failedStatus || (typeof envelope.error === "string" && envelope.error.length > 0)) {
+    throw new Error(
+      typeof envelope.error === "string" && envelope.error.length > 0
+        ? envelope.error
+        : `harness returned status ${String(envelope.status)}`,
+    );
   }
+  const structured = envelope.structured_output;
+  const usage = parseAntigravityUsage(envelope.usage);
+  return {
+    text:
+      structured !== undefined
+        ? JSON.stringify(structured)
+        : typeof envelope.response === "string"
+          ? envelope.response
+          : "",
+    ...(typeof envelope.model === "string" ? { executedModelId: envelope.model } : {}),
+    ...(usage ? { usage } : {}),
+  };
 }
 
 function parseAntigravityUsage(value: unknown): SemanticUsageReceiptV1 | undefined {
@@ -502,30 +555,9 @@ function modelIdsMatch(attested: string, requested: string): boolean {
   return normalize(attested) === normalize(requested);
 }
 
-function semanticChildEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (
-      key.startsWith("HARNERY_") ||
-      key === "CODEX_THREAD_ID" ||
-      key === "CLAUDECODE" ||
-      key.startsWith("ANTIGRAVITY")
-    ) {
-      delete env[key];
-    }
-  }
-  return env;
-}
-
-function classifyFailure(error: unknown): SemanticAdapterFailure["reason_code"] {
-  const value = error as NodeJS.ErrnoException;
-  if (value.code === "ENOENT") return "harness_unavailable";
-  const message = value.message ?? String(error);
+function classifySemanticFailure(message: string): SemanticAdapterFailure["reason_code"] {
   if (/auth|login|credential|unauthorized|forbidden/i.test(message)) {
     return "authentication_unavailable";
-  }
-  if (/model.*(?:not found|unknown|unavailable|unsupported)|invalid.*model/i.test(message)) {
-    return "model_unavailable";
   }
   return "model_unavailable";
 }

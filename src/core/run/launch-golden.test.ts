@@ -298,8 +298,11 @@ describe("workflow spawners", () => {
 // ---------------------------------------------------------------------------
 
 describe("semantic adapters", () => {
-  // NOTE: the semantic scrub removes only HARNERY_*, CODEX_THREAD_ID, CLAUDECODE
-  // and ANTIGRAVITY*; API keys and other secrets reach the child today.
+  // The semantic layer launches through lib/agent-launch with the `isolated`
+  // environment: no API key, secret, HARNERY_* identity or adapter session
+  // variable reaches the child; only HARNERY_WORKFLOW_CHILD=1 is set.
+  // Claude Code, Codex and Antigravity use their CLI profile's lean argv;
+  // Cursor Agent keeps its own (stream-json).
   const harnesses: SemanticHarness[] = ["claude-code", "codex", "cursor", "antigravity"];
   for (const harness of harnesses) {
     test(`semantic ${harness} default`, async () => {

@@ -22,9 +22,9 @@ import {
   probeBilling,
 } from "../../lib/agent-launch/billing.ts";
 import { buildAgentEnv } from "../../lib/agent-launch/env.ts";
-import { builtinAdapterProfile } from "../adapters/profiles.ts";
+import { CLI_PROFILES } from "../../lib/agent-launch/index.ts";
+import type { CliProfile } from "../../lib/agent-launch/types.ts";
 import { createBuiltinAdapterRegistry } from "../adapters/registry.ts";
-import type { AdapterProfile } from "../adapters/types.ts";
 import type { ChildEnvAllowList } from "../run/child-env.ts";
 import type { Spawner, SpawnResult } from "../run/types.ts";
 import { stateDirMode } from "../storage/modes.ts";
@@ -75,8 +75,11 @@ export interface ScheduleLaunchDeps {
   runGather?: typeof runScheduleGather;
   /** The spawner for an adapter id; defaults to the built-in adapter registry. */
   spawnerFor?: (adapter: string) => Spawner | undefined;
-  /** The adapter's profile; defaults to `builtinAdapterProfile`. */
-  profileFor?: (adapter: string) => AdapterProfile | undefined;
+  /**
+   * The adapter's CLI profile (`lib/agent-launch`), whose `facts.readOnly`
+   * decides admission; defaults to the built-in CLI profiles.
+   */
+  cliProfileFor?: (adapter: string) => CliProfile | undefined;
   /**
    * Defaults to `probeBilling` over the closed environment the child will
    * actually receive, so an exported key the child never sees does not count.
@@ -89,6 +92,31 @@ export interface ScheduleLaunchDeps {
 
 function defaultSpawnerFor(adapter: string): Spawner | undefined {
   return createBuiltinAdapterRegistry().get(adapter)?.spawn;
+}
+
+function defaultCliProfileFor(adapter: string): CliProfile | undefined {
+  return Object.hasOwn(CLI_PROFILES, adapter)
+    ? CLI_PROFILES[adapter as keyof typeof CLI_PROFILES]
+    : undefined;
+}
+
+/**
+ * Why a CLI cannot run a scheduled job's agent, or null when it can. A
+ * scheduled agent reads untrusted gathered text, so only a CLI whose
+ * read-only mode is the vendor's own filesystem sandbox (`os-sandbox`) is
+ * admitted (ADR 0039, ADR 0284). A `tool-restricted` CLI only withholds
+ * writing tools from the model; its process could still write.
+ */
+export function scheduleReadOnlyRefusal(
+  adapter: string,
+  profile: CliProfile | undefined,
+): string | null {
+  if (!profile) return `adapter cannot enforce read-only: ${adapter} has no CLI profile`;
+  const kind = profile.facts.readOnly;
+  if (kind === "os-sandbox") return null;
+  return kind === "tool-restricted"
+    ? `adapter cannot enforce read-only: ${adapter} only restricts its tools (read-only kind tool-restricted); scheduled jobs need an OS sandbox (os-sandbox)`
+    : `adapter cannot enforce read-only: ${adapter} has no read-only mode; scheduled jobs need an OS sandbox (os-sandbox)`;
 }
 
 /**
@@ -209,10 +237,11 @@ async function runAgent(
 ): Promise<AgentRun> {
   const now = deps.now ?? Date.now;
   const adapter = agent.adapter;
-  const profile = (deps.profileFor ?? builtinAdapterProfile)(adapter);
-  if (!profile?.sandboxProjection?.modes["read-only"]) {
-    return refused(adapter, `adapter cannot enforce read-only: ${adapter}`);
-  }
+  const readOnly = scheduleReadOnlyRefusal(
+    adapter,
+    (deps.cliProfileFor ?? defaultCliProfileFor)(adapter),
+  );
+  if (readOnly) return refused(adapter, readOnly);
   if (now() >= deadlineAtMs) return refused(adapter, "deadline passed before the agent started");
   const childEnv = scheduleAgentChildEnv(deps.env ?? process.env);
   const prober: BillingProber =

@@ -1338,40 +1338,40 @@ exports[`semantic adapters semantic claude-code default 1`] = `
     "json",
     "--json-schema",
     "{"additionalProperties":false,"type":"object","required":["schema_version","generation_id","evidence_digest","meaning"],"properties":{"schema_version":{"const":2,"type":"number"},"generation_id":{"pattern":"^gen_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"},"evidence_digest":{"pattern":"^sha256:[a-f0-9]{64}$","type":"string"},"meaning":{"additionalProperties":false,"type":"object","required":["headline","summary","phase"],"properties":{"headline":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":60,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"summary":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":240,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"phase":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"anyOf":[{"const":"orienting","type":"string"},{"const":"researching","type":"string"},{"const":"planning","type":"string"},{"const":"implementing","type":"string"},{"const":"verifying","type":"string"},{"const":"coordinating","type":"string"},{"const":"waiting","type":"string"},{"const":"recovering","type":"string"},{"const":"wrapping-up","type":"string"},{"const":"unknown","type":"string"}]},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"expression_cue":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"anyOf":[{"const":"focused","type":"string"},{"const":"curious","type":"string"},{"const":"deliberating","type":"string"},{"const":"investigating","type":"string"},{"const":"building","type":"string"},{"const":"coordinating","type":"string"},{"const":"planning","type":"string"},{"const":"verifying","type":"string"},{"const":"weighing","type":"string"},{"const":"wrapping-up","type":"string"}]},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"purpose":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":180,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"recent_result":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":180,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"attention":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":180,"type":"string"},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"next_step":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"minLength":1,"maxLength":180,"type":"string"},"basis":{"const":"prediction","type":"string"},"confidence":{"const":"low","type":"string"},"evidence_event_ids":{"minItems":1,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}},"tags":{"additionalProperties":false,"type":"object","required":["value","basis","confidence","evidence_event_ids"],"properties":{"value":{"maxItems":8,"uniqueItems":true,"type":"array","items":{"anyOf":[{"const":"research","type":"string"},{"const":"planning","type":"string"},{"const":"implementation","type":"string"},{"const":"verification","type":"string"},{"const":"coordination","type":"string"},{"const":"waiting","type":"string"},{"const":"recovery","type":"string"},{"const":"delivery","type":"string"},{"const":"documentation","type":"string"},{"const":"infrastructure","type":"string"}]}},"basis":{"const":"model-synthesis","type":"string"},"confidence":{"anyOf":[{"const":"high","type":"string"},{"const":"medium","type":"string"},{"const":"low","type":"string"}]},"evidence_event_ids":{"minItems":0,"maxItems":16,"uniqueItems":true,"type":"array","items":{"pattern":"^evt_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","type":"string"}}}}}}}}",
+    "--max-turns",
+    "1",
     "--model",
     "claude-haiku-4-5-20251001",
     "--effort",
     "low",
-    "--max-turns",
-    "1",
     "--tools",
     "",
+    "--setting-sources",
+    "",
+    "--disable-slash-commands",
+    "--no-session-persistence",
     "--strict-mcp-config",
     "--mcp-config",
     "{"mcpServers":{}}",
     "--safe-mode",
-    "--no-session-persistence",
   ],
   "env": {
     "keys": [
-      "ANTHROPIC_API_KEY",
       "BP_OPERATOR",
-      "CLAUDE_CODE_ENTRYPOINT",
       "CLAUDE_CONFIG_DIR",
       "CODEX_HOME",
-      "CURSOR_API_KEY",
       "CURSOR_CONFIG_DIR",
-      "GEMINI_API_KEY",
-      "GITHUB_TOKEN",
+      "ENABLE_CLAUDEAI_MCP_SERVERS",
+      "HARNERY_WORKFLOW_CHILD",
       "HOME",
-      "OPENAI_API_KEY",
       "PATH",
       "PLAIN_VAR",
-      "SOME_SECRET",
     ],
     "markers": {
       "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
       "CODEX_HOME": "/home/tester/.codex-second",
+      "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+      "HARNERY_WORKFLOW_CHILD": "1",
       "HOME": "/home/tester",
     },
   },
@@ -1383,41 +1383,38 @@ exports[`semantic adapters semantic codex default 1`] = `
   "argv": [
     "codex",
     "exec",
-    "--model",
-    "gpt-5.6-luna",
+    "<prompt>",
+    "--output-last-message",
+    "<tmp:harnery-semantic>/last-message.json",
+    "--skip-git-repo-check",
     "--sandbox",
     "read-only",
-    "--skip-git-repo-check",
     "--ephemeral",
     "--ignore-user-config",
     "--ignore-rules",
+    "--model",
+    "gpt-5.6-luna",
     "--json",
-    "--output-last-message",
-    "<tmp:harnery-semantic>/last-message.json",
     "--cd",
     "<tmp:harnery-semantic>",
-    "<prompt>",
   ],
   "env": {
     "keys": [
-      "ANTHROPIC_API_KEY",
       "BP_OPERATOR",
-      "CLAUDE_CODE_ENTRYPOINT",
       "CLAUDE_CONFIG_DIR",
       "CODEX_HOME",
-      "CURSOR_API_KEY",
       "CURSOR_CONFIG_DIR",
-      "GEMINI_API_KEY",
-      "GITHUB_TOKEN",
+      "ENABLE_CLAUDEAI_MCP_SERVERS",
+      "HARNERY_WORKFLOW_CHILD",
       "HOME",
-      "OPENAI_API_KEY",
       "PATH",
       "PLAIN_VAR",
-      "SOME_SECRET",
     ],
     "markers": {
       "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
       "CODEX_HOME": "/home/tester/.codex-second",
+      "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+      "HARNERY_WORKFLOW_CHILD": "1",
       "HOME": "/home/tester",
     },
   },
@@ -1442,24 +1439,21 @@ exports[`semantic adapters semantic cursor default 1`] = `
   ],
   "env": {
     "keys": [
-      "ANTHROPIC_API_KEY",
       "BP_OPERATOR",
-      "CLAUDE_CODE_ENTRYPOINT",
       "CLAUDE_CONFIG_DIR",
       "CODEX_HOME",
-      "CURSOR_API_KEY",
       "CURSOR_CONFIG_DIR",
-      "GEMINI_API_KEY",
-      "GITHUB_TOKEN",
+      "ENABLE_CLAUDEAI_MCP_SERVERS",
+      "HARNERY_WORKFLOW_CHILD",
       "HOME",
-      "OPENAI_API_KEY",
       "PATH",
       "PLAIN_VAR",
-      "SOME_SECRET",
     ],
     "markers": {
       "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
       "CODEX_HOME": "/home/tester/.codex-second",
+      "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+      "HARNERY_WORKFLOW_CHILD": "1",
       "HOME": "/home/tester",
     },
   },
@@ -1480,30 +1474,27 @@ exports[`semantic adapters semantic antigravity default 1`] = `
     "gemini-4-hydrogen",
     "--effort",
     "low",
+    "--disable-slash-commands",
     "--mode",
     "plan",
-    "--disable-slash-commands",
   ],
   "env": {
     "keys": [
-      "ANTHROPIC_API_KEY",
       "BP_OPERATOR",
-      "CLAUDE_CODE_ENTRYPOINT",
       "CLAUDE_CONFIG_DIR",
       "CODEX_HOME",
-      "CURSOR_API_KEY",
       "CURSOR_CONFIG_DIR",
-      "GEMINI_API_KEY",
-      "GITHUB_TOKEN",
+      "ENABLE_CLAUDEAI_MCP_SERVERS",
+      "HARNERY_WORKFLOW_CHILD",
       "HOME",
-      "OPENAI_API_KEY",
       "PATH",
       "PLAIN_VAR",
-      "SOME_SECRET",
     ],
     "markers": {
       "CLAUDE_CONFIG_DIR": "/home/tester/.claude-second",
       "CODEX_HOME": "/home/tester/.codex-second",
+      "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+      "HARNERY_WORKFLOW_CHILD": "1",
       "HOME": "/home/tester",
     },
   },
@@ -1544,25 +1535,25 @@ exports[`scheduled jobs schedule codex agent 1`] = `
 
 exports[`scheduled jobs schedule claude-code agent 1`] = `
 {
-  "refused": "adapter cannot enforce read-only: claude-code",
+  "refused": "adapter cannot enforce read-only: claude-code only restricts its tools (read-only kind tool-restricted); scheduled jobs need an OS sandbox (os-sandbox)",
 }
 `;
 
 exports[`scheduled jobs schedule cursor agent 1`] = `
 {
-  "refused": "adapter cannot enforce read-only: cursor",
+  "refused": "adapter cannot enforce read-only: cursor only restricts its tools (read-only kind tool-restricted); scheduled jobs need an OS sandbox (os-sandbox)",
 }
 `;
 
 exports[`scheduled jobs schedule antigravity agent 1`] = `
 {
-  "refused": "adapter cannot enforce read-only: antigravity",
+  "refused": "adapter cannot enforce read-only: antigravity only restricts its tools (read-only kind tool-restricted); scheduled jobs need an OS sandbox (os-sandbox)",
 }
 `;
 
 exports[`scheduled jobs schedule opencode agent 1`] = `
 {
-  "refused": "adapter cannot enforce read-only: opencode",
+  "refused": "adapter cannot enforce read-only: opencode has no read-only mode; scheduled jobs need an OS sandbox (os-sandbox)",
 }
 `;
 

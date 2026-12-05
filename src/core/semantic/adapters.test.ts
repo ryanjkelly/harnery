@@ -1,7 +1,14 @@
-import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseSemanticHarnessOutput } from "./adapters.ts";
+import type { CliReply, RawRun } from "../../lib/agent-launch/index.ts";
+import {
+  createSemanticAdapters,
+  parseSemanticHarnessOutput,
+  semanticReaderEnv,
+  semanticReplyFailure,
+} from "./adapters.ts";
 
 const FIXTURES = join(import.meta.dir, "../../../tests/fixtures/semantic");
 
@@ -87,5 +94,126 @@ describe("semantic harness usage parsing", () => {
         total_tokens: { value: 10876, provenance: "native" },
       },
     });
+  });
+});
+
+describe("semantic reader launch", () => {
+  test("the reader environment carries no API key, secret or coordination identity", () => {
+    const env = semanticReaderEnv({
+      HOME: "/home/tester",
+      PATH: "/usr/bin",
+      ANTHROPIC_API_KEY: "k",
+      OPENAI_API_KEY: "k",
+      GEMINI_API_KEY: "k",
+      CURSOR_API_KEY: "k",
+      GITHUB_TOKEN: "t",
+      HARNERY_AGENT_NAME: "agent-Parent",
+      CLAUDECODE: "1",
+      CODEX_THREAD_ID: "thread",
+      ANTIGRAVITY_CONVERSATION_ID: "conv",
+      CLAUDE_CONFIG_DIR: "/home/tester/.claude-second",
+    });
+    expect(env).toEqual({
+      HOME: "/home/tester",
+      PATH: "/usr/bin",
+      CLAUDE_CONFIG_DIR: "/home/tester/.claude-second",
+      ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+      HARNERY_WORKFLOW_CHILD: "1",
+    });
+  });
+
+  const raw = (over: Partial<RawRun> = {}): RawRun => ({
+    stdout: "",
+    stderr: "",
+    exitCode: 0,
+    timedOut: false,
+    durationMs: 1,
+    ...over,
+  });
+  const limitReply: CliReply = {
+    ok: false,
+    text: "",
+    error: "codex hit a usage limit: usage limit reached",
+    limit: { summary: "usage limit reached", resetsAt: null, resetEstimated: true },
+  };
+
+  test("a clean exit whose JSON reply quotes limit wording is an answer", () => {
+    const answer = '{"schema_version":2,"meaning":"the agent said usage limit reached"}';
+    expect(
+      semanticReplyFailure("codex", raw({ outputFileText: answer }), limitReply),
+    ).toBeUndefined();
+  });
+
+  test("a clean exit whose reply is only a limit notice is a failure", () => {
+    expect(
+      semanticReplyFailure("codex", raw({ outputFileText: "usage limit reached" }), limitReply),
+    ).toContain("usage limit");
+  });
+
+  test("a failed reply keeps the profile's error", () => {
+    expect(
+      semanticReplyFailure("claude-code", raw({ exitCode: 1 }), {
+        ok: false,
+        text: "",
+        error: "claude exited 1: not logged in",
+      }),
+    ).toBe("claude exited 1: not logged in");
+  });
+
+  test("Antigravity's envelope parses after a notice line", () => {
+    const parsed = parseSemanticHarnessOutput(
+      "antigravity",
+      'error: a notice ahead of the envelope\n{"status":"SUCCESS","structured_output":{"ok":true}}',
+    );
+    expect(JSON.parse(parsed.text)).toEqual({ ok: true });
+  });
+});
+
+describe("semantic reader process", () => {
+  let dir: string;
+  let savedPath: string | undefined;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "semantic-adapter-"));
+    savedPath = process.env.PATH;
+    process.env.PATH = `${dir}:/usr/bin:/bin`;
+  });
+
+  afterEach(() => {
+    process.env.PATH = savedPath;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function fakeBin(name: string, body: string): void {
+    writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(dir, name), 0o755);
+  }
+
+  test("a timeout stops the reader and everything it started", async () => {
+    const marker = join(dir, "grandchild-ran");
+    fakeBin("claude", `(sleep 2; touch "${marker}") &\nsleep 30`);
+    const started = Date.now();
+    const result = await createSemanticAdapters()["claude-code"].invoke("p", 300);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason_code).toBe("model_unavailable");
+    expect(Date.now() - started).toBeLessThan(10_000);
+    await Bun.sleep(2_500);
+    expect(() => readFileSync(marker)).toThrow();
+  }, 20_000);
+
+  test("Antigravity answers after a notice line on stdout", async () => {
+    fakeBin(
+      "agy",
+      `echo "error: a notice ahead of the envelope"\necho '{"status":"SUCCESS","structured_output":{"schema_version":2}}'`,
+    );
+    const result = await createSemanticAdapters().antigravity.invoke("p", 5_000);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(JSON.parse(result.text)).toEqual({ schema_version: 2 });
+  });
+
+  test("a reader that reports a sign-in failure is authentication_unavailable", async () => {
+    fakeBin("claude", `echo "Not logged in: please run /login" >&2\nexit 1`);
+    const result = await createSemanticAdapters()["claude-code"].invoke("p", 5_000);
+    expect(result).toMatchObject({ ok: false, reason_code: "authentication_unavailable" });
   });
 });

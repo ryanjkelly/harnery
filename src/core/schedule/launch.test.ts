@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import type { BillingProbe } from "../../lib/agent-launch/billing.ts";
-import { builtinAdapterProfile } from "../adapters/profiles.ts";
+import { CLI_PROFILES, claudeProfile, codexProfile } from "../../lib/agent-launch/index.ts";
 import type { SpawnRequest, SpawnResult } from "../run/types.ts";
 import type { runScheduleGather } from "./gather.ts";
 import {
@@ -26,6 +26,7 @@ import {
   SCHEDULE_EVIDENCE_PREAMBLE,
   SCHEDULE_EVIDENCE_TOTAL_BYTES,
   type ScheduleLaunchDeps,
+  scheduleReadOnlyRefusal,
 } from "./launch.ts";
 import { scheduleRunsDir } from "./paths.ts";
 
@@ -301,37 +302,48 @@ describe("refusals launch nothing and fail the run", () => {
     return record.agent?.error ?? "";
   }
 
-  test("an adapter with no profile", async () => {
-    expect(await refusedWith({ profileFor: () => undefined })).toContain(
+  test("an adapter with no CLI profile", async () => {
+    expect(await refusedWith({ cliProfileFor: () => undefined })).toContain(
       "adapter cannot enforce read-only",
     );
   });
 
-  test("an adapter whose read-only mode is null", async () => {
-    const codex = builtinAdapterProfile("codex");
-    if (!codex?.sandboxProjection) throw new Error("codex profile changed");
+  test("a CLI with no read-only mode", async () => {
     const profile = {
-      ...codex,
-      sandboxProjection: {
-        ...codex.sandboxProjection,
-        modes: { ...codex.sandboxProjection.modes, "read-only": null },
-      },
+      ...codexProfile,
+      facts: { ...codexProfile.facts, readOnly: "none" as const },
     };
-    expect(await refusedWith({ profileFor: () => profile })).toContain(
-      "adapter cannot enforce read-only",
-    );
+    expect(await refusedWith({ cliProfileFor: () => profile })).toContain("has no read-only mode");
   });
 
-  test("the built-in claude-code profile is refused", async () => {
+  test("a tool-restricted CLI is refused even with a spawner and a clean billing probe", async () => {
+    const profile = {
+      ...codexProfile,
+      facts: { ...codexProfile.facts, readOnly: "tool-restricted" as const },
+    };
+    const error = await refusedWith({ cliProfileFor: () => profile });
+    expect(error).toContain("adapter cannot enforce read-only");
+    expect(error).toContain("tool-restricted");
+    expect(error).toContain("os-sandbox");
+  });
+
+  test("the built-in claude-code profile is refused as tool-restricted", async () => {
+    expect(claudeProfile.facts.readOnly).toBe("tool-restricted");
     const d = deps(reply("STATUS: ok"));
     const { record } = await launchScheduledJob(
       request(job({ agent: { adapter: "claude-code", prompt: "x" } })),
       d,
     );
-    const projection = builtinAdapterProfile("claude-code")?.sandboxProjection;
-    if (!projection?.modes["read-only"]) {
-      expect(d.calls).toHaveLength(0);
-      expect(record.agent?.error).toContain("adapter cannot enforce read-only");
+    expect(d.calls).toHaveLength(0);
+    expect(record.result).toBe("failed");
+    expect(record.agent?.error).toBe(
+      "adapter cannot enforce read-only: claude-code only restricts its tools (read-only kind tool-restricted); scheduled jobs need an OS sandbox (os-sandbox)",
+    );
+  });
+
+  test("every built-in CLI but Codex is refused", () => {
+    for (const [id, profile] of Object.entries(CLI_PROFILES)) {
+      expect(scheduleReadOnlyRefusal(id, profile) === null).toBe(id === "codex");
     }
   });
 
