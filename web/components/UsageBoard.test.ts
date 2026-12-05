@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { AccountUsage, ToolStatus } from "@/lib/devtools-reader";
 import {
+  accountLimitHits,
   accountMeters,
   DAY,
   HOUR,
   humanizeDuration,
+  limitHitLabel,
   type Meter,
   mostAtRisk,
   paceGap,
@@ -202,5 +204,54 @@ describe("UsageBoard — time ticks and durations", () => {
     expect(humanizeDuration(2 * DAY + 14 * HOUR + 5 * 60_000)).toBe("2d 14h");
     expect(humanizeDuration(3 * DAY)).toBe("3d");
     expect(humanizeDuration(5 * HOUR + 24 * 60_000)).toBe("5h 24m");
+  });
+});
+
+describe("UsageBoard — usage-limit hits", () => {
+  const now = Date.parse("2099-01-01T01:00:00.000Z");
+  const base = {
+    tool: "antigravity" as const,
+    pool: "gemini" as const,
+    hitAt: "2099-01-01T00:50:00.000Z",
+    resetsAt: "2099-01-01T03:00:00.000Z",
+    resetEstimated: false,
+    source: "harn run",
+  };
+
+  test("matches hits by account id or by a folder holding one of its stores", () => {
+    const a = {
+      ...antigravityAccount("antigravity:a", "a@example.com", 10, 2),
+      stores: [
+        {
+          kind: "antigravity-acp" as const,
+          path: "/home/u/.t3/p/abc/state.json",
+          loggedIn: true,
+          authExpiresAt: null,
+        },
+      ],
+    };
+    const hits = [
+      { ...base, accountId: "antigravity:a" },
+      { ...base, accountId: "antigravity:dir:/home/u/.t3/p/abc", pool: "claude-gpt" as const },
+      { ...base, accountId: "antigravity:dir:/home/u/.t3/p/ab" },
+      { ...base, accountId: "antigravity:b" },
+      { ...base, tool: "codex" as const, accountId: "antigravity:a" },
+    ];
+    expect(accountLimitHits("antigravity", a, hits).map((h) => h.pool)).toEqual([
+      "gemini",
+      "claude-gpt",
+    ]);
+  });
+
+  test("labels the pool and the reset time", () => {
+    const { label, hint } = limitHitLabel({ ...base, accountId: "antigravity:a" }, now);
+    expect(label).toBe("limit hit · Gemini · resets in 2h");
+    expect(hint).toContain("the Gemini pool");
+    const est = limitHitLabel(
+      { ...base, accountId: "antigravity:a", resetsAt: null, resetEstimated: true },
+      now,
+    );
+    expect(est.label).toBe("limit hit · Gemini · resets in 20m");
+    expect(est.hint).toContain("assumed");
   });
 });

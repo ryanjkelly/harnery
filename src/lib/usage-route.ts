@@ -30,10 +30,12 @@
  * Headless runs that launch an agent CLI themselves (a host's peer-review or
  * critique command) use `loadRouteAccounts` and `headlessAccounts` to start
  * each run on the signed-in account with the most room, and to move to the
- * next account when one runs out.
+ * next account when one runs out. Passing the active usage-limit hits
+ * (`harnery/lib/usage`) makes an account with a hit on a blocking pool count
+ * as out of room until the hit resets.
  *
- * Exported as `harnery/lib/usage-route`: depends only on `node:*` and the
- * devtools libs.
+ * Exported as `harnery/lib/usage-route`: depends only on `node:*`, the
+ * devtools libs and `lib/usage`.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -48,6 +50,15 @@ import {
   readDevtools,
 } from "./devtools.ts";
 import { decodeJwtClaims, readJson, strOr } from "./devtools-accounts.ts";
+import { blockingLimitHit, limitHitResetMs } from "./usage/limit-hits.ts";
+import {
+  CURSOR_API_WINDOW,
+  CURSOR_AUTO_WINDOW,
+  LIMIT_POOL_LABELS,
+  poolWindowMatches,
+  windowDurationMs,
+} from "./usage/pools.ts";
+import type { LimitHit } from "./usage/types.ts";
 
 export type RouteFamily = "claude" | "codex" | "gemini";
 
@@ -87,36 +98,13 @@ const DAY_MS = 24 * 3_600_000;
 // limits
 // ---------------------------------------------------------------------------
 
-/** Window length from its label: "5h", "5h · …", "45m", "3d", "weekly…", "monthly…". */
-export function windowDurationMs(window: string): number | null {
-  const m = /^(\d+)\s*(m|h|d)(?:\s*·|$)/i.exec(window.trim());
-  if (m) {
-    const n = Number(m[1]);
-    const unit = m[2]?.toLowerCase();
-    return n * (unit === "m" ? 60_000 : unit === "h" ? 3_600_000 : DAY_MS);
-  }
-  if (/^weekly/i.test(window)) return 7 * DAY_MS;
-  if (/^monthly/i.test(window)) return 30 * DAY_MS;
-  return null;
-}
-
-/** The scope after `·` in a window label (`weekly · Fable` → `Fable`), or null. */
-export function windowScope(window: string): string | null {
-  const i = window.indexOf("·");
-  if (i < 0) return null;
-  const scope = window.slice(i + 1).trim();
-  return scope || null;
-}
-
-/** True when a scoped limit applies to `model`: any scope word of three or more letters appears in it. */
-export function scopeMatchesModel(scope: string, model: string | undefined): boolean {
-  if (!model) return false;
-  const m = model.toLowerCase();
-  return scope
-    .toLowerCase()
-    .split(/[^a-z0-9.]+/)
-    .some((word) => word.length >= 3 && m.includes(word));
-}
+export {
+  CURSOR_API_WINDOW,
+  CURSOR_AUTO_WINDOW,
+  scopeMatchesModel,
+  windowDurationMs,
+  windowScope,
+} from "./usage/pools.ts";
 
 export interface AccountRoom {
   /** Percent left on the most-used relevant limit, 0-100. */
@@ -129,14 +117,37 @@ export interface AccountRoom {
   tight: boolean;
 }
 
+/** Options for `accountRoom`. */
+export interface AccountRoomOptions {
+  model?: string;
+  now?: number;
+  thresholds?: RouteThresholds;
+  /**
+   * The account's tool. With it, window matching follows the tool's pools
+   * (Cursor's API and Auto windows are kept apart); without it, an unscoped
+   * window always applies and a scoped one when it names the model.
+   */
+  tool?: DevtoolName;
+  /** The usage reader's account id, needed to apply `limitHits`. */
+  accountId?: string;
+  /**
+   * Usage-limit hits (the record `harnery/lib/usage` keeps). An active hit on
+   * a pool that blocks this launch makes the room zero until it resets, unless
+   * the figures were read after the hit (`quotaReadAt`) and still show room.
+   */
+  limitHits?: readonly LimitHit[];
+  /** When the quota figures were read (ISO or epoch ms). */
+  quotaReadAt?: string | number | null;
+}
+
 /**
- * How much room an account has for `model`: the least left across its
- * unscoped limits and any scoped limit that matches the model. Null when no
- * relevant limit reports a percentage.
+ * How much room an account has for `model`: the least left across the limits
+ * that apply to it (see `AccountRoomOptions.tool`). Null when no relevant
+ * limit reports a percentage and no limit hit applies.
  */
 export function accountRoom(
   quota: readonly QuotaWindow[] | null | undefined,
-  opts: { model?: string; now?: number; thresholds?: RouteThresholds } = {},
+  opts: AccountRoomOptions = {},
 ): AccountRoom | null {
   const now = opts.now ?? Date.now();
   const t = opts.thresholds ?? DEFAULT_ROUTE_THRESHOLDS;
@@ -144,8 +155,7 @@ export function accountRoom(
   let tight = false;
   for (const q of quota ?? []) {
     if (q.usedPercent == null || !Number.isFinite(q.usedPercent)) continue;
-    const scope = windowScope(q.window);
-    if (scope && !scopeMatchesModel(scope, opts.model)) continue;
+    if (!poolWindowMatches(opts.tool, q.window, opts.model)) continue;
     const resetMs = q.resetsAt ? Date.parse(q.resetsAt) : Number.NaN;
     // A window whose reset has passed has refilled since the figure was read.
     const used = Number.isFinite(resetMs) && resetMs <= now ? 0 : clamp(q.usedPercent);
@@ -157,7 +167,33 @@ export function accountRoom(
       worst = { left, window: q.window, resetsAt: q.resetsAt, tight: false };
     }
   }
-  return worst ? { ...worst, tight } : null;
+  const room = worst ? { ...worst, tight } : null;
+  const hit =
+    opts.limitHits?.length && opts.tool && opts.accountId
+      ? blockingLimitHit(opts.limitHits, {
+          tool: opts.tool,
+          accountId: opts.accountId,
+          model: opts.model,
+          now,
+        })
+      : null;
+  if (!hit) return room;
+  // A reading taken after the hit that still shows room supersedes it.
+  const readMs =
+    typeof opts.quotaReadAt === "number"
+      ? opts.quotaReadAt
+      : opts.quotaReadAt
+        ? Date.parse(opts.quotaReadAt)
+        : Number.NaN;
+  if (room && room.left > 0 && Number.isFinite(readMs) && readMs > Date.parse(hit.hitAt)) {
+    return room;
+  }
+  return {
+    left: 0,
+    window: LIMIT_POOL_LABELS[hit.pool],
+    resetsAt: new Date(limitHitResetMs(hit)).toISOString(),
+    tight: true,
+  };
 }
 
 function clamp(n: number): number {
@@ -318,13 +354,10 @@ function routeAccount(tool: DevtoolName, a: AccountUsage): RouteAccount {
 
 /**
  * Cursor reports its limits as billing-cycle usage, not quota windows. They
- * become three windows: `monthly` (all included usage), `monthly · API`
- * (named models such as Gemini or Grok) and `monthly · Auto` (Cursor's own
+ * become three windows: `monthly` (all included usage), `CURSOR_API_WINDOW`
+ * (named models such as Gemini or Grok) and `CURSOR_AUTO_WINDOW` (Cursor's own
  * models), each resetting at the cycle end.
  */
-export const CURSOR_API_WINDOW = "monthly · API";
-export const CURSOR_AUTO_WINDOW = "monthly · Auto";
-
 function routeQuota(a: AccountUsage): QuotaWindow[] | null {
   const out: QuotaWindow[] =
     a.quota?.map((q) => ({ window: q.window, usedPercent: q.usedPercent, resetsAt: q.resetsAt })) ??
@@ -439,6 +472,8 @@ export interface AdviseRouteInput {
   currentInstanceId?: string | null;
   thresholds?: RouteThresholds;
   now?: number;
+  /** Active usage-limit hits; an account with one on a blocking pool has no room. */
+  limitHits?: readonly LimitHit[];
 }
 
 function pctLeft(room: AccountRoom): string {
@@ -454,7 +489,15 @@ export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
   const t = input.thresholds ?? DEFAULT_ROUTE_THRESHOLDS;
   const tool = FAMILY_TOOL[input.family];
   const model = input.model ?? null;
-  const roomOpts = { model: input.model, now: input.now, thresholds: t };
+  const roomFor = (acct: RouteAccount) =>
+    accountRoom(acct.quota, {
+      model: input.model,
+      now: input.now,
+      thresholds: t,
+      tool,
+      accountId: acct.id,
+      limitHits: input.limitHits,
+    });
   const accounts = input.accounts.filter((a) => a.tool === tool && a.loggedIn);
 
   // One candidate per account, named by its plain (non-wrapper) enabled instance.
@@ -468,7 +511,7 @@ export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
     if (!acct) continue;
     instanceAccountId.set(inst.id, acct.id);
     if (byAccount.has(acct.id)) continue;
-    const room = accountRoom(acct.quota, roomOpts);
+    const room = roomFor(acct);
     if (!room) continue;
     byAccount.set(acct.id, {
       instanceId: inst.id,
@@ -505,7 +548,7 @@ export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
     : null;
   if (!current && currentAccountId) {
     const acct = accounts.find((a) => a.id === currentAccountId);
-    const room = acct ? accountRoom(acct.quota, roomOpts) : null;
+    const room = acct ? roomFor(acct) : null;
     if (acct && room) {
       current = {
         instanceId: null,
@@ -631,6 +674,10 @@ export function headlessAccounts(input: {
   model?: string;
   now?: number;
   thresholds?: RouteThresholds;
+  /** Active usage-limit hits; an account with one on a blocking pool ranks as tight with 0% left. */
+  limitHits?: readonly LimitHit[];
+  /** When `accounts` were read (a route snapshot's `at`); a later reading can supersede a hit. */
+  quotaReadAt?: string | number | null;
 }): HeadlessAccount[] {
   const accounts = input.accounts.filter((a) => a.tool === input.tool && a.loggedIn);
   const instances = input.instances
@@ -649,6 +696,10 @@ export function headlessAccounts(input: {
         model: input.model,
         now: input.now,
         thresholds: input.thresholds,
+        tool: input.tool,
+        accountId: acct.id,
+        limitHits: input.limitHits,
+        quotaReadAt: input.quotaReadAt,
       }),
     });
   }

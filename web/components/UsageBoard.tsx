@@ -1,5 +1,8 @@
 // Shared usage board and formatting helpers for the Usage and Tools pages.
 
+import { limitHitResetMs } from "harnery/lib/usage/limit-hits";
+import { LIMIT_POOL_LABELS, windowDurationMs } from "harnery/lib/usage/pools";
+import type { LimitHit } from "harnery/lib/usage/types";
 import type * as React from "react";
 import { BrandLogo } from "@/components/BrandLogo";
 import { FormattedDateTime } from "@/components/FormattedDateTime";
@@ -112,14 +115,8 @@ export function windowName(window: string): string {
   return w.charAt(0).toUpperCase() + w.slice(1);
 }
 
-/** Window length from its label: "5h", "5h · …", "45m", "3d", "weekly…" (7 days). */
-export function windowDuration(window: string): number | null {
-  const m = /^(\d+)\s*(m|h|d)(?:\s*·|$)/i.exec(window.trim());
-  if (m) return Number(m[1]) * (m[2] === "m" ? 60_000 : m[2] === "h" ? HOUR : DAY);
-  if (/^weekly/i.test(window)) return 7 * DAY;
-  if (/^monthly/i.test(window)) return 30 * DAY;
-  return null;
-}
+/** Window length from its label: one definition shared with routing (`lib/usage/pools`). */
+export const windowDuration = windowDurationMs;
 
 export function toLeft(usedPercent: number | null): number | null {
   if (usedPercent == null) return null;
@@ -484,7 +481,49 @@ export const PACE_LABEL: Record<
 export const BOARD_GRID =
   "md:grid-cols-[minmax(14rem,19rem)_7.5rem_repeat(4,minmax(0,1fr))] md:items-center";
 
-export function UsageBoard({ tools, now }: { tools: ToolStatus[]; now: number }) {
+/**
+ * Active usage-limit hits recorded for one account: by its id, or by a
+ * `<tool>:dir:<path>` key whose folder holds one of the account's stores.
+ */
+export function accountLimitHits(
+  tool: ToolStatus["tool"],
+  a: AccountUsage,
+  hits: readonly LimitHit[],
+): LimitHit[] {
+  const dirPrefix = `${tool}:dir:`;
+  return hits.filter((h) => {
+    if (h.tool !== tool) return false;
+    if (h.accountId === a.id) return true;
+    if (!h.accountId.startsWith(dirPrefix)) return false;
+    const dir = h.accountId.slice(dirPrefix.length).replace(/\/+$/, "");
+    return a.stores.some((s) => s.path === dir || s.path.startsWith(`${dir}/`));
+  });
+}
+
+/** Badge text and hint for one limit hit. */
+export function limitHitLabel(hit: LimitHit, now: number): { label: string; hint: string } {
+  const pool = LIMIT_POOL_LABELS[hit.pool];
+  const reset = new Date(limitHitResetMs(hit)).toISOString();
+  const scope = hit.pool === "account" ? "the whole account" : `the ${pool} pool`;
+  const when = hit.resetEstimated
+    ? `The reply named no reset time, so it is assumed to clear ${relLabel(reset, now)}.`
+    : `It clears ${relLabel(reset, now)}.`;
+  return {
+    label: `limit hit · ${pool} · ${resetLabel(reset, now)}`,
+    hint: `A launch by ${hit.source} hit the usage limit on ${scope} ${relLabel(hit.hitAt, now)}. ${when}${hit.summary ? ` Reply: ${hit.summary}` : ""}`,
+  };
+}
+
+export function UsageBoard({
+  tools,
+  now,
+  limitHits = [],
+}: {
+  tools: ToolStatus[];
+  now: number;
+  /** Active usage-limit hits from the shared record. */
+  limitHits?: readonly LimitHit[];
+}) {
   const rows = tools.flatMap((t) => t.accounts.map((a) => ({ tool: t.tool, account: a })));
   if (!rows.length) return null;
   const picks = pickNextAccounts(tools, now);
@@ -513,6 +552,7 @@ export function UsageBoard({ tools, now }: { tools: ToolStatus[]; now: number })
             account={account}
             now={now}
             pick={picks.get(`${tool}:${account.id}`) ?? null}
+            limitHits={accountLimitHits(tool, account, limitHits)}
           />
         ))}
       </div>
@@ -525,11 +565,14 @@ export function UsageRow({
   account: a,
   now,
   pick,
+  limitHits = [],
 }: {
   tool: ToolStatus["tool"];
   account: AccountUsage;
   now: number;
   pick: UseNextPick | null;
+  /** Active usage-limit hits for this account. */
+  limitHits?: readonly LimitHit[];
 }) {
   const meters = accountMeters(a);
   const known = meters.filter((m) => m.left != null);
@@ -567,6 +610,18 @@ export function UsageRow({
           </div>
           <div className="truncate font-medium">{a.email ?? a.id.replace(/^[^:]+:/, "")}</div>
           <AccountChips tool={tool} account={a} />
+          {limitHits.length ? (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {limitHits.map((h) => {
+                const { label, hint } = limitHitLabel(h, now);
+                return (
+                  <Badge key={`${h.pool}:${h.hitAt}`} tone="warn" title={hint}>
+                    {label}
+                  </Badge>
+                );
+              })}
+            </div>
+          ) : null}
           {a.stale || (source && a.source !== "direct") ? (
             <div className="mt-1">
               <Badge tone={a.stale ? "warn" : "accent"} title={source?.hint}>

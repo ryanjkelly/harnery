@@ -1,3 +1,4 @@
+import { activeLimitHits } from "harnery/lib/usage/limit-hits";
 import { FormattedDateTime } from "@/components/FormattedDateTime";
 import { Notice } from "@/components/layout/Notice";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -10,6 +11,7 @@ export const dynamic = "force-dynamic";
 export default async function UsagePage() {
   const report = await readDevtoolsReport();
   const now = Date.now();
+  const limitHits = activeLimitHits({ now });
   return (
     <PageShell>
       <PageHeader
@@ -21,7 +23,7 @@ export default async function UsagePage() {
           {report.error}
         </Notice>
       ) : (
-        <UsageBoard tools={report.tools} now={now} />
+        <UsageBoard tools={report.tools} now={now} limitHits={limitHits} />
       )}
       {report.generatedAt && !report.error ? (
         <p className="mt-5 text-xs text-muted-foreground">

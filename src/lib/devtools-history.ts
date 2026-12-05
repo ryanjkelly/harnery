@@ -164,14 +164,8 @@ export function recordSamples(home: string, candidates: UsageSample[], now: numb
   return merged;
 }
 
-/** Window length from a quota label: "5h", "5h · …", "45m", "3d", "weekly…" (7 days), "monthly…" (30 days). */
-export function windowDurationMs(label: string): number | null {
-  const m = /^(\d+)\s*(m|h|d)(?:\s*·|$)/i.exec(label.trim());
-  if (m) return Number(m[1]) * (m[2] === "m" ? MINUTE : m[2] === "h" ? HOUR : DAY);
-  if (/^weekly/i.test(label)) return 7 * DAY;
-  if (/^monthly/i.test(label)) return 30 * DAY;
-  return null;
-}
+/** Window length from a quota label; one definition shared with routing (`lib/usage/pools`). */
+export { windowDurationMs } from "./usage/pools.ts";
 
 /**
  * How far back a window's recent rate looks: 90 minutes for a 5-hour window,

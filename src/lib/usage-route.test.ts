@@ -567,3 +567,94 @@ describe("Cursor limits", () => {
     ]);
   });
 });
+
+describe("accountRoom with pools and limit hits", () => {
+  const cursorQuota = [q("monthly", 40), q("monthly · API", 95), q("monthly · Auto", 10)];
+
+  test("Cursor's API and Auto pools are not merged when the tool is known", () => {
+    const api = accountRoom(cursorQuota, { tool: "cursor", model: "gemini-4", now: NOW });
+    expect(api?.window).toBe("monthly · API");
+    expect(api?.left).toBe(5);
+    expect(api?.tight).toBe(true);
+    const auto = accountRoom(cursorQuota, { tool: "cursor", model: "auto", now: NOW });
+    expect(auto?.window).toBe("monthly");
+    expect(auto?.left).toBe(60);
+    expect(auto?.tight).toBe(false);
+  });
+
+  const hit = {
+    tool: "claude-code" as const,
+    accountId: "claude-code:a",
+    pool: "fable" as const,
+    hitAt: new Date(NOW - 60_000).toISOString(),
+    resetsAt: SOON,
+    resetEstimated: false,
+    source: "test",
+  };
+
+  test("an active hit on a blocking pool is zero room until it resets", () => {
+    const quota = [q("5h", 10), q("weekly · Fable", 20)];
+    const base = { tool: "claude-code" as const, accountId: "claude-code:a", limitHits: [hit] };
+    expect(accountRoom(quota, { ...base, model: "claude-fable", now: NOW })).toEqual({
+      left: 0,
+      window: "Fable",
+      resetsAt: new Date(SOON).toISOString(),
+      tight: true,
+    });
+    // The Fable hit leaves the rest of the account free.
+    expect(accountRoom(quota, { ...base, model: "opus", now: NOW })?.left).toBe(90);
+    // After the reset the figures apply again.
+    expect(
+      accountRoom(quota, { ...base, model: "claude-fable", now: Date.parse(SOON) })?.left,
+    ).toBe(80);
+    // Another account is unaffected.
+    expect(
+      accountRoom(quota, { ...base, accountId: "claude-code:b", model: "claude-fable", now: NOW })
+        ?.left,
+    ).toBe(80);
+  });
+
+  test("a hit applies even when the account reports no figures", () => {
+    const room = accountRoom(null, {
+      tool: "claude-code",
+      accountId: "claude-code:a",
+      model: "fable",
+      limitHits: [{ ...hit, pool: "account" }],
+      now: NOW,
+    });
+    expect(room?.left).toBe(0);
+    expect(room?.window).toBe("account");
+  });
+
+  test("a reading taken after the hit that still shows room supersedes it", () => {
+    const quota = [q("weekly · Fable", 20)];
+    const opts = {
+      tool: "claude-code" as const,
+      accountId: "claude-code:a",
+      model: "fable",
+      limitHits: [hit],
+      now: NOW,
+    };
+    expect(accountRoom(quota, { ...opts, quotaReadAt: NOW })?.left).toBe(80);
+    expect(accountRoom(quota, { ...opts, quotaReadAt: NOW - 3_600_000 })?.left).toBe(0);
+  });
+
+  test("headlessAccounts ranks an account with a hit as tight", () => {
+    const accounts = [
+      acct("claude-code:a", ["/h/a/.credentials.json"], [q("weekly", 10)]),
+      acct("claude-code:b", ["/h/b/.credentials.json"], [q("weekly", 50)]),
+    ];
+    const instances = [inst("a", "/h/a"), inst("b", "/h/b")];
+    const without = headlessAccounts({ tool: "claude-code", accounts, instances, now: NOW });
+    expect(without.map((a) => a.accountId)).toEqual(["claude-code:a", "claude-code:b"]);
+    const withHit = headlessAccounts({
+      tool: "claude-code",
+      accounts,
+      instances,
+      now: NOW,
+      limitHits: [{ ...hit, pool: "account" }],
+    });
+    expect(withHit.map((a) => a.accountId)).toEqual(["claude-code:b", "claude-code:a"]);
+    expect(withHit[1]?.room).toMatchObject({ left: 0, tight: true });
+  });
+});
