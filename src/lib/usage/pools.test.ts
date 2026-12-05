@@ -52,6 +52,24 @@ describe("poolWindowMatches", () => {
     expect(poolWindowMatches("cursor", "monthly", undefined)).toBe(true);
   });
 
+  test("Antigravity keeps its Gemini and Claude/GPT windows apart", () => {
+    // Labels as lib/devtools.ts writes them: Gemini unscoped, the rest `· Claude/GPT`.
+    for (const window of ["5h", "weekly"]) {
+      expect(poolWindowMatches("antigravity", window, "gemini-4-neon-xhigh")).toBe(true);
+      expect(poolWindowMatches("antigravity", window, "claude-opus-4-6")).toBe(false);
+      expect(poolWindowMatches("antigravity", window, "gpt-oss-120b")).toBe(false);
+      expect(poolWindowMatches("antigravity", window, undefined)).toBe(true);
+    }
+    for (const window of ["5h · Claude/GPT", "weekly · Claude/GPT"]) {
+      expect(poolWindowMatches("antigravity", window, "claude-opus-4-6")).toBe(true);
+      expect(poolWindowMatches("antigravity", window, "gpt-oss-120b")).toBe(true);
+      expect(poolWindowMatches("antigravity", window, "gemini-4-neon-xhigh")).toBe(false);
+      expect(poolWindowMatches("antigravity", window, undefined)).toBe(false);
+    }
+    expect(poolWindowMatches("antigravity", "5h · Imagen", "imagen-4")).toBe(true);
+    expect(poolWindowMatches("antigravity", "5h · Imagen", "gemini-4-hydrogen")).toBe(false);
+  });
+
   test("other tools match unscoped windows and scopes that name the model", () => {
     expect(poolWindowMatches("claude-code", "weekly", undefined)).toBe(true);
     expect(poolWindowMatches("claude-code", "weekly · Fable", "fable")).toBe(true);

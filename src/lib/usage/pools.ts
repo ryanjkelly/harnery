@@ -54,6 +54,13 @@ export function isLimitPool(value: unknown): value is LimitPool {
 export const CURSOR_API_WINDOW = "monthly · API";
 export const CURSOR_AUTO_WINDOW = "monthly · Auto";
 
+/**
+ * Antigravity's quota reader (`parseAntigravityQuotaSummary` in
+ * `lib/devtools.ts`) labels Gemini windows with no scope (`5h`, `weekly`) and
+ * the Claude and GPT windows `5h · Claude/GPT` and `weekly · Claude/GPT`.
+ */
+export const ANTIGRAVITY_CLAUDE_GPT_SCOPE = "Claude/GPT";
+
 const CURSOR_AUTO_MODEL = /^(auto|composer)/i;
 
 /**
@@ -123,8 +130,16 @@ export function scopeMatchesModel(scope: string, model: string | undefined): boo
  *
  * Cursor: the `monthly` total and the model's own pool window
  * (`monthly · API` or `monthly · Auto`), never the other pool's; with no model
- * only the total applies. Other tools, or no tool: an unscoped window always
- * applies and a scoped one applies when its scope names the model.
+ * only the total applies.
+ *
+ * Antigravity: an unscoped window is the Gemini pool's and a
+ * `· Claude/GPT` window is the Claude/GPT pool's, so each applies only to a
+ * model of its own pool. With no model the launch runs agy's default Gemini
+ * model, so only the Gemini windows apply. Any other scope applies when it
+ * names the model.
+ *
+ * Other tools, or no tool: an unscoped window always applies and a scoped one
+ * applies when its scope names the model.
  */
 export function poolWindowMatches(
   tool: DevtoolName | undefined,
@@ -139,6 +154,12 @@ export function poolWindowMatches(
     );
   }
   const scope = windowScope(window);
+  if (tool === "antigravity") {
+    const pool = model?.trim() ? limitPoolFor("antigravity", model) : "gemini";
+    if (!scope) return pool === "gemini";
+    if (scope === ANTIGRAVITY_CLAUDE_GPT_SCOPE) return pool === "claude-gpt";
+    return scopeMatchesModel(scope, model);
+  }
   return !scope || scopeMatchesModel(scope, model);
 }
 
