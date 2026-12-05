@@ -460,6 +460,74 @@ describe("headless accounts", () => {
     ).toEqual([]);
   });
 
+  test("without a T3 instance an account falls back to its own store; instances stay preferred", () => {
+    const list = headlessAccounts({
+      tool: "claude-code",
+      accounts: [
+        acct("admin", ["/h/.claude_admin"], [q("weekly", 50)]),
+        acct(
+          "solo",
+          [
+            "keychain:Claude Code-credentials",
+            "/h/.claude_solo",
+            "/h/.cli-proxy-api/claude-x.json",
+          ],
+          [q("weekly", 20)],
+        ),
+        acct("win", ["/mnt/c/Users/x/.claude"], [q("weekly", 10)]),
+        acct("proxy", ["/h/.cli-proxy-api/claude-y.json"], [q("weekly", 10)]),
+      ],
+      instances,
+      now: NOW,
+    });
+    expect(list.map((a) => [a.accountId, a.home])).toEqual([
+      ["solo", "/h/.claude_solo"],
+      ["admin", "/h/.claude_admin"],
+    ]);
+  });
+
+  test("a store inside a disabled instance's folder is never a fallback", () => {
+    expect(
+      headlessAccounts({
+        tool: "claude-code",
+        accounts: [acct("off", ["/h/.claude_off"], [q("weekly", 0)])],
+        instances,
+        now: NOW,
+      }),
+    ).toEqual([]);
+  });
+
+  test("Codex falls back to its CODEX_HOME store with no T3 Code at all", () => {
+    const list = headlessAccounts({
+      tool: "codex",
+      accounts: [acct("cx", ["/h/.codex"], [q("weekly", 5)], { tool: "codex" })],
+      instances: [],
+      now: NOW,
+    });
+    expect(list.map((a) => [a.accountId, a.home])).toEqual([["cx", "/h/.codex"]]);
+  });
+
+  test("Antigravity falls back to the home above an ACP or standalone agy store", () => {
+    const agy = { tool: "antigravity" as const };
+    const t3Profile = "/h/.t3/userdata/providers/antigravity/abc";
+    const list = headlessAccounts({
+      tool: "antigravity",
+      accounts: [
+        acct("t3", [`${t3Profile}/antigravity-acp`], [q("weekly", 40)], agy),
+        acct("acp", ["/h/.gemini/antigravity-acp"], [q("weekly", 30)], agy),
+        acct("solo", ["/h/.gemini/antigravity-cli"], [q("weekly", 20)], agy),
+        acct("odd", ["/h/elsewhere/antigravity-cli"], [q("weekly", 10)], agy),
+      ],
+      instances: [inst("antigravity_t3", t3Profile, agy)],
+      now: NOW,
+    });
+    expect(list.map((a) => [a.accountId, a.home])).toEqual([
+      ["solo", "/h"],
+      ["acp", "/h/.gemini"],
+      ["t3", t3Profile],
+    ]);
+  });
+
   test("a model-scoped limit counts only for that model", () => {
     const accounts = [
       acct("ryan", ["/h/.claude_ryan"], [q("weekly", 10), q("weekly · Fable", 100)]),

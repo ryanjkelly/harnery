@@ -40,7 +40,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import {
   type AccountUsage,
   type DevtoolName,
@@ -652,7 +652,9 @@ export interface HeadlessAccount {
   email: string | null;
   /**
    * The account's credential directory: `CLAUDE_CONFIG_DIR` for Claude Code,
-   * `CODEX_HOME` for Codex, the T3 profile folder for Antigravity.
+   * `CODEX_HOME` for Codex, and for Antigravity the T3 profile folder (or
+   * the folder above a `.gemini/antigravity-acp` store) or, for a standalone
+   * `agy` sign-in, the home holding `.gemini/antigravity-cli`.
    */
   home: string;
   /** Room for the requested model; null when the account reports no limits. */
@@ -664,8 +666,13 @@ export interface HeadlessAccount {
  * account, best first: accounts with room that are not tight (most left
  * first), then accounts whose limits are unknown, then tight ones (most left
  * first). An account at 0% left is still listed, so the caller can report
- * why it skipped it. Only accounts that an enabled T3 Code provider instance
- * signs in to have a known credential directory, so only those are listed.
+ * why it skipped it. An enabled T3 Code provider instance that signs in to
+ * the account supplies its credential directory; without one, the account's
+ * own discovered store is used (a Claude config directory, a Codex home, an
+ * Antigravity ACP or standalone `agy` store), so routing works without T3
+ * Code. Keychain entries, CLI Proxy files, stores on a Windows mount and
+ * stores inside a disabled instance's folder are never selected, so an
+ * account with only those is left out.
  */
 export function headlessAccounts(input: {
   tool: DevtoolName;
@@ -684,14 +691,12 @@ export function headlessAccounts(input: {
     .filter((i) => i.tool === input.tool && i.enabled && i.home)
     .sort((a, b) => Number(a.wrapper) - Number(b.wrapper));
   const byAccount = new Map<string, HeadlessAccount>();
-  for (const inst of instances) {
-    const acct = instanceAccount(inst, accounts);
-    if (!acct || byAccount.has(acct.id)) continue;
+  const add = (acct: RouteAccount, home: string) => {
     byAccount.set(acct.id, {
       tool: input.tool,
       accountId: acct.id,
       email: acct.email,
-      home: inst.home as string,
+      home,
       room: accountRoom(acct.quota, {
         model: input.model,
         now: input.now,
@@ -702,6 +707,35 @@ export function headlessAccounts(input: {
         quotaReadAt: input.quotaReadAt,
       }),
     });
+  };
+  for (const inst of instances) {
+    const acct = instanceAccount(inst, accounts);
+    if (!acct || byAccount.has(acct.id)) continue;
+    add(acct, inst.home as string);
+  }
+  // A store inside a disabled instance's folder stays out: the person turned it off.
+  const disabled = input.instances
+    .filter((i) => i.tool === input.tool && !i.enabled && i.home)
+    .map((i) => i.home as string);
+  // The selectable directory behind one discovered store path, or null.
+  const storeHome = (path: string): string | null => {
+    if (path.startsWith("keychain:") || path.endsWith(".json") || /^\/mnt\/[a-z]\//.test(path)) {
+      return null;
+    }
+    if (disabled.some((d) => within(path, d))) return null;
+    if (input.tool === "claude-code" || input.tool === "codex") return path;
+    if (input.tool !== "antigravity") return null;
+    const name = basename(path);
+    if (name === "antigravity-acp") return dirname(path);
+    if (name === "antigravity-cli" && basename(dirname(path)) === ".gemini") {
+      return dirname(dirname(path));
+    }
+    return null;
+  };
+  for (const acct of accounts) {
+    if (byAccount.has(acct.id)) continue;
+    const home = acct.stores.map(storeHome).find((h): h is string => h != null);
+    if (home) add(acct, home);
   }
   const rank = (a: HeadlessAccount) => (a.room == null ? 1 : a.room.tight ? 2 : 0);
   return [...byAccount.values()].sort(
