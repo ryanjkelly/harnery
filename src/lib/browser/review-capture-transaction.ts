@@ -60,10 +60,16 @@ export function allocateCaptureReservation(
   const ceiling = reservation.selected_ids.length;
   const allocation = allocateTileBudget([current], ceiling, { [current.context_id]: ceiling })
     .contexts[0];
+  // A reservation that covered its whole page must cover the fresh page too. A
+  // reservation the global budget already capped (a long page) captures within
+  // the same tile count and reports its uncovered intervals instead of refusing.
+  // Required scopes stay an absolute floor, and no gate-hit band may newly drop out.
+  const reserved = reservation.coverage;
+  const fresh = allocation.coverage;
   if (
-    allocation.coverage.capped ||
-    allocation.coverage.omitted_scopes.length ||
-    allocation.coverage.uncovered_intervals.length
+    fresh.omitted_scopes.length ||
+    (!reserved.capped && fresh.capped) ||
+    fresh.omitted_gate_hits.some((h) => !reserved.omitted_gate_hits.includes(h))
   )
     throw new Error("Fresh native capture coverage exceeds the reserved tile budget.");
   return validatePageReviewAllocation(allocation, current);

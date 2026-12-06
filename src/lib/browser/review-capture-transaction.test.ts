@@ -110,6 +110,33 @@ test("fresh page growth cannot borrow another context's tiles or omit native cov
   const reserved = allocateTileBudget([plan()], 3).contexts[0];
   expect(() => allocateCaptureReservation(reserved, plan(4))).toThrow("reserved tile budget");
 });
+test("a reservation already capped by the budget captures an unchanged long page", () => {
+  const long = plan(5);
+  const reserved = allocateTileBudget([long], 3).contexts[0];
+  expect(reserved.coverage.capped).toBe(true);
+  const result = allocateCaptureReservation(reserved, {
+    ...long,
+    source_digest: "b".repeat(64),
+  });
+  expect(result.selected_ids).toEqual(reserved.selected_ids);
+  expect(result.coverage.uncovered_intervals).toEqual(reserved.coverage.uncovered_intervals);
+});
+test("a capped reservation reports a grown page's extra gap within the same tile count", () => {
+  const reserved = allocateTileBudget([plan(5)], 3).contexts[0];
+  const result = allocateCaptureReservation(reserved, plan(6));
+  expect(result.selected_ids.length).toBe(reserved.selected_ids.length);
+  const gap = (c: typeof result.coverage) =>
+    c.uncovered_intervals.reduce((sum, r) => sum + r.end - r.start, 0);
+  expect(gap(result.coverage)).toBeGreaterThan(gap(reserved.coverage));
+});
+test("a capped reservation refuses a fresh page that drops a gate-hit band", () => {
+  const reserved = allocateTileBudget([plan(5)], 3).contexts[0];
+  // Two middle bands gain gate hits but the reservation has room for only one.
+  const current = plan(5);
+  current.candidates[1].gate_hits = [{ check_id: "overflow", severity: "high" }];
+  current.candidates[3].gate_hits = [{ check_id: "contrast", severity: "high" }];
+  expect(() => allocateCaptureReservation(reserved, current)).toThrow("reserved tile budget");
+});
 test("context, state and required scopes remain a floor", () => {
   const initial = plan();
   const reserved = allocateTileBudget([initial], 3).contexts[0];

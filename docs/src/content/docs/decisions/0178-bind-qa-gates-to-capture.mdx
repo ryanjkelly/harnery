@@ -50,3 +50,15 @@ fresh failures overriding earlier green results, missing transaction evidence an
 process cleanup. The source canonicalization and native fidelity recipe are unchanged.
 Fixed reservations trade possible reallocation efficiency for a hard resource bound:
 a page that grows beyond its reservation fails even if another context later shrinks.
+
+## Amendment (2026-12-06): capped reservations
+
+The global tile budget can cap a reservation before capture begins: a page taller
+than the budget allows is planned with some bands omitted and its gaps listed.
+Requiring the fresh allocation to be uncapped refused every such page, so review
+mode could not capture long pages at all. The rule now depends on the reservation.
+A reservation that covered its whole page must still cover the fresh page. A
+reservation that was already capped captures within the same tile count and
+reports its uncovered intervals, which keeps omitted coverage visible rather than
+hidden. Required scopes remain an absolute floor, and a band carrying a gate hit
+may not newly drop out of the selection.
