@@ -3,7 +3,7 @@
 import { Search } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { openCommandPalette } from "@/components/palette/CommandPalette";
 import { OPEN_SETTINGS_EVENT } from "@/components/palette/registrars/ActionsRegistrar";
@@ -25,6 +25,45 @@ export function NavBar({ scannedDir, compact = false }: { scannedDir: string; co
     const onOpenSettings = () => setSettingsOpen(true);
     window.addEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
     return () => window.removeEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
+  }, []);
+
+  // Phones: the bar sticks to the top, slides away while the page scrolls
+  // down and comes back on any scroll up. `--nav-offset` on the root element
+  // carries its visible height, so a page's own sticky bars can sit under it.
+  const headerRef = useRef<HTMLElement>(null);
+  const [tucked, setTucked] = useState(false);
+  useEffect(() => {
+    const root = document.documentElement;
+    const wide = window.matchMedia("(min-width: 48rem)");
+    let isTucked = false;
+    const apply = (next: boolean) => {
+      isTucked = next;
+      setTucked(next);
+      const height = next || wide.matches ? 0 : (headerRef.current?.offsetHeight ?? 0);
+      root.style.setProperty("--nav-offset", `${height}px`);
+    };
+    // Clamp so iOS's bounce past either end never reads as a direction change.
+    const position = () =>
+      Math.min(Math.max(window.scrollY, 0), Math.max(0, root.scrollHeight - window.innerHeight));
+    let lastY = position();
+    const onScroll = () => {
+      const y = position();
+      const delta = y - lastY;
+      lastY = y;
+      if (wide.matches || y <= (headerRef.current?.offsetHeight ?? 0)) {
+        if (isTucked) apply(false);
+      } else if (delta > 4 && !isTucked) apply(true);
+      else if (delta < -4 && isTucked) apply(false);
+    };
+    const onResize = () => apply(false);
+    apply(false);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    wide.addEventListener("change", onResize);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      wide.removeEventListener("change", onResize);
+      root.style.removeProperty("--nav-offset");
+    };
   }, []);
 
   // OS-appropriate shortcut label. The server renders "Ctrl K" so the header
@@ -55,7 +94,14 @@ export function NavBar({ scannedDir, compact = false }: { scannedDir: string; co
   return (
     // Phones always get one row: emblem, a page menu and the icon buttons.
     // From md up, regular pages list every page inline; compact pages keep the menu.
-    <header className={cn("relative shrink-0 border-b border-border", !compact && "mb-4 md:mb-8")}>
+    <header
+      ref={headerRef}
+      className={cn(
+        "sticky top-0 z-30 shrink-0 border-b border-border bg-background transition-transform duration-200 motion-reduce:transition-none md:relative md:translate-y-0",
+        tucked && "-translate-y-full",
+        !compact && "mb-4 md:mb-8",
+      )}
+    >
       <div
         className={cn(
           "mx-auto flex min-h-14 items-center justify-between gap-3 px-4 py-2",

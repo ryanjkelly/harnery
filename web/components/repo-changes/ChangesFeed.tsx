@@ -1,6 +1,15 @@
 "use client";
 
-import { ArrowDown, FileDiff, FilePlus2, FileX2, Loader2, Search, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  FileDiff,
+  FilePlus2,
+  FileX2,
+  Loader2,
+  Search,
+  Trash2,
+  WrapText,
+} from "lucide-react";
 import Link from "next/link";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -19,6 +28,19 @@ import { useLiveSignal } from "@/lib/useLiveSignal";
 const CLIENT_LIMIT = 300;
 /** Distance from the bottom that still counts as "following". */
 const FOLLOW_THRESHOLD_PX = 120;
+
+/** How often a live page double-checks for changes the stream did not deliver. */
+const LIVE_CATCH_UP_MS = 4_000;
+/** Browser storage key for the word-wrap choice. */
+const WRAP_KEY = "harnery.changes.wrap";
+
+/**
+ * Where sticky things sit on phones: under the nav bar while it shows
+ * (`--nav-offset`, set by the nav bar) and, for card tops, under this
+ * page's own bar too (`--changes-bar-h`). Wider screens scroll a panel.
+ */
+const CARD_TOP_STICKY =
+  "sticky top-[calc(var(--nav-offset,0px)+var(--changes-bar-h,0px))] transition-[top] duration-200 motion-reduce:transition-none md:top-0";
 
 const KIND_TONE: Record<ChangeKind, Tone> = { added: "done", modified: "act", deleted: "danger" };
 const KIND_LABEL: Record<ChangeKind, string> = {
@@ -42,6 +64,9 @@ export function ChangesFeed() {
   const [filter, setFilter] = useState("");
   const [following, setFollowing] = useState(true);
   const [unseen, setUnseen] = useState(0);
+  const [wrap, setWrap] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const followingRef = useRef(true);
   followingRef.current = following;
@@ -104,6 +129,22 @@ export function ChangesFeed() {
     },
   });
 
+  // Load the history with a plain request too. A tunnel can pass the stream's
+  // small first event yet hold back its large snapshot, which would leave the
+  // page "live" but empty. Cards are deduplicated by sequence number.
+  useEffect(() => {
+    void pollSnapshot();
+  }, [pollSnapshot]);
+
+  // A tunnel can also hold back later stream events while the stream still
+  // looks live, so catch up with a small request every few seconds. Polling
+  // mode already fetches on its own.
+  useEffect(() => {
+    if (live !== "live") return;
+    const timer = window.setInterval(() => void pollSnapshot(), LIVE_CATCH_UP_MS);
+    return () => window.clearInterval(timer);
+  }, [live, pollSnapshot]);
+
   const visible = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     if (!needle) return changes;
@@ -150,6 +191,38 @@ export function ChangesFeed() {
     return () => window.removeEventListener("scroll", onScroll);
   }, [onScroll]);
 
+  // Word wrap is off unless this browser turned it on before.
+  useEffect(() => {
+    try {
+      setWrap(window.localStorage.getItem(WRAP_KEY) === "1");
+    } catch {
+      // Storage blocked: keep the default.
+    }
+  }, []);
+
+  function toggleWrap(): void {
+    setWrap((current) => {
+      try {
+        window.localStorage.setItem(WRAP_KEY, current ? "0" : "1");
+      } catch {
+        // Storage blocked: the choice lasts until reload.
+      }
+      return !current;
+    });
+  }
+
+  // Card tops stick under this bar on phones, so publish its height.
+  useEffect(() => {
+    const bar = barRef.current;
+    const root = rootRef.current;
+    if (!bar || !root) return;
+    const observer = new ResizeObserver(() => {
+      root.style.setProperty("--changes-bar-h", `${bar.offsetHeight}px`);
+    });
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
+
   function jumpToLive(): void {
     setFollowing(true);
     setUnseen(0);
@@ -158,10 +231,14 @@ export function ChangesFeed() {
   }
 
   return (
-    <div className="relative flex flex-1 flex-col md:min-h-0">
-      {/* On phones this bar sticks to the top of the scrolling page, so the
-          title, live state and filter stay in view; wider screens keep it static. */}
-      <div className="sticky top-0 z-10 -mx-4 mb-2 flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-background px-4 py-2 text-sm sm:-mx-6 sm:px-6 md:static md:mx-0 md:border-0 md:bg-transparent md:p-0">
+    <div ref={rootRef} className="relative flex flex-1 flex-col md:min-h-0">
+      {/* On phones this bar sticks to the top of the scrolling page (under the
+          nav bar while it shows), so the title, live state and filter stay in
+          view; wider screens keep it static. */}
+      <div
+        ref={barRef}
+        className="sticky top-(--nav-offset,0px) z-10 -mx-4 transition-[top] duration-200 motion-reduce:transition-none mb-2 flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-background px-4 py-2 text-sm sm:-mx-6 sm:px-6 md:static md:mx-0 md:border-0 md:bg-transparent md:p-0"
+      >
         <h1 className="text-lg font-semibold tracking-tight md:hidden">Changes</h1>
         <LiveBadge live={live} status={status} />
         <span className="text-muted-foreground">
@@ -188,10 +265,24 @@ export function ChangesFeed() {
               type="search"
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
-              placeholder="Filter by path or agent"
+              placeholder="Filter"
               className="h-8 w-full rounded-md border border-border bg-background pl-7 pr-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </label>
+          <Button
+            size="sm"
+            variant={wrap ? "secondary" : "outline"}
+            aria-pressed={wrap}
+            onClick={toggleWrap}
+            tooltip={
+              wrap
+                ? "Long lines wrap. Turn off to scroll them sideways."
+                : "Long lines scroll sideways. Turn on to wrap them."
+            }
+          >
+            <WrapText aria-hidden />
+            Wrap
+          </Button>
           <Button
             size="sm"
             variant="outline"
@@ -231,7 +322,7 @@ export function ChangesFeed() {
           <ol className="flex flex-col gap-3 p-2 sm:p-3">
             {visible.map((change) => (
               <li key={change.seq}>
-                <ChangeCard change={change} />
+                <ChangeCard change={change} wrap={wrap} />
               </li>
             ))}
           </ol>
@@ -293,7 +384,13 @@ function LiveBadge({ live, status }: { live: string; status: WatcherStatus | nul
   );
 }
 
-const ChangeCard = memo(function ChangeCard({ change }: { change: RepoChange }) {
+const ChangeCard = memo(function ChangeCard({
+  change,
+  wrap,
+}: {
+  change: RepoChange;
+  wrap: boolean;
+}) {
   const [mode, setMode] = useState<"save" | "commit">("save");
   const [full, setFull] = useState<{ patch?: FilePatch; error?: string; loading: boolean }>({
     loading: false,
@@ -323,65 +420,86 @@ const ChangeCard = memo(function ChangeCard({ change }: { change: RepoChange }) 
   }
 
   const patch = mode === "save" ? change.patch : full.patch;
+  const slash = change.path.lastIndexOf("/");
+  const dir = slash >= 0 ? change.path.slice(0, slash + 1) : "";
+  const base = change.path.slice(slash + 1);
+  const meta = (
+    <>
+      {change.agent ? (
+        <span className="inline-flex min-w-0 items-center gap-1">
+          <AgentChip name={change.agent.name} />
+          {change.agent.tool ? <span className="truncate">via {change.agent.tool}</span> : null}
+        </span>
+      ) : (
+        <Tooltip content="No agent's write tool named this file just before the save. It may have come from a person, a script, or a shell command.">
+          <span className="min-w-0 truncate">No agent recorded</span>
+        </Tooltip>
+      )}
+      <span className="shrink-0 whitespace-nowrap">
+        <FormattedDateTime iso={change.at} kind="timestamp" />
+      </span>
+    </>
+  );
 
   return (
+    // overflow-clip, not overflow-hidden: a clipping box that is not a scroll
+    // container lets the card top stick while the card scrolls past.
     <article
       className={cn(
-        "overflow-hidden rounded-md border border-l-4 border-border bg-card",
+        "overflow-clip rounded-md border border-l-4 border-border bg-card",
         TONE[tone].accentBorder,
       )}
     >
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-2 text-sm">
-        <Tooltip content={KIND_LABEL[change.kind]}>
-          <KindIcon
-            aria-label={KIND_LABEL[change.kind]}
-            className={cn("size-4 shrink-0", TONE[tone].text)}
-          />
-        </Tooltip>
-        <Link
-          href={`/files?path=${encodeURIComponent(change.path)}`}
-          className="min-w-0 break-all font-mono text-[13px] font-medium underline-offset-2 hover:underline"
-        >
-          {change.path}
-        </Link>
-        <span className="font-mono text-xs">
-          <span className={TONE.done.text}>+{change.patch.added}</span>{" "}
-          <span className={TONE.danger.text}>−{change.patch.removed}</span>
-        </span>
-        <span className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
-          {change.agent ? (
-            <span className="inline-flex items-center gap-1">
-              <AgentChip name={change.agent.name} />
-              {change.agent.tool ? <span>via {change.agent.tool}</span> : null}
-            </span>
-          ) : (
-            <Tooltip content="No agent's write tool named this file just before the save. It may have come from a person, a script, or a shell command.">
-              <span>No agent recorded</span>
-            </Tooltip>
-          )}
-          <FormattedDateTime iso={change.at} kind="timestamp" />
-        </span>
-      </header>
+      {/* The card top stays in view while a long diff scrolls under it. */}
+      <div className={cn(CARD_TOP_STICKY, "z-[5] border-b border-border bg-card")}>
+        <header className="flex min-w-0 items-center gap-2 px-3 py-1.5 text-sm sm:gap-3">
+          <Tooltip content={KIND_LABEL[change.kind]}>
+            <KindIcon
+              aria-label={KIND_LABEL[change.kind]}
+              className={cn("size-4 shrink-0", TONE[tone].text)}
+            />
+          </Tooltip>
+          {/* The folder part gives way first, so the file name stays readable. */}
+          <Link
+            href={`/files?path=${encodeURIComponent(change.path)}`}
+            aria-label={change.path}
+            className="flex min-w-0 font-mono text-[13px] font-medium underline-offset-2 hover:underline"
+          >
+            {dir ? <span className="min-w-0 truncate text-muted-foreground">{dir}</span> : null}
+            <span className="max-w-full shrink-0 truncate">{base}</span>
+          </Link>
+          <span className="shrink-0 font-mono text-xs">
+            <span className={TONE.done.text}>+{change.patch.added}</span>{" "}
+            <span className={TONE.danger.text}>−{change.patch.removed}</span>
+          </span>
+          <span className="ml-auto hidden min-w-0 shrink-0 items-center gap-3 text-xs text-muted-foreground sm:flex">
+            {meta}
+          </span>
+        </header>
 
-      <div className="flex items-center gap-1 border-b border-border px-2 py-1 text-xs">
-        <Button
-          size="xs"
-          variant={mode === "save" ? "secondary" : "ghost"}
-          aria-pressed={mode === "save"}
-          onClick={() => setMode("save")}
-        >
-          This save
-        </Button>
-        <Button
-          size="xs"
-          variant={mode === "commit" ? "secondary" : "ghost"}
-          aria-pressed={mode === "commit"}
-          onClick={() => void showSinceCommit()}
-          disabled={change.kind === "deleted"}
-          tooltip="The file's whole diff against the last commit, as it is on disk now."
-        >
-          Since last commit
-        </Button>
+        <div className="flex min-w-0 items-center gap-1 border-t border-border px-2 py-1 text-xs">
+          <Button
+            size="xs"
+            variant={mode === "save" ? "secondary" : "ghost"}
+            aria-pressed={mode === "save"}
+            onClick={() => setMode("save")}
+          >
+            This save
+          </Button>
+          <Button
+            size="xs"
+            variant={mode === "commit" ? "secondary" : "ghost"}
+            aria-pressed={mode === "commit"}
+            onClick={() => void showSinceCommit()}
+            disabled={change.kind === "deleted"}
+            tooltip="The file's whole diff against the last commit, as it is on disk now."
+          >
+            Since last commit
+          </Button>
+          <span className="ml-auto flex min-w-0 items-center gap-2 pr-1 text-muted-foreground sm:hidden">
+            {meta}
+          </span>
+        </div>
       </div>
 
       {mode === "commit" && full.loading ? (
@@ -389,13 +507,13 @@ const ChangeCard = memo(function ChangeCard({ change }: { change: RepoChange }) 
       ) : mode === "commit" && full.error ? (
         <p className="px-3 py-2 text-xs text-muted-foreground">{full.error}</p>
       ) : patch ? (
-        <UnifiedDiff patch={patch} />
+        <UnifiedDiff patch={patch} wrap={wrap} />
       ) : null}
     </article>
   );
 });
 
-function UnifiedDiff({ patch }: { patch: FilePatch }) {
+function UnifiedDiff({ patch, wrap }: { patch: FilePatch; wrap: boolean }) {
   if (patch.hunks.length === 0) {
     return (
       <p className="px-3 py-2 text-xs text-muted-foreground">
@@ -404,11 +522,11 @@ function UnifiedDiff({ patch }: { patch: FilePatch }) {
     );
   }
   return (
-    <div className="overflow-x-auto">
+    <div className={wrap ? undefined : "overflow-x-auto"}>
       <table className="w-full border-collapse font-mono text-xs leading-5">
         <tbody>
           {patch.hunks.map((hunk) => (
-            <HunkRows key={`${hunk.oldStart}:${hunk.newStart}`} hunk={hunk} />
+            <HunkRows key={`${hunk.oldStart}:${hunk.newStart}`} hunk={hunk} wrap={wrap} />
           ))}
         </tbody>
       </table>
@@ -422,7 +540,7 @@ function UnifiedDiff({ patch }: { patch: FilePatch }) {
   );
 }
 
-function HunkRows({ hunk }: { hunk: DiffHunk }) {
+function HunkRows({ hunk, wrap }: { hunk: DiffHunk; wrap: boolean }) {
   let oldLine = hunk.oldStart;
   let newLine = hunk.newStart;
   const rows = hunk.lines.map((line, index) => {
@@ -460,7 +578,11 @@ function HunkRows({ hunk }: { hunk: DiffHunk }) {
           {line.op === "\\" ? "" : line.op}
         </td>
         <td
-          className={cn("whitespace-pre pr-3", line.op === "\\" && "italic text-muted-foreground")}
+          className={cn(
+            "pr-3",
+            wrap ? "whitespace-pre-wrap wrap-anywhere" : "whitespace-pre",
+            line.op === "\\" && "italic text-muted-foreground",
+          )}
         >
           {line.text}
         </td>
