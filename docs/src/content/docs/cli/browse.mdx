@@ -272,7 +272,7 @@ These assert on the rendered layout and surface findings in the JSON envelope; e
 | `--no-check-a11y-annotate` | Skip accessibility annotations. |
 | `--text-scale <factor>` | Enlarge text by a factor from `1` to `4` (`2` is 200%) after the page loads and any `--fill`, `--click`, or `--batch` steps. `--evaluate`, every check, the screenshot, and the snapshot see the enlarged page. |
 | `--text-scale-source <source>` | `browser` raises the browser's default font size, which every `rem`, `em`, percentage, and inherited size follows. `os` applies the operating-system text scale, which Chromium honors only on pages that declare `<meta name="text-scale" content="scale">`. Default `browser`. |
-| `--check-text-scale [selector]` | Measure every visible text element before and after enlargement (factor `2` unless `--text-scale` is set) and report the text that did not grow. |
+| `--check-text-scale [selector]` | Measure every visible text element before and after enlargement (factor `2` unless `--text-scale` is set) and report the text that did not grow. Needs a factor of `1.25` or more; smaller factors cannot separate growth from rounding. Text inside a hidden or fully transparent container is skipped. |
 | `--check-text-scale-fail` | Run the text-scale check when needed; exit 2 when any visible text did not grow, a scope is missing, or no comparison was possible. |
 | `--no-check-text-scale-annotate` | Skip text-scale annotations. |
 

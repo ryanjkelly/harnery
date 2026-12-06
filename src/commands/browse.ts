@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import type { Command } from "commander";
+import { type Command, Option } from "commander";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import type { EmitContext, HarneryProgramContext } from "../commander.ts";
@@ -144,6 +144,7 @@ import {
   compareTextSizes,
   parseTextScaleFactor,
   parseTextScaleSource,
+  TEXT_SCALE_MIN_CHECK_FACTOR,
   type TextScaleResult,
 } from "../lib/browser/text-scale.ts";
 import {
@@ -892,11 +893,11 @@ export function registerBrowseCommand(
       [] as string[],
     )
     .option("--assert-fail", "Exit 2 if any --assert fails; requires at least one --assert.")
-    .option(
-      "--check-hit [selector]",
-      "Check pointer-target size and spacing in the document or optional scope (repeatable).",
-      collectOptionalSelector,
-      [] as Array<string | null>,
+    .addOption(
+      optionalSelectorOption(
+        "--check-hit [selector]",
+        "Check pointer-target size and spacing in the document or optional scope (repeatable).",
+      ),
     )
     .option(
       "--check-hit-profile <profile>",
@@ -908,13 +909,13 @@ export function registerBrowseCommand(
       "Run a document-wide target-size check when needed; exit 2 when it fails or is incomplete.",
     )
     .option("--no-check-hit-annotate", "Skip target-size screenshot annotations.")
-    .option(
-      "--check-a11y [selector]",
-      "Run the WCAG 2.x A/AA accessibility rules (labels, alt text, page language, ARIA, " +
-        "contrast, target size, zoom locks) on the document or optional scope (repeatable). An " +
-        "automated rule pass, not a full audit: keyboard order and focus traps still need a check.",
-      collectOptionalSelector,
-      [] as Array<string | null>,
+    .addOption(
+      optionalSelectorOption(
+        "--check-a11y [selector]",
+        "Run the WCAG 2.x A/AA accessibility rules (labels, alt text, page language, ARIA, " +
+          "contrast, target size, zoom locks) on the document or optional scope (repeatable). An " +
+          "automated rule pass, not a full audit: keyboard order and focus traps still need a check.",
+      ),
     )
     .option(
       "--check-a11y-impact <level>",
@@ -1163,6 +1164,16 @@ async function runBrowse(
       : opts.checkTextScale !== undefined
         ? 2
         : undefined;
+  if (
+    opts.checkTextScale !== undefined &&
+    textScaleFactor !== undefined &&
+    textScaleFactor < TEXT_SCALE_MIN_CHECK_FACTOR
+  ) {
+    throw new Error(
+      `--check-text-scale needs --text-scale ${TEXT_SCALE_MIN_CHECK_FACTOR} or more; smaller ` +
+        "factors cannot separate growth from rounding",
+    );
+  }
 
   // Commander: `--no-cookies` turns `opts.cookies` into `false`. Default is `true`.
   const jar =
@@ -2690,25 +2701,25 @@ function parseNonNegativeNumber(value: string, flag: string): number {
   return parsed;
 }
 
-// A bare optional-value flag never reaches its parser: Commander stores `true`
-// instead. The first bare use therefore leaves `true` behind, which means one
-// whole-document scope.
-function collectOptionalSelector(
-  value: string | boolean,
-  previous: Array<string | null> | boolean = [],
-): Array<string | null> {
-  const list = Array.isArray(previous) ? previous : previous === true ? [null] : [];
-  return [...list, typeof value === "string" ? value : null];
+// A repeatable flag whose selector is optional. Without a preset, Commander
+// skips the parser on a bare use and overwrites the collected list with `true`,
+// dropping scopes given earlier. The empty-string preset routes bare uses
+// through the collector, where they add one whole-document scope.
+function optionalSelectorOption(flags: string, description: string): Option {
+  return new Option(flags, description)
+    .preset("")
+    .argParser(collectOptionalSelector)
+    .default([] as Array<string | null>);
 }
 
-function normalizeOptionalSelectors(value: unknown): Array<string | null> | undefined {
-  if (value === true) return [null];
-  return Array.isArray(value) ? value : undefined;
+function collectOptionalSelector(
+  value: string,
+  previous: Array<string | null> = [],
+): Array<string | null> {
+  return [...previous, value === "" ? null : value];
 }
 
 function normalizeCheckFailOptions(opts: BrowseOpts): void {
-  opts.checkHit = normalizeOptionalSelectors(opts.checkHit);
-  opts.checkA11y = normalizeOptionalSelectors(opts.checkA11y);
   // Whole-document checks can be enabled by their fail flag. Selector-based
   // checks cannot invent a scope, so reject the invocation before Chromium
   // opens instead of returning a misleading zero.
@@ -2978,12 +2989,23 @@ function applyAccessibilityFailGates(opts: BrowseOpts, results: AccessibilityRes
     const detail = !t.found
       ? "element not found"
       : t.outcome === "unknown"
-        ? "no comparable text sample (empty scope, factor 1, or the page changed while measuring)"
+        ? textScaleUnknownReason(t)
         : `${t.counts.fixed} text element${t.counts.fixed === 1 ? "" : "s"} did not grow` +
           (worst ? `, e.g. ${worst.selector} "${worst.text}" stayed ${worst.afterPx}px` : "");
     emit.log(`check-text-scale FAIL ${t.selector ?? "document"}: ${detail}`, "warn");
     process.exitCode = 2;
   }
+}
+
+function textScaleUnknownReason(t: TextScaleResult): string {
+  if (t.counts.total === 0) return "no visible text in scope";
+  if (t.unmatched > t.counts.total) {
+    return `the page changed while it was measured (${t.unmatched} elements in only one sample)`;
+  }
+  if (t.truncated) {
+    return "the text sample hit the scan budget; raise --check-scan-node-budget or narrow the scope";
+  }
+  return "no comparable text sample";
 }
 
 // Optional-selector flags resolve to a scope: a string selector, or null for

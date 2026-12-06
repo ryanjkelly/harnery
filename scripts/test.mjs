@@ -20,6 +20,7 @@ const browserFiles = new Set([
   "src/lib/browser/netscape-cookies.test.ts",
   "src/lib/browser/session-browser.test.ts",
   "src/lib/browser/session-control.test.ts",
+  "tests/e2e/browse-accessibility.test.ts",
   "tests/e2e/browse-asserts.test.ts",
   "tests/e2e/browse-collect.test.ts",
   "tests/e2e/browse-content-checks.test.ts",

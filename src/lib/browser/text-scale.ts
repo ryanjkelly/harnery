@@ -27,6 +27,12 @@ export const DEFAULT_FIXED_FONT_PX = 13;
 export const TEXT_SCALE_TOLERANCE = 0.05;
 /** Growth at or below this ratio counts as no growth. */
 export const TEXT_SCALE_FIXED_RATIO = 1.05;
+/**
+ * The smallest factor the comparison can judge. Below it the scaled threshold
+ * (factor less the tolerance) falls under the no-growth ratio, so text that
+ * never grew would count as scaled.
+ */
+export const TEXT_SCALE_MIN_CHECK_FACTOR = 1.25;
 
 export interface TextSizeSample {
   selector: string;
@@ -151,9 +157,12 @@ export function compareTextSizes(
   );
   const truncated = before.truncated || after.truncated;
   const unmatched = beforeMap.size + afterMap.size - 2 * matched;
-  // Factor 1 cannot show growth; a page that mostly changed cannot be compared.
+  // A factor near 1 cannot separate growth from rounding; a page that mostly
+  // changed cannot be compared.
   const outcome: TextScaleOutcome =
-    factor <= 1 || counts.total === 0 || matched * 2 < Math.max(beforeMap.size, afterMap.size)
+    factor < TEXT_SCALE_MIN_CHECK_FACTOR ||
+    counts.total === 0 ||
+    matched * 2 < Math.max(beforeMap.size, afterMap.size)
       ? "unknown"
       : counts.fixed > 0
         ? "fail"
@@ -211,6 +220,14 @@ export function buildTextSizeSampler(): (args: {
       }
       return parts.join(" > ");
     };
+    // Opacity is not inherited, so text inside a transparent container (a
+    // closed menu, an inactive slide) reports opacity 1 on itself.
+    const hiddenByAncestor = (element: Element): boolean => {
+      for (let node: Element | null = element; node; node = node.parentElement) {
+        if (Number.parseFloat(getComputedStyle(node).opacity) === 0) return true;
+      }
+      return false;
+    };
     const elements: TextSizeSample[] = [];
     let truncated = false;
     const walker = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT);
@@ -225,10 +242,10 @@ export function buildTextSizeSampler(): (args: {
         const r = element.getBoundingClientRect();
         if (
           style.display !== "none" &&
-          style.visibility !== "hidden" &&
-          Number.parseFloat(style.opacity) > 0 &&
+          style.visibility === "visible" &&
           r.width > 0 &&
-          r.height > 0
+          r.height > 0 &&
+          !hiddenByAncestor(element)
         ) {
           if (elements.length >= budget) {
             truncated = true;

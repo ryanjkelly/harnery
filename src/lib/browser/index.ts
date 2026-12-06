@@ -1,3 +1,12 @@
+export type {
+  A11yCheckArgs,
+  A11yImpact,
+  A11yNode,
+  A11yOutcome,
+  A11yResult,
+  A11yRuleFinding,
+} from "./a11y.js";
+export { A11Y_DEFAULT_TAGS, A11Y_IMPACTS, parseA11yImpact } from "./a11y.js";
 export {
   type AssertOp,
   type AssertResult,
@@ -248,6 +257,21 @@ export type {
   TargetSizeProfile,
   TargetSizeResult,
 } from "./target-size.js";
+export type {
+  TextScaleElement,
+  TextScaleElementOutcome,
+  TextScaleOutcome,
+  TextScaleResult,
+  TextScaleSource,
+  TextSizeSample,
+  TextSizeSnapshot,
+} from "./text-scale.js";
+export {
+  compareTextSizes,
+  parseTextScaleFactor,
+  parseTextScaleSource,
+  TEXT_SCALE_MIN_CHECK_FACTOR,
+} from "./text-scale.js";
 export {
   bandOversizedRect,
   cutCost,

@@ -3,6 +3,7 @@ import {
   compareTextSizes,
   parseTextScaleFactor,
   parseTextScaleSource,
+  TEXT_SCALE_MIN_CHECK_FACTOR,
   type TextSizeSnapshot,
 } from "./text-scale.ts";
 
@@ -103,6 +104,21 @@ describe("compareTextSizes", () => {
       factor: 1,
     });
     expect(result.outcome).toBe("unknown");
+  });
+
+  test("a factor too small to separate growth from rounding never passes unchanged text", () => {
+    for (const factor of [1.03, 1.05, 1.1, 1.2]) {
+      const result = compareTextSizes(snapshot(16, [["#a", 16]]), snapshot(16, [["#a", 16]]), {
+        ...args,
+        factor,
+      });
+      expect(result.outcome).toBe("unknown");
+    }
+    const result = compareTextSizes(snapshot(16, [["#a", 16]]), snapshot(20, [["#a", 16]]), {
+      ...args,
+      factor: TEXT_SCALE_MIN_CHECK_FACTOR,
+    });
+    expect(result.outcome).toBe("fail");
   });
 });
 

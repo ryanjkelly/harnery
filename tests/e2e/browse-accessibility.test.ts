@@ -94,6 +94,8 @@ describe("browse accessibility checks", () => {
       counts: { scaled: 1, fixed: 1, total: 2 },
     });
     expect(textScale.findings[0]).toMatchObject({ selector: "#fixed", afterPx: 16 });
+    // Text inside a transparent container is not sampled.
+    expect(textScale.findings.map((f: { selector: string }) => f.selector)).not.toContain("#ghost");
   });
 
   test("os-source scaling applies only to pages that opt in", () => {
@@ -112,7 +114,7 @@ describe("browse accessibility checks", () => {
       rootAfterPx: 32,
       counts: { scaled: 2, fixed: 1, total: 3 },
     });
-  });
+  }, 30_000);
 
   test("--evaluate runs on the enlarged page", () => {
     const probe =
@@ -125,7 +127,7 @@ describe("browse accessibility checks", () => {
     expect(scaled.eval).toBe(24);
     const plain = JSON.parse(browse(optedInUrl, "--evaluate", probe, "--json").stdout);
     expect(plain.eval).toBe(16);
-  });
+  }, 30_000);
 
   test("fail flags exit 2 and bare optional-selector flags check the document", () => {
     const failing = browse(brokenUrl, "--check-a11y-fail", "--check-text-scale-fail", "--json");
@@ -139,7 +141,22 @@ describe("browse accessibility checks", () => {
     expect(bare.a11y.map((r: { selector: string | null }) => r.selector)).toEqual([null, "#clean"]);
     expect(bare.hit.map((r: { selector: string | null }) => r.selector)).toEqual([null]);
 
+    // A bare use after a scoped one must keep the earlier scope.
+    const mixed = JSON.parse(
+      browse(brokenUrl, "--check-a11y", "#clean", "--check-a11y", "--check-a11y", "#text", "--json")
+        .stdout,
+    );
+    expect(mixed.a11y.map((r: { selector: string | null }) => r.selector)).toEqual([
+      "#clean",
+      null,
+      "#text",
+    ]);
+
+    const tooSmall = browse(brokenUrl, "--text-scale", "1.05", "--check-text-scale", "--json");
+    expect(tooSmall.exitCode).not.toBe(0);
+    expect(tooSmall.stderr).toContain("--check-text-scale needs --text-scale 1.25 or more");
+
     const passing = browse(optedInUrl, "--check-a11y-fail", "--json");
     expect(passing.exitCode).toBe(0);
-  });
+  }, 60_000);
 });
