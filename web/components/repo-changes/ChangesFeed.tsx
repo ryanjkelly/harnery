@@ -159,13 +159,18 @@ export function ChangesFeed() {
 
   return (
     <div className="relative flex flex-1 flex-col md:min-h-0">
-      <div className="mb-2 flex shrink-0 flex-wrap items-center gap-2 text-sm">
+      {/* On phones this bar sticks to the top of the scrolling page, so the
+          title, live state and filter stay in view; wider screens keep it static. */}
+      <div className="sticky top-0 z-10 -mx-4 mb-2 flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-background px-4 py-2 text-sm sm:-mx-6 sm:px-6 md:static md:mx-0 md:border-0 md:bg-transparent md:p-0">
+        <h1 className="text-lg font-semibold tracking-tight md:hidden">Changes</h1>
         <LiveBadge live={live} status={status} />
         <span className="text-muted-foreground">
           {changes.length} {changes.length === 1 ? "change" : "changes"}
-          {status?.state === "watching"
-            ? ` · ${status.dirs.toLocaleString()} folders in ${status.repos.length} ${status.repos.length === 1 ? "repository" : "repositories"}`
-            : ""}
+          {status?.state === "watching" ? (
+            <span className="hidden sm:inline">
+              {` · ${status.dirs.toLocaleString()} folders in ${status.repos.length} ${status.repos.length === 1 ? "repository" : "repositories"}`}
+            </span>
+          ) : null}
         </span>
         {status?.capped ? (
           <span className={cn("rounded border px-1.5 py-0.5 text-xs", TONE.warn.pill)}>

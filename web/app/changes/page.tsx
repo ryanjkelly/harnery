@@ -35,19 +35,11 @@ export default async function ChangesPage() {
     // Phones scroll the whole page; wider screens pin it and scroll the feed panel.
     <div className="flex min-h-dvh flex-col bg-background md:fixed md:inset-0 md:min-h-0 md:overflow-hidden">
       <PageShell width="fill" compactNav={false}>
+        {/* Phones get the title in the feed's sticky bar instead, so it stays in view. */}
         <PageHeader
-          className="mb-3 shrink-0"
+          className="mb-3 hidden shrink-0 md:flex"
           title="Changes"
-          description={
-            <>
-              <span className="md:hidden">Every saved file as a diff, newest at the bottom.</span>
-              <span className="hidden md:inline">
-                {
-                  "Every saved file in this project's repositories, as a diff, newest at the bottom. Each card shows what that save changed; open one to see its whole diff since the last commit. Ignored files and secret-looking paths are never shown."
-                }
-              </span>
-            </>
-          }
+          description="Every saved file in this project's repositories, as a diff, newest at the bottom. Each card shows what that save changed; open one to see its whole diff since the last commit. Ignored files and secret-looking paths are never shown."
         />
         <AgentChipProvider summaries={summaries}>
           <ChangesFeed />
