@@ -2,7 +2,7 @@
 
 import { ArrowDown, FileDiff, FilePlus2, FileX2, Loader2, Search, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { AgentChip } from "@/components/AgentChip";
 import { FormattedDateTime } from "@/components/FormattedDateTime";
@@ -114,33 +114,51 @@ export function ChangesFeed() {
     );
   }, [changes, filter]);
 
+  // Wide screens scroll the list inside its own panel; phones scroll the
+  // whole page, because a panel under the header and toolbar leaves only a
+  // sliver of the screen for diffs. The panel's computed overflow tells
+  // which one is in use.
+  const scroller = useCallback((): HTMLElement | null => {
+    const panel = scrollRef.current;
+    if (!panel) return null;
+    if (getComputedStyle(panel).overflowY !== "visible") return panel;
+    return (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
+  }, []);
+
   // Follow the newest change at the bottom while the reader is there.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `visible` is the trigger; each new card must re-pin the scroll.
   useLayoutEffect(() => {
     if (!following) return;
-    const el = scrollRef.current;
+    const el = scroller();
     if (el) el.scrollTop = el.scrollHeight;
-  }, [visible, following]);
+  }, [visible, following, scroller]);
 
-  function onScroll(): void {
-    const el = scrollRef.current;
+  const onScroll = useCallback((): void => {
+    const el = scroller();
     if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_THRESHOLD_PX;
+    const viewport = el === scrollRef.current ? el.clientHeight : window.innerHeight;
+    const nearBottom = el.scrollHeight - el.scrollTop - viewport < FOLLOW_THRESHOLD_PX;
     if (nearBottom !== followingRef.current) {
       setFollowing(nearBottom);
       if (nearBottom) setUnseen(0);
     }
-  }
+  }, [scroller]);
+
+  // Page scrolling (phones) reports on the window, not the panel.
+  useEffect(() => {
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [onScroll]);
 
   function jumpToLive(): void {
     setFollowing(true);
     setUnseen(0);
-    const el = scrollRef.current;
+    const el = scroller();
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative flex flex-1 flex-col md:min-h-0">
       <div className="mb-2 flex shrink-0 flex-wrap items-center gap-2 text-sm">
         <LiveBadge live={live} status={status} />
         <span className="text-muted-foreground">
@@ -154,18 +172,19 @@ export function ChangesFeed() {
             Folder limit reached; some folders are not watched
           </span>
         ) : null}
-        <div className="ml-auto flex items-center gap-2">
-          <label className="relative">
+        <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
+          <label className="relative min-w-0 flex-1 sm:flex-none">
             <span className="sr-only">Filter by path or agent</span>
             <Search
               aria-hidden
               className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
             />
             <input
+              type="search"
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
               placeholder="Filter by path or agent"
-              className="h-8 w-56 rounded-md border border-border bg-background pl-7 pr-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="h-8 w-full rounded-md border border-border bg-background pl-7 pr-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </label>
           <Button
@@ -193,7 +212,7 @@ export function ChangesFeed() {
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className="min-h-0 flex-1 overflow-y-auto rounded-md border border-border bg-card/30"
+        className="rounded-md border border-border bg-card/30 md:min-h-0 md:flex-1 md:overflow-y-auto"
       >
         {visible.length === 0 ? (
           <EmptyState icon={<FileDiff aria-hidden />} className="m-4">
@@ -204,7 +223,7 @@ export function ChangesFeed() {
               : "No changes match this filter."}
           </EmptyState>
         ) : (
-          <ol className="flex flex-col gap-3 p-3">
+          <ol className="flex flex-col gap-3 p-2 sm:p-3">
             {visible.map((change) => (
               <li key={change.seq}>
                 <ChangeCard change={change} />
@@ -215,7 +234,7 @@ export function ChangesFeed() {
       </div>
 
       {!following ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
+        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-20 flex justify-center md:absolute md:bottom-4">
           <Button size="sm" className="pointer-events-auto shadow-md" onClick={jumpToLive}>
             <ArrowDown aria-hidden />
             {unseen > 0 ? `Jump to live (${unseen} new)` : "Jump to live"}
