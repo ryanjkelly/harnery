@@ -432,7 +432,7 @@ const ChangeCard = memo(function ChangeCard({
         </span>
       ) : (
         <Tooltip content="No agent's write tool named this file just before the save. It may have come from a person, a script, or a shell command.">
-          <span className="min-w-0 truncate">No agent recorded</span>
+          <span>No agent recorded</span>
         </Tooltip>
       )}
       <span className="shrink-0 whitespace-nowrap">
@@ -496,8 +496,16 @@ const ChangeCard = memo(function ChangeCard({
           >
             Since last commit
           </Button>
-          <span className="ml-auto flex min-w-0 items-center gap-2 pr-1 text-muted-foreground sm:hidden">
-            {meta}
+          {/* Phones: just the agent's name when one is recorded, and the time. */}
+          <span className="ml-auto flex min-w-0 items-center gap-2 overflow-hidden pr-1 text-muted-foreground sm:hidden">
+            {change.agent ? (
+              <span className="min-w-0 truncate">
+                <AgentChip name={change.agent.name} />
+              </span>
+            ) : null}
+            <span className="shrink-0 whitespace-nowrap">
+              <FormattedDateTime iso={change.at} kind="timestamp" />
+            </span>
           </span>
         </div>
       </div>
