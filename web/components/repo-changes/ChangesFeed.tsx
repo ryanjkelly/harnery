@@ -1,0 +1,456 @@
+"use client";
+
+import { ArrowDown, FileDiff, FilePlus2, FileX2, Loader2, Search, Trash2 } from "lucide-react";
+import Link from "next/link";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+
+import { AgentChip } from "@/components/AgentChip";
+import { FormattedDateTime } from "@/components/FormattedDateTime";
+import { EmptyState } from "@/components/layout/EmptyState";
+import { Button } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
+import type { DiffHunk, FilePatch } from "@/lib/repo-changes/patch";
+import type { ChangeKind, RepoChange, WatcherStatus } from "@/lib/repo-changes/watcher";
+import { TONE, type Tone } from "@/lib/tone";
+import { useLiveSignal } from "@/lib/useLiveSignal";
+
+/** Changes kept in the browser. */
+const CLIENT_LIMIT = 300;
+/** Distance from the bottom that still counts as "following". */
+const FOLLOW_THRESHOLD_PX = 120;
+
+const KIND_TONE: Record<ChangeKind, Tone> = { added: "done", modified: "act", deleted: "danger" };
+const KIND_LABEL: Record<ChangeKind, string> = {
+  added: "Added",
+  modified: "Modified",
+  deleted: "Deleted",
+};
+
+function mergeChanges(current: RepoChange[], incoming: RepoChange[]): RepoChange[] {
+  if (incoming.length === 0) return current;
+  const seen = new Set(current.map((change) => change.seq));
+  const merged = [...current];
+  for (const change of incoming) if (!seen.has(change.seq)) merged.push(change);
+  merged.sort((a, b) => a.seq - b.seq);
+  return merged.length > CLIENT_LIMIT ? merged.slice(-CLIENT_LIMIT) : merged;
+}
+
+export function ChangesFeed() {
+  const [changes, setChanges] = useState<RepoChange[]>([]);
+  const [status, setStatus] = useState<WatcherStatus | null>(null);
+  const [filter, setFilter] = useState("");
+  const [following, setFollowing] = useState(true);
+  const [unseen, setUnseen] = useState(0);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const followingRef = useRef(true);
+  followingRef.current = following;
+  const bootRef = useRef<string | null>(null);
+  const lastSeqRef = useRef(0);
+
+  const accept = useCallback((incoming: RepoChange[], boot?: string) => {
+    if (boot && bootRef.current && boot !== bootRef.current) {
+      // The dashboard restarted: its history starts over.
+      lastSeqRef.current = 0;
+      setChanges([]);
+    }
+    if (boot) bootRef.current = boot;
+    if (incoming.length === 0) return;
+    lastSeqRef.current = Math.max(lastSeqRef.current, ...incoming.map((change) => change.seq));
+    setChanges((current) => mergeChanges(current, incoming));
+    if (!followingRef.current) setUnseen((count) => count + incoming.length);
+  }, []);
+
+  const onStatus = useCallback(
+    (next: WatcherStatus) => {
+      setStatus(next);
+      accept([], next.boot);
+    },
+    [accept],
+  );
+
+  const pollSnapshot = useCallback(async () => {
+    try {
+      const response = await fetch(`/api/repo-changes/list?after=${lastSeqRef.current}`, {
+        cache: "no-store",
+      });
+      if (!response.ok) return;
+      const body = (await response.json()) as { status: WatcherStatus; changes: RepoChange[] };
+      if (bootRef.current && body.status.boot !== bootRef.current) {
+        onStatus(body.status);
+        const full = await fetch("/api/repo-changes/list", { cache: "no-store" });
+        if (full.ok) accept(((await full.json()) as { changes: RepoChange[] }).changes);
+        return;
+      }
+      onStatus(body.status);
+      accept(body.changes);
+    } catch {
+      // The next poll retries.
+    }
+  }, [accept, onStatus]);
+
+  const live = useLiveSignal({
+    streamUrl: "/api/repo-changes",
+    versionUrl: "/api/repo-changes/version",
+    pollMs: 2_000,
+    fetchOnFallbackStart: true,
+    onFallbackChange: () => void pollSnapshot(),
+    events: {
+      ready: (event) => onStatus(JSON.parse(event.data) as WatcherStatus),
+      status: (event) => onStatus(JSON.parse(event.data) as WatcherStatus),
+      snapshot: (event) => accept((JSON.parse(event.data) as { changes: RepoChange[] }).changes),
+      change: (event) => accept([JSON.parse(event.data) as RepoChange]),
+      heartbeat: () => undefined,
+    },
+  });
+
+  const visible = useMemo(() => {
+    const needle = filter.trim().toLowerCase();
+    if (!needle) return changes;
+    return changes.filter(
+      (change) =>
+        change.path.toLowerCase().includes(needle) ||
+        (change.agent?.name.toLowerCase().includes(needle) ?? false),
+    );
+  }, [changes, filter]);
+
+  // Follow the newest change at the bottom while the reader is there.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `visible` is the trigger; each new card must re-pin the scroll.
+  useLayoutEffect(() => {
+    if (!following) return;
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [visible, following]);
+
+  function onScroll(): void {
+    const el = scrollRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_THRESHOLD_PX;
+    if (nearBottom !== followingRef.current) {
+      setFollowing(nearBottom);
+      if (nearBottom) setUnseen(0);
+    }
+  }
+
+  function jumpToLive(): void {
+    setFollowing(true);
+    setUnseen(0);
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className="mb-2 flex shrink-0 flex-wrap items-center gap-2 text-sm">
+        <LiveBadge live={live} status={status} />
+        <span className="text-muted-foreground">
+          {changes.length} {changes.length === 1 ? "change" : "changes"}
+          {status?.state === "watching"
+            ? ` · ${status.dirs.toLocaleString()} folders in ${status.repos.length} ${status.repos.length === 1 ? "repository" : "repositories"}`
+            : ""}
+        </span>
+        {status?.capped ? (
+          <span className={cn("rounded border px-1.5 py-0.5 text-xs", TONE.warn.pill)}>
+            Folder limit reached; some folders are not watched
+          </span>
+        ) : null}
+        <div className="ml-auto flex items-center gap-2">
+          <label className="relative">
+            <span className="sr-only">Filter by path or agent</span>
+            <Search
+              aria-hidden
+              className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+            />
+            <input
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              placeholder="Filter by path or agent"
+              className="h-8 w-56 rounded-md border border-border bg-background pl-7 pr-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
+          </label>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setChanges([]);
+              setUnseen(0);
+            }}
+            disabled={changes.length === 0}
+            tooltip="Clear the cards on this screen. New saves keep arriving."
+          >
+            <Trash2 aria-hidden />
+            Clear
+          </Button>
+        </div>
+      </div>
+
+      {status?.state === "failed" ? (
+        <div className={cn("mb-2 rounded-md border px-3 py-2 text-sm", TONE.danger.surface)}>
+          The watcher could not start: {status.error ?? "unknown error"}
+        </div>
+      ) : null}
+
+      <div
+        ref={scrollRef}
+        onScroll={onScroll}
+        className="min-h-0 flex-1 overflow-y-auto rounded-md border border-border bg-card/30"
+      >
+        {visible.length === 0 ? (
+          <EmptyState icon={<FileDiff aria-hidden />} className="m-4">
+            {changes.length === 0
+              ? status?.state === "watching"
+                ? "Watching. Saved files will appear here as diffs."
+                : "Starting the watcher…"
+              : "No changes match this filter."}
+          </EmptyState>
+        ) : (
+          <ol className="flex flex-col gap-3 p-3">
+            {visible.map((change) => (
+              <li key={change.seq}>
+                <ChangeCard change={change} />
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+
+      {!following ? (
+        <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
+          <Button size="sm" className="pointer-events-auto shadow-md" onClick={jumpToLive}>
+            <ArrowDown aria-hidden />
+            {unseen > 0 ? `Jump to live (${unseen} new)` : "Jump to live"}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function LiveBadge({ live, status }: { live: string; status: WatcherStatus | null }) {
+  const starting = !status || status.state === "starting" || status.state === "idle";
+  const tone: Tone =
+    status?.state === "failed"
+      ? "danger"
+      : live === "live"
+        ? "done"
+        : live === "connecting" || starting
+          ? "neutral"
+          : "act";
+  const label =
+    status?.state === "failed"
+      ? "Stopped"
+      : starting
+        ? "Starting"
+        : live === "live"
+          ? "Live"
+          : live === "connecting"
+            ? "Connecting"
+            : "Live (polling)";
+  const hint =
+    live === "live"
+      ? "Changes stream in as files are saved."
+      : "This connection buffers streaming, so the page checks for new changes every 2 seconds.";
+  return (
+    <Tooltip content={hint}>
+      <span
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-xs",
+          TONE[tone].pill,
+        )}
+      >
+        {starting ? (
+          <Loader2 aria-hidden className="size-3 animate-spin motion-reduce:animate-none" />
+        ) : (
+          <span aria-hidden className={cn("size-1.5 rounded-full", TONE[tone].dot)} />
+        )}
+        {label}
+      </span>
+    </Tooltip>
+  );
+}
+
+const ChangeCard = memo(function ChangeCard({ change }: { change: RepoChange }) {
+  const [mode, setMode] = useState<"save" | "commit">("save");
+  const [full, setFull] = useState<{ patch?: FilePatch; error?: string; loading: boolean }>({
+    loading: false,
+  });
+  const tone = KIND_TONE[change.kind];
+  const KindIcon =
+    change.kind === "added" ? FilePlus2 : change.kind === "deleted" ? FileX2 : FileDiff;
+
+  async function showSinceCommit(): Promise<void> {
+    setMode("commit");
+    setFull({ loading: true });
+    try {
+      const response = await fetch(
+        `/api/repo-changes/full?path=${encodeURIComponent(change.path)}`,
+        {
+          cache: "no-store",
+        },
+      );
+      const body = (await response.json()) as { patch?: FilePatch; error?: string; kind?: string };
+      if (!response.ok) setFull({ loading: false, error: body.error ?? `HTTP ${response.status}` });
+      else if (body.kind === "unchanged")
+        setFull({ loading: false, error: "The file now matches the last commit." });
+      else setFull({ loading: false, patch: body.patch });
+    } catch {
+      setFull({ loading: false, error: "Could not load the diff." });
+    }
+  }
+
+  const patch = mode === "save" ? change.patch : full.patch;
+
+  return (
+    <article
+      className={cn(
+        "overflow-hidden rounded-md border border-l-4 border-border bg-card",
+        TONE[tone].accentBorder,
+      )}
+    >
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-2 text-sm">
+        <Tooltip content={KIND_LABEL[change.kind]}>
+          <KindIcon
+            aria-label={KIND_LABEL[change.kind]}
+            className={cn("size-4 shrink-0", TONE[tone].text)}
+          />
+        </Tooltip>
+        <Link
+          href={`/files?path=${encodeURIComponent(change.path)}`}
+          className="min-w-0 break-all font-mono text-[13px] font-medium underline-offset-2 hover:underline"
+        >
+          {change.path}
+        </Link>
+        <span className="font-mono text-xs">
+          <span className={TONE.done.text}>+{change.patch.added}</span>{" "}
+          <span className={TONE.danger.text}>−{change.patch.removed}</span>
+        </span>
+        <span className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
+          {change.agent ? (
+            <span className="inline-flex items-center gap-1">
+              <AgentChip name={change.agent.name} />
+              {change.agent.tool ? <span>via {change.agent.tool}</span> : null}
+            </span>
+          ) : (
+            <Tooltip content="No agent's write tool named this file just before the save. It may have come from a person, a script, or a shell command.">
+              <span>No agent recorded</span>
+            </Tooltip>
+          )}
+          <FormattedDateTime iso={change.at} kind="timestamp" />
+        </span>
+      </header>
+
+      <div className="flex items-center gap-1 border-b border-border px-2 py-1 text-xs">
+        <Button
+          size="xs"
+          variant={mode === "save" ? "secondary" : "ghost"}
+          aria-pressed={mode === "save"}
+          onClick={() => setMode("save")}
+        >
+          This save
+        </Button>
+        <Button
+          size="xs"
+          variant={mode === "commit" ? "secondary" : "ghost"}
+          aria-pressed={mode === "commit"}
+          onClick={() => void showSinceCommit()}
+          disabled={change.kind === "deleted"}
+          tooltip="The file's whole diff against the last commit, as it is on disk now."
+        >
+          Since last commit
+        </Button>
+      </div>
+
+      {mode === "commit" && full.loading ? (
+        <p className="px-3 py-2 text-xs text-muted-foreground">Loading…</p>
+      ) : mode === "commit" && full.error ? (
+        <p className="px-3 py-2 text-xs text-muted-foreground">{full.error}</p>
+      ) : patch ? (
+        <UnifiedDiff patch={patch} />
+      ) : null}
+    </article>
+  );
+});
+
+function UnifiedDiff({ patch }: { patch: FilePatch }) {
+  if (patch.hunks.length === 0) {
+    return (
+      <p className="px-3 py-2 text-xs text-muted-foreground">
+        No line changes (whitespace or line endings only).
+      </p>
+    );
+  }
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse font-mono text-xs leading-5">
+        <tbody>
+          {patch.hunks.map((hunk) => (
+            <HunkRows key={`${hunk.oldStart}:${hunk.newStart}`} hunk={hunk} />
+          ))}
+        </tbody>
+      </table>
+      {patch.truncated ? (
+        <p className="border-t border-border px-3 py-1.5 text-xs text-muted-foreground">
+          {patch.omittedLines.toLocaleString()} more diff lines not shown. Open the file to see all
+          of it.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function HunkRows({ hunk }: { hunk: DiffHunk }) {
+  let oldLine = hunk.oldStart;
+  let newLine = hunk.newStart;
+  const rows = hunk.lines.map((line, index) => {
+    let left = "";
+    let right = "";
+    if (line.op === " ") {
+      left = String(oldLine++);
+      right = String(newLine++);
+    } else if (line.op === "-") {
+      left = String(oldLine++);
+    } else if (line.op === "+") {
+      right = String(newLine++);
+    }
+    const rowTone =
+      line.op === "+" ? TONE.done.surface : line.op === "-" ? TONE.danger.surface : "";
+    return (
+      // biome-ignore lint/suspicious/noArrayIndexKey: hunk lines have no identity beyond position
+      <tr key={index} className={rowTone}>
+        <td className="w-10 select-none px-2 text-right align-top text-subtle-foreground">
+          {left}
+        </td>
+        <td className="w-10 select-none px-2 text-right align-top text-subtle-foreground">
+          {right}
+        </td>
+        <td
+          className={cn(
+            "w-4 select-none align-top",
+            line.op === "+"
+              ? TONE.done.text
+              : line.op === "-"
+                ? TONE.danger.text
+                : "text-subtle-foreground",
+          )}
+        >
+          {line.op === "\\" ? "" : line.op}
+        </td>
+        <td
+          className={cn("whitespace-pre pr-3", line.op === "\\" && "italic text-muted-foreground")}
+        >
+          {line.text}
+        </td>
+      </tr>
+    );
+  });
+  return (
+    <>
+      <tr className="bg-muted/50">
+        <td colSpan={4} className="px-2 py-0.5 text-muted-foreground">
+          @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
+        </td>
+      </tr>
+      {rows}
+    </>
+  );
+}

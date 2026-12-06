@@ -1,6 +1,7 @@
 import {
   CalendarClock,
   Clapperboard,
+  FileDiff,
   FolderTree,
   Gauge,
   HardDrive,
@@ -52,6 +53,13 @@ export const APP_ROUTES: readonly AppRoute[] = [
     group: "activity",
     icon: Radio,
     keywords: ["session", "commands", "stream", "intent", "shell"],
+  },
+  {
+    href: "/changes",
+    label: "Changes",
+    group: "activity",
+    icon: FileDiff,
+    keywords: ["diff", "edits", "files", "saves", "git", "live", "watch", "patch"],
   },
   {
     href: "/servers",
