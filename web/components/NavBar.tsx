@@ -7,9 +7,11 @@ import { useEffect, useState } from "react";
 
 import { openCommandPalette } from "@/components/palette/CommandPalette";
 import { OPEN_SETTINGS_EVENT } from "@/components/palette/registrars/ActionsRegistrar";
+import { cn } from "@/lib/cn";
 import { APP_ROUTES, isRouteActive } from "@/lib/palette/routes";
 import { AttentionReplayBell } from "./AttentionReplayBell";
 import { LiveRefresher } from "./LiveRefresher";
+import { NavMenu, type NavMenuEntry } from "./NavMenu";
 import { SettingsDialog } from "./SettingsDialog";
 import { Tooltip } from "./ui/tooltip";
 
@@ -35,70 +37,61 @@ export function NavBar({ scannedDir, compact = false }: { scannedDir: string; co
 
   // Routes render in registry order with a separator between groups, so
   // related surfaces (activity / direction / execution / library) cluster.
-  const nav: Array<{ type: "link"; href: string; label: string } | { type: "sep"; key: string }> =
-    [];
+  const nav: NavMenuEntry[] = [];
   let prevGroup: string | null = null;
   for (const r of APP_ROUTES) {
     if (r.navigation === false) continue;
     if (prevGroup !== null && r.group !== prevGroup)
       nav.push({ type: "sep", key: `sep-${r.group}` });
-    nav.push({ type: "link", href: r.href, label: r.href === "/" ? "Dashboard" : r.label });
+    nav.push({
+      type: "link",
+      href: r.href,
+      label: r.href === "/" ? "Dashboard" : r.label,
+      icon: r.icon,
+    });
     prevGroup = r.group;
   }
 
   return (
-    <header className={`shrink-0 border-b border-border ${compact ? "" : "mb-8"}`}>
+    // Phones always get one row: emblem, a page menu and the icon buttons.
+    // From md up, regular pages list every page inline; compact pages keep the menu.
+    <header className={cn("relative shrink-0 border-b border-border", !compact && "mb-4 md:mb-8")}>
       <div
-        className={
-          compact
-            ? "mx-auto flex min-h-14 items-center justify-between gap-3 px-4 py-2"
-            : "max-w-screen-2xl mx-auto px-6 py-4 flex items-baseline justify-between gap-6 flex-wrap"
-        }
+        className={cn(
+          "mx-auto flex min-h-14 items-center justify-between gap-3 px-4 py-2",
+          !compact &&
+            "max-w-screen-2xl md:min-h-0 md:flex-wrap md:items-baseline md:gap-6 md:px-6 md:py-4",
+        )}
       >
-        <div className="flex items-baseline flex-wrap gap-x-4 gap-y-1 sm:gap-6">
+        <div
+          className={cn(
+            "flex min-w-0 items-center gap-3 sm:gap-4",
+            !compact && "md:flex-wrap md:items-baseline md:gap-x-6 md:gap-y-1",
+          )}
+        >
           <Link
             href="/"
             prefetch={false}
-            className="flex items-center gap-2 font-semibold text-base hover:text-foreground"
+            aria-label="Harnery dashboard"
+            className="flex shrink-0 items-center gap-2 font-semibold text-base hover:text-foreground"
           >
             {/* Brand emblem (provisional). Served from web/public/; swap when final. */}
             <img src="/harnery-emblem.svg" alt="" width={22} height={22} className="shrink-0" />
-            Harnery
+            <span className="hidden sm:inline">Harnery</span>
           </Link>
-          {compact ? (
-            <nav aria-label="Application">
-              <details className="relative">
-                <summary className="cursor-pointer rounded-md border border-border px-3 py-1.5 text-sm text-foreground hover:bg-muted">
-                  Files
-                </summary>
-                <div className="absolute left-0 top-full z-50 mt-2 grid max-h-[75vh] w-64 gap-1 overflow-auto rounded-lg border border-border bg-background p-2 shadow-xl">
-                  {nav.map((entry) =>
-                    entry.type === "sep" ? (
-                      <hr key={entry.key} className="my-1 border-border" />
-                    ) : (
-                      <Link
-                        key={entry.href}
-                        href={entry.href}
-                        prefetch={false}
-                        className="rounded px-3 py-2 text-sm hover:bg-muted"
-                        aria-current={isRouteActive(entry.href, pathname) ? "page" : undefined}
-                      >
-                        {entry.label}
-                      </Link>
-                    ),
-                  )}
-                </div>
-              </details>
-            </nav>
-          ) : (
-            <nav className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-muted-foreground">
+          <NavMenu
+            entries={nav}
+            pathname={pathname}
+            className={compact ? undefined : "md:hidden"}
+          />
+          {compact ? null : (
+            <nav
+              aria-label="Application"
+              className="hidden flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-muted-foreground md:flex"
+            >
               {nav.map((entry) =>
                 entry.type === "sep" ? (
-                  <span
-                    key={entry.key}
-                    aria-hidden
-                    className="hidden select-none text-border sm:inline"
-                  >
+                  <span key={entry.key} aria-hidden className="select-none text-border">
                     ·
                   </span>
                 ) : (
@@ -123,7 +116,12 @@ export function NavBar({ scannedDir, compact = false }: { scannedDir: string; co
         {/* items-center (not baseline): the icon buttons have no text baseline,
             so a baseline row drops them to their bottom edge. The cluster still
             baseline-ties to the left nav via its first item (LIVE). */}
-        <div className={`flex min-w-0 items-center ${compact ? "gap-2 sm:gap-3" : "gap-4"}`}>
+        <div
+          className={cn(
+            "flex shrink-0 items-center gap-2 sm:gap-3",
+            !compact && "md:shrink md:min-w-0 md:gap-4",
+          )}
+        >
           <LiveRefresher />
           {/* min-w-0 + a viewport-relative cap so the (long, unbreakable) scan
               path truncates on narrow screens instead of forcing horizontal
@@ -132,7 +130,7 @@ export function NavBar({ scannedDir, compact = false }: { scannedDir: string; co
             className={
               compact
                 ? "hidden min-w-0 max-w-[30vw] truncate font-mono text-xs text-muted-foreground md:block"
-                : "text-xs font-mono text-muted-foreground truncate min-w-0 max-w-[45vw] sm:max-w-105"
+                : "hidden min-w-0 max-w-[45vw] truncate font-mono text-xs text-muted-foreground md:block md:max-w-105"
             }
           >
             {scannedDir}
