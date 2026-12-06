@@ -936,8 +936,8 @@ export function registerBrowseCommand(
     .option("--no-check-a11y-annotate", "Skip accessibility screenshot annotations.")
     .option(
       "--text-scale <factor>",
-      "Enlarge text by this factor (1-4; 2 = 200%) after the page loads. Every later check, " +
-        "the screenshot and the snapshot see the enlarged page.",
+      "Enlarge text by this factor (1-4; 2 = 200%) after the page loads and any interactions. " +
+        "--evaluate, every check, the screenshot and the snapshot see the enlarged page.",
     )
     .option(
       "--text-scale-source <source>",
@@ -1326,15 +1326,8 @@ async function runBrowse(
       return;
     }
 
-    let evalResult: unknown;
-    if (opts.evaluate) {
-      evalResult = await browser.evaluate<unknown>(opts.evaluate);
-    }
-
-    if (opts.reviewPackPlan || opts.reviewPack) await browser.waitForReviewReady();
-
-    // Enlarge text before every gate so layout checks, the screenshot and the
-    // snapshot all see the enlarged page. The before/after samples must bracket
+    // Enlarge text before --evaluate and every gate, so the caller's script,
+    // layout checks, the screenshot and the snapshot all see the enlarged page. The before/after samples must bracket
     // only the scale change: nothing else may touch the DOM between them.
     let textScale: TextScaleResult | undefined;
     if (textScaleFactor !== undefined) {
@@ -1369,6 +1362,13 @@ async function runBrowse(
               };
       }
     }
+
+    let evalResult: unknown;
+    if (opts.evaluate) {
+      evalResult = await browser.evaluate<unknown>(opts.evaluate);
+    }
+
+    if (opts.reviewPackPlan || opts.reviewPack) await browser.waitForReviewReady();
 
     // Run visibility checks AFTER any --batch interactions but BEFORE the
     // screenshot. Annotation injection happens between sampling and capture

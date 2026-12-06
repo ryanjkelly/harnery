@@ -114,6 +114,19 @@ describe("browse accessibility checks", () => {
     });
   });
 
+  test("--evaluate runs on the enlarged page", () => {
+    const probe =
+      '(() => { const p = document.createElement("span"); p.style.fontSize = "medium"; ' +
+      "document.body.append(p); const px = parseFloat(getComputedStyle(p).fontSize); " +
+      "p.remove(); return px; })()";
+    const scaled = JSON.parse(
+      browse(optedInUrl, "--text-scale", "1.5", "--evaluate", probe, "--json").stdout,
+    );
+    expect(scaled.eval).toBe(24);
+    const plain = JSON.parse(browse(optedInUrl, "--evaluate", probe, "--json").stdout);
+    expect(plain.eval).toBe(16);
+  });
+
   test("fail flags exit 2 and bare optional-selector flags check the document", () => {
     const failing = browse(brokenUrl, "--check-a11y-fail", "--check-text-scale-fail", "--json");
     expect(failing.exitCode).toBe(2);
