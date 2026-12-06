@@ -264,6 +264,41 @@ These assert on the rendered layout and surface findings in the JSON envelope; e
 | `--check-hit-profile <profile>` | `wcag-aa` uses 24px; `comfortable` uses 44px as a product-quality policy. Default `wcag-aa`. |
 | `--check-hit-fail` | Exit 2 on target-size `fail`, `unknown`, or a missing scope. |
 | `--no-check-hit-annotate` | Skip target-size annotations. |
+| `--check-a11y [selector]` | Run the WCAG 2.x level A and AA accessibility rules in the document or optional scope: form labels, alternative text, page language, ARIA, contrast, target size, and zoom locks. Repeatable. |
+| `--check-a11y-impact <level>` | Lowest violation impact that fails the check: `minor`, `moderate`, `serious`, or `critical`. Default `minor`. |
+| `--check-a11y-disable <rules>` | Comma-separated rule ids to skip, such as `color-contrast` when `--check-contrast` already runs. |
+| `--check-a11y-best-practice` | Also run the engine's best-practice rules, such as heading order and landmarks. |
+| `--check-a11y-fail` | Run a document-wide check when needed; exit 2 when a violation meets the impact level or a scope is missing. |
+| `--no-check-a11y-annotate` | Skip accessibility annotations. |
+| `--text-scale <factor>` | Enlarge text by a factor from `1` to `4` (`2` is 200%) after the page loads. Every later check, the screenshot, and the snapshot see the enlarged page. |
+| `--text-scale-source <source>` | `browser` raises the browser's default font size, which every `rem`, `em`, percentage, and inherited size follows. `os` applies the operating-system text scale, which Chromium honors only on pages that declare `<meta name="text-scale" content="scale">`. Default `browser`. |
+| `--check-text-scale [selector]` | Measure every visible text element before and after enlargement (factor `2` unless `--text-scale` is set) and report the text that did not grow. |
+| `--check-text-scale-fail` | Run the text-scale check when needed; exit 2 when any visible text did not grow, a scope is missing, or no comparison was possible. |
+| `--no-check-text-scale-annotate` | Skip text-scale annotations. |
+
+The accessibility rule pass reports each violated rule once, with its impact,
+help text, and up to ten offending elements; `nodeCount` keeps the full total.
+Rules the engine cannot decide alone are listed under `incomplete` and make an
+otherwise clean result `unknown`. A passing result means no automated rule
+failed. It does not show that the page works with a keyboard, keeps focus
+inside an open dialog, or reads in a sensible order.
+
+Text enlargement samples the same elements before and after the change, so the
+page must not change while it is measured. Each text element is `scaled` when
+it reaches the factor within 5%, `partial` when it grew but fell short (fluid
+type that mixes viewport and root units usually lands here), and `fixed` when it
+did not grow. Only `fixed` text fails the check. The result also reports the
+root font size before and after and the page's `text-scale` meta tag. Combine
+`--text-scale` with `--viewport`, `--check-overflow`, `--check-clip`, and
+`--check-truncation` to see whether the layout survives the larger text:
+
+```bash
+harn browse https://example.com --viewport mobile --text-scale 2 \
+  --check-text-scale-fail --check-overflow-fail --check-truncation-fail
+```
+
+With `--text-scale-source os`, a page without the meta tag renders unchanged,
+which matches what a reader with a larger system text size sees on it.
 
 Alignment and gap checks cluster wrapped rows or columns before comparing them.
 They measure the rendered result rather than trusting `align-items`, `gap`, or

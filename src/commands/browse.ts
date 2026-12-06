@@ -18,6 +18,13 @@ import { PNG } from "pngjs";
 import type { EmitContext, HarneryProgramContext } from "../commander.ts";
 import { harnCliEntry } from "../core/cli-entry.ts";
 import { resolveBinName } from "../core/config.ts";
+import {
+  A11Y_DEFAULT_TAGS,
+  A11Y_IMPACTS as A11Y_IMPACT_ORDER,
+  type A11yImpact,
+  type A11yResult,
+  parseA11yImpact,
+} from "../lib/browser/a11y.ts";
 import { splitBatchSteps } from "../lib/browser/batch-steps.ts";
 import {
   CAPTURE_FIDELITY_MISMATCH_THRESHOLD,
@@ -133,6 +140,12 @@ import {
   type BrowserSessionServer,
   startBrowserSessionServer,
 } from "../lib/browser/session-control.ts";
+import {
+  compareTextSizes,
+  parseTextScaleFactor,
+  parseTextScaleSource,
+  type TextScaleResult,
+} from "../lib/browser/text-scale.ts";
 import {
   type CaptureFingerprint,
   captureThumbnailFingerprint,
@@ -339,6 +352,19 @@ interface BrowseOpts {
   checkHitProfile?: string;
   checkHitFail?: boolean;
   checkHitAnnotate?: boolean;
+  // Accessibility rule pass. Optional selector; null means the document. Repeatable.
+  checkA11y?: Array<string | null>;
+  checkA11yImpact?: string;
+  checkA11yDisable?: string;
+  checkA11yBestPractice?: boolean;
+  checkA11yFail?: boolean;
+  checkA11yAnnotate?: boolean;
+  // Enlarged text
+  textScale?: string;
+  textScaleSource?: string;
+  checkTextScale?: boolean | string;
+  checkTextScaleFail?: boolean;
+  checkTextScaleAnnotate?: boolean;
   // Visual regression
   baseline?: string;
   diff?: string;
@@ -869,10 +895,7 @@ export function registerBrowseCommand(
     .option(
       "--check-hit [selector]",
       "Check pointer-target size and spacing in the document or optional scope (repeatable).",
-      (value: string | boolean, previous: Array<string | null> = []) => [
-        ...previous,
-        typeof value === "string" ? value : null,
-      ],
+      collectOptionalSelector,
       [] as Array<string | null>,
     )
     .option(
@@ -885,6 +908,54 @@ export function registerBrowseCommand(
       "Run a document-wide target-size check when needed; exit 2 when it fails or is incomplete.",
     )
     .option("--no-check-hit-annotate", "Skip target-size screenshot annotations.")
+    .option(
+      "--check-a11y [selector]",
+      "Run the WCAG 2.x A/AA accessibility rules (labels, alt text, page language, ARIA, " +
+        "contrast, target size, zoom locks) on the document or optional scope (repeatable). An " +
+        "automated rule pass, not a full audit: keyboard order and focus traps still need a check.",
+      collectOptionalSelector,
+      [] as Array<string | null>,
+    )
+    .option(
+      "--check-a11y-impact <level>",
+      "Lowest violation impact that fails the check: minor | moderate | serious | critical.",
+      "minor",
+    )
+    .option(
+      "--check-a11y-disable <rules>",
+      "Comma-separated rule ids to skip, e.g. color-contrast when --check-contrast already runs.",
+    )
+    .option(
+      "--check-a11y-best-practice",
+      "Also run the engine's best-practice rules (heading order, landmarks, one main heading).",
+    )
+    .option(
+      "--check-a11y-fail",
+      "Run a document-wide accessibility check when needed; exit 2 on a failing violation.",
+    )
+    .option("--no-check-a11y-annotate", "Skip accessibility screenshot annotations.")
+    .option(
+      "--text-scale <factor>",
+      "Enlarge text by this factor (1-4; 2 = 200%) after the page loads. Every later check, " +
+        "the screenshot and the snapshot see the enlarged page.",
+    )
+    .option(
+      "--text-scale-source <source>",
+      "How text is enlarged: browser (the browser default font size; scales rem, em and " +
+        "inherited sizes on any page) | os (the operating-system text scale; applies only to " +
+        'pages with <meta name="text-scale" content="scale">).',
+      "browser",
+    )
+    .option(
+      "--check-text-scale [selector]",
+      "Report text that did not grow under --text-scale (default factor 2) in the document or " +
+        "optional scope, with the root font size and the text-scale meta tag.",
+    )
+    .option(
+      "--check-text-scale-fail",
+      "Run the text-scale check when needed; exit 2 when any visible text did not grow.",
+    )
+    .option("--no-check-text-scale-annotate", "Skip text-scale screenshot annotations.")
     .option(
       "--baseline <name>",
       "Save the captured screenshot as a named baseline at " +
@@ -1080,6 +1151,18 @@ async function runBrowse(
     throw new Error("--check-runts-max-findings must be an integer from 1 to 5000.");
   }
   const hitProfile = parseTargetSizeProfile(opts.checkHitProfile ?? "wcag-aa");
+  const a11yImpact: A11yImpact = parseA11yImpact(opts.checkA11yImpact ?? "minor");
+  const a11yDisabled = (opts.checkA11yDisable ?? "")
+    .split(",")
+    .map((rule) => rule.trim())
+    .filter(Boolean);
+  const textScaleSource = parseTextScaleSource(opts.textScaleSource ?? "browser");
+  const textScaleFactor =
+    opts.textScale !== undefined
+      ? parseTextScaleFactor(opts.textScale)
+      : opts.checkTextScale !== undefined
+        ? 2
+        : undefined;
 
   // Commander: `--no-cookies` turns `opts.cookies` into `false`. Default is `true`.
   const jar =
@@ -1249,6 +1332,43 @@ async function runBrowse(
     }
 
     if (opts.reviewPackPlan || opts.reviewPack) await browser.waitForReviewReady();
+
+    // Enlarge text before every gate so layout checks, the screenshot and the
+    // snapshot all see the enlarged page. The before/after samples must bracket
+    // only the scale change: nothing else may touch the DOM between them.
+    let textScale: TextScaleResult | undefined;
+    if (textScaleFactor !== undefined) {
+      const scope = opts.checkTextScale !== undefined ? contentScope(opts.checkTextScale) : null;
+      const budget = scanNodeBudget ?? 5000;
+      const before =
+        opts.checkTextScale !== undefined ? await browser.sampleTextSizes(scope, budget) : null;
+      await browser.applyTextScale(textScaleFactor, textScaleSource);
+      if (opts.checkTextScale !== undefined) {
+        const after = await browser.sampleTextSizes(scope, budget);
+        textScale =
+          before && after
+            ? compareTextSizes(before, after, {
+                selector: scope,
+                factor: textScaleFactor,
+                source: textScaleSource,
+                maxFindings: 50,
+              })
+            : {
+                rule: "text-scale",
+                selector: scope,
+                found: false,
+                outcome: "fail",
+                factor: textScaleFactor,
+                source: textScaleSource,
+                textScaleMeta: null,
+                rootBeforePx: 0,
+                rootAfterPx: 0,
+                counts: { scaled: 0, partial: 0, fixed: 0, total: 0 },
+                findings: [],
+                truncated: false,
+              };
+      }
+    }
 
     // Run visibility checks AFTER any --batch interactions but BEFORE the
     // screenshot. Annotation injection happens between sampling and capture
@@ -1461,6 +1581,16 @@ async function runBrowse(
     }: Partial<Awaited<ReturnType<typeof collectGates>>> = opts.reviewPackReservation
       ? {}
       : await collectGates();
+    let a11y: A11yResult[] | undefined;
+    if (opts.checkA11y && opts.checkA11y.length > 0) {
+      a11y = await browser.checkA11y(opts.checkA11y, {
+        tags: [...A11Y_DEFAULT_TAGS, ...(opts.checkA11yBestPractice ? ["best-practice"] : [])],
+        disableRules: a11yDisabled,
+        failImpact: a11yImpact,
+        maxNodesPerRule: 10,
+      });
+    }
+    const accessibility: AccessibilityResults = { a11y, textScale };
     // Vision critique. Capture tiles BEFORE any annotation overlays are injected
     // so the model sees the real page, not our boxes.
     let critique: CritiqueResult | undefined;
@@ -1683,7 +1813,10 @@ async function runBrowse(
     if (annotateHit) {
       await browser.annotateTargetSize(hit!);
     }
-    const contentBoxes = content ? collectContentBoxes(content, opts) : [];
+    const contentBoxes = [
+      ...(content ? collectContentBoxes(content, opts) : []),
+      ...collectAccessibilityBoxes(accessibility, opts),
+    ];
     if (contentBoxes.length > 0) {
       await browser.annotateContent(contentBoxes);
     }
@@ -1762,6 +1895,7 @@ async function runBrowse(
         qaPlan,
         qaReuse ? summarizeReuse(qaReuse) : undefined,
         reviewPack,
+        accessibility,
       );
     } else {
       await runTrioMode(
@@ -1783,6 +1917,7 @@ async function runBrowse(
         qaPlan,
         qaReuse ? summarizeReuse(qaReuse) : undefined,
         reviewPack,
+        accessibility,
       );
     }
 
@@ -1875,6 +2010,7 @@ async function runBrowse(
 
     applyLayoutLintFailGates(opts, layoutLint, hit);
     applyContentFailGates(opts, content);
+    applyAccessibilityFailGates(opts, accessibility);
     if (opts.checkCritiqueFail && critique && critique.outcome !== "pass") {
       const detail =
         critique.outcome === "skipped"
@@ -2171,6 +2307,7 @@ async function runPrintMode(
   qaPlan: QaPlanReport | undefined,
   qaReuse: Record<string, unknown> | undefined,
   reviewPack: ReviewPackReport | undefined,
+  accessibility: AccessibilityResults = {},
 ): Promise<void> {
   let body: string | null = null;
   if (opts.html) {
@@ -2201,6 +2338,8 @@ async function runPrintMode(
       result.crowd = layoutLint.crowd;
     }
     if (hit) result.hit = hit;
+    if (accessibility.a11y) result.a11y = accessibility.a11y;
+    if (accessibility.textScale) result.textScale = accessibility.textScale;
     if (content) assignContent(result, content);
     if (critique) result.critique = critique;
     if (asserts) result.asserts = asserts;
@@ -2250,6 +2389,7 @@ async function runTrioMode(
   qaPlan: QaPlanReport | undefined,
   qaReuse: Record<string, unknown> | undefined,
   reviewPack: ReviewPackReport | undefined,
+  accessibility: AccessibilityResults = {},
 ): Promise<void> {
   const prefix = resolveOutPrefix(opts.out);
   mkdirSync(dirname(prefix), { recursive: true });
@@ -2357,6 +2497,8 @@ async function runTrioMode(
     envelope.crowd = layoutLint.crowd;
   }
   if (hit) envelope.hit = hit;
+  if (accessibility.a11y) envelope.a11y = accessibility.a11y;
+  if (accessibility.textScale) envelope.textScale = accessibility.textScale;
   if (content) assignContent(envelope, content);
   if (critique) envelope.critique = critique;
   if (asserts) envelope.asserts = asserts;
@@ -2488,6 +2630,7 @@ async function runTrioMode(
     });
     emit.log(`check-hit:\n${lines.join("\n")}`, "info");
   }
+  logAccessibilitySummary(accessibility);
   if (content) {
     logContentSummary(content);
   }
@@ -2546,7 +2689,25 @@ function parseNonNegativeNumber(value: string, flag: string): number {
   return parsed;
 }
 
+// A bare optional-value flag never reaches its parser: Commander stores `true`
+// instead. The first bare use therefore leaves `true` behind, which means one
+// whole-document scope.
+function collectOptionalSelector(
+  value: string | boolean,
+  previous: Array<string | null> | boolean = [],
+): Array<string | null> {
+  const list = Array.isArray(previous) ? previous : previous === true ? [null] : [];
+  return [...list, typeof value === "string" ? value : null];
+}
+
+function normalizeOptionalSelectors(value: unknown): Array<string | null> | undefined {
+  if (value === true) return [null];
+  return Array.isArray(value) ? value : undefined;
+}
+
 function normalizeCheckFailOptions(opts: BrowseOpts): void {
+  opts.checkHit = normalizeOptionalSelectors(opts.checkHit);
+  opts.checkA11y = normalizeOptionalSelectors(opts.checkA11y);
   // Whole-document checks can be enabled by their fail flag. Selector-based
   // checks cannot invent a scope, so reject the invocation before Chromium
   // opens instead of returning a misleading zero.
@@ -2564,6 +2725,10 @@ function normalizeCheckFailOptions(opts: BrowseOpts): void {
   if (opts.checkHitFail && (!opts.checkHit || opts.checkHit.length === 0)) {
     opts.checkHit = [null];
   }
+  if (opts.checkA11yFail && (!opts.checkA11y || opts.checkA11y.length === 0)) {
+    opts.checkA11y = [null];
+  }
+  if (opts.checkTextScaleFail && opts.checkTextScale === undefined) opts.checkTextScale = true;
 
   const requireTargets = (
     failEnabled: boolean | undefined,
@@ -2712,6 +2877,111 @@ const CONTENT_COLORS = {
   truncation: "#a855f7",
   contrast: "#0891b2",
 } as const;
+
+interface AccessibilityResults {
+  a11y?: A11yResult[];
+  textScale?: TextScaleResult;
+}
+
+const ACCESSIBILITY_COLORS = { a11y: "#7c3aed", textScale: "#db2777" } as const;
+
+function collectAccessibilityBoxes(
+  results: AccessibilityResults,
+  opts: BrowseOpts,
+): ContentAnnotationBox[] {
+  const boxes: ContentAnnotationBox[] = [];
+  if (results.a11y && opts.checkA11yAnnotate !== false) {
+    for (const result of results.a11y) {
+      for (const finding of result.violations) {
+        for (const node of finding.nodes) {
+          // A document-level finding (page language, title) would tint the whole page.
+          if (!node.rect || node.target[0] === "html") continue;
+          boxes.push({
+            rect: node.rect,
+            label: `a11y ${finding.id}${finding.impact ? ` (${finding.impact})` : ""}`,
+            color: ACCESSIBILITY_COLORS.a11y,
+          });
+        }
+      }
+    }
+  }
+  if (results.textScale && opts.checkTextScaleAnnotate !== false) {
+    for (const finding of results.textScale.findings) {
+      if (finding.outcome !== "fixed") continue;
+      boxes.push({
+        rect: finding.rect,
+        label: `text fixed at ${finding.afterPx}px`,
+        color: ACCESSIBILITY_COLORS.textScale,
+      });
+    }
+  }
+  return boxes;
+}
+
+function logAccessibilitySummary(results: AccessibilityResults): void {
+  if (results.a11y) {
+    const lines = results.a11y.map((result) => {
+      if (!result.found) return `  [FAIL] ${result.selector ?? "document"}: element not found`;
+      const rules = result.violations
+        .slice(0, 8)
+        .map((v) => `${v.id}${v.impact ? `/${v.impact}` : ""}×${v.nodeCount}`)
+        .join(", ");
+      return (
+        `  [${result.outcome.toUpperCase()}] ${result.selector ?? "document"}: ` +
+        `${result.violations.length} rule${result.violations.length === 1 ? "" : "s"} violated, ` +
+        `${result.incomplete.length} need review, ${result.passedRules} passed` +
+        (rules ? ` (${rules}${result.violations.length > 8 ? ", …" : ""})` : "")
+      );
+    });
+    const failing = results.a11y.some((result) => result.outcome === "fail");
+    emit.log(`check-a11y:\n${lines.join("\n")}`, failing ? "warn" : "info");
+  }
+  const t = results.textScale;
+  if (t) {
+    const detail = !t.found
+      ? "element not found"
+      : `${t.counts.fixed} fixed, ${t.counts.partial} partial, ${t.counts.scaled} scaled of ` +
+        `${t.counts.total} text elements; root ${t.rootBeforePx}px → ${t.rootAfterPx}px; ` +
+        `text-scale meta ${t.textScaleMeta === null ? "absent" : `"${t.textScaleMeta}"`}` +
+        (t.truncated ? " (incomplete)" : "");
+    emit.log(
+      `check-text-scale: [${t.outcome.toUpperCase()}] ${t.selector ?? "document"} at ${t.factor}× (${t.source}): ${detail}`,
+      t.outcome === "pass" ? "info" : "warn",
+    );
+  }
+}
+
+function applyAccessibilityFailGates(opts: BrowseOpts, results: AccessibilityResults): void {
+  if (opts.checkA11yFail && results.a11y) {
+    for (const result of results.a11y) {
+      if (result.outcome !== "fail") continue;
+      const detail = !result.found
+        ? "element not found"
+        : result.violations
+            .filter(
+              (v) =>
+                v.impact === null ||
+                A11Y_IMPACT_ORDER.indexOf(v.impact) >= A11Y_IMPACT_ORDER.indexOf(result.failImpact),
+            )
+            .map((v) => `${v.id} (${v.impact ?? "unknown impact"}, ${v.nodeCount}): ${v.help}`)
+            .join("; ");
+      emit.log(`check-a11y FAIL ${result.selector ?? "document"}: ${detail}`, "warn");
+      process.exitCode = 2;
+    }
+  }
+  const t = results.textScale;
+  if (opts.checkTextScaleFail && t && t.outcome !== "pass") {
+    const worst = t.findings[0];
+    const detail = !t.found
+      ? "element not found"
+      : t.outcome === "unknown"
+        ? "no comparable text sample (empty scope, factor 1, or the page changed while measuring)"
+        : `${t.counts.fixed} text element${t.counts.fixed === 1 ? "" : "s"} did not grow` +
+          (worst ? `, e.g. ${worst.selector} "${worst.text}" stayed ${worst.afterPx}px` : "");
+    emit.log(`check-text-scale FAIL ${t.selector ?? "document"}: ${detail}`, "warn");
+    process.exitCode = 2;
+  }
+}
 
 // Optional-selector flags resolve to a scope: a string selector, or null for
 // the whole body when the flag was passed bare.

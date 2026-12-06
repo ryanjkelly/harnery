@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Accessibility fixture</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1rem; }
+  .relative { font-size: 1rem; }
+  .fixed { font-size: 16px; }
+  .clamped { font-size: clamp(1rem, 0.5rem + 4vw, 3rem); }
+</style>
+</head>
+<body>
+<main id="broken">
+  <h1>Fixture</h1>
+  <h3>Skipped level</h3>
+  <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40">
+  <input type="text" name="email">
+</main>
+<section id="clean" lang="en">
+  <h2>Clean section</h2>
+  <label for="name">Name</label>
+  <input id="name" type="text">
+</section>
+<section id="text">
+  <p id="relative" class="relative">Relative text grows with the reader's setting.</p>
+  <p id="fixed" class="fixed">Fixed pixel text stays the same size.</p>
+</section>
+</body>
+</html>

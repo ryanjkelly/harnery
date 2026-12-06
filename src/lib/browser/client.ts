@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import axe from "axe-core";
 import {
   type BrowserContext,
+  type CDPSession,
   type ConsoleMessage,
   chromium,
   type Locator,
@@ -18,6 +19,7 @@ import {
   violatesCookiePrefix,
 } from "../cookies/index.ts";
 import { PaceGate, pacePolicyFromEnv } from "../pace/index.ts";
+import { type A11yCheckArgs, type A11yResult, buildA11yCheck } from "./a11y.js";
 import { type AssertResult, type AssertSpec, buildAssertCheck } from "./asserts.js";
 import { stitchPngRows } from "./capture-fidelity.js";
 import {
@@ -71,6 +73,13 @@ import {
   type TargetSizeProfile,
   type TargetSizeResult,
 } from "./target-size.js";
+import {
+  buildTextSizeSampler,
+  DEFAULT_FIXED_FONT_PX,
+  DEFAULT_STANDARD_FONT_PX,
+  type TextScaleSource,
+  type TextSizeSnapshot,
+} from "./text-scale.js";
 import {
   buildAnnotateScript,
   buildClearAnnotationsScript,
@@ -360,6 +369,8 @@ export class Browser {
   private pageErrors: PageErrorEvent[] = [];
   private failedRequests: FailedRequest[] = [];
   private identityReady = new WeakMap<Page, Promise<void>>();
+  /** CDP sessions that hold a text-scale override; detaching one would drop it. */
+  private textScaleSessions = new WeakMap<Page, CDPSession>();
 
   constructor(private opts: BrowserOptions = {}) {
     this.profileDir = opts.profileDir ?? DEFAULT_PROFILE;
@@ -2042,6 +2053,60 @@ export class Browser {
       );
     }
     return results;
+  }
+
+  /**
+   * Run the WCAG A/AA rule set against the page or explicit scopes. Like the
+   * target-size check, the engine bundle is evaluated in the page context so a
+   * document CSP cannot block it.
+   */
+  async checkA11y(
+    selectors: Array<string | null>,
+    args: Omit<A11yCheckArgs, "selector">,
+  ): Promise<A11yResult[]> {
+    await this.currentPage.evaluate(axe.source);
+    const results: A11yResult[] = [];
+    for (const selector of selectors) {
+      results.push(await this.currentPage.evaluate(buildA11yCheck(), { ...args, selector }));
+    }
+    return results;
+  }
+
+  /**
+   * Enlarge text on the current page, as a reader's browser text-size setting
+   * (`browser`) or operating-system text scale (`os`) would. The override lives
+   * on a CDP session kept for the page's lifetime; factor 1 restores defaults.
+   */
+  async applyTextScale(factor: number, source: TextScaleSource): Promise<void> {
+    if (!this.context) throw new Error("Browser not opened. Call open() first.");
+    const page = this.currentPage;
+    let session = this.textScaleSessions.get(page);
+    if (!session) {
+      session = await this.context.newCDPSession(page);
+      this.textScaleSessions.set(page, session);
+    }
+    if (source === "os") {
+      await session.send("Emulation.setEmulatedOSTextScale", { scale: factor });
+    } else {
+      await session.send("Page.setFontSizes", {
+        fontSizes: {
+          standard: Math.round(DEFAULT_STANDARD_FONT_PX * factor),
+          fixed: Math.round(DEFAULT_FIXED_FONT_PX * factor),
+        },
+      });
+    }
+    // Let style and layout settle before anything measures the page.
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => done())),
+        ),
+    );
+  }
+
+  /** Sample the computed size of every visible text-bearing element. */
+  async sampleTextSizes(selector: string | null, budget: number): Promise<TextSizeSnapshot | null> {
+    return await this.currentPage.evaluate(buildTextSizeSampler(), { selector, budget });
   }
 
   /** Draw target-size failures and unknowns on the screenshot. */
