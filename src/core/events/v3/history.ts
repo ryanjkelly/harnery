@@ -1,7 +1,18 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { parseDurationMs } from "../../../lib/duration.ts";
 import { eventV3ArchivesRoot } from "./archive-retention.ts";
+import {
+  compareHistoryRowsV3,
+  compareKeys,
+  type EpochCountV3,
+  type EpochFilterV3,
+  type EpochSinkV3,
+  type EpochTaskV3,
+  localStamp,
+  localStamper,
+  scanEpochV3,
+} from "./history-epoch.ts";
 import { EVENT_V3_LEDGER_RELATIVE_ROOT } from "./reader.ts";
 import { readToolFailureDetailsV3 } from "./tool-failure-details.ts";
 
@@ -114,102 +125,128 @@ export function scanEventHistoryV3(
   filter: EventHistoryFilterV3 = {},
   options: { collectRows?: boolean } = {},
 ): EventHistoryScanV3 {
-  const collectRows = options.collectRows ?? true;
+  const sink: EpochSinkV3 = (options.collectRows ?? true) ? { kind: "all" } : { kind: "summary" };
+  const { tasks, skipped } = planEpochTasks(coordRoot, filter);
+  const spec = epochFilter(filter);
   const epochs: EventHistoryEpochV3[] = [];
   const rows: EventHistoryRowV3[] = [];
-  let skipped = 0;
-  const typeMatch = typeMatcher(filter.types);
-  const session = normalizeSession(filter.session);
-  const subject = filter.subject?.toLowerCase();
-  const outcome = filter.outcome?.toLowerCase();
-  const sinceMs = filter.since?.getTime();
-  const untilMs = filter.until?.getTime();
+  for (const task of tasks) {
+    const result = scanEpochV3(epochTask(task), spec, sink);
+    epochs.push(result.summary);
+    for (const row of result.rows ?? []) rows.push(row);
+  }
+  rows.sort(compareHistoryRowsV3);
+  return { epochs, rows, scanned_epochs: epochs.length, skipped_epochs: skipped };
+}
 
+export interface EventHistoryQueryV3 {
+  epochs: EventHistoryEpochV3[];
+  /** Every row that matched the filter, before `limit`. */
+  matches: number;
+  /** With `countBy`: the groups, sorted as `countEventHistoryV3` sorts them. */
+  counts?: Array<{ key: string; count: number }>;
+  /** Without `countBy`: the newest `limit` matching rows, oldest first (all of them when `limit` is 0). */
+  rows?: EventHistoryRowV3[];
+  scanned_epochs: number;
+  skipped_epochs: number;
+}
+
+/** Above this limit, sorting every row is cheaper than keeping a sorted window per epoch. */
+const NEWEST_WINDOW_MAX = 1024;
+/**
+ * Answer one `events query` without materializing every row: each epoch
+ * returns only its count map or its newest `limit` rows. The result equals
+ * `scanEventHistoryV3` followed by `countEventHistoryV3`, or by
+ * `rows.slice(-limit)`.
+ */
+export function queryEventHistoryV3(
+  coordRoot: string,
+  filter: EventHistoryFilterV3,
+  request: {
+    countBy?: EventHistoryGroupV3;
+    timeZone?: string;
+    limit: number;
+  },
+): EventHistoryQueryV3 {
+  const { tasks, skipped } = planEpochTasks(coordRoot, filter);
+  const sink: EpochSinkV3 = request.countBy
+    ? { kind: "count", by: request.countBy, timeZone: request.timeZone }
+    : request.limit === 0 || request.limit > NEWEST_WINDOW_MAX
+      ? { kind: "all" }
+      : { kind: "newest", limit: request.limit };
+  const scanFilter = epochFilter(filter);
+  const results = tasks.map((task) => scanEpochV3(epochTask(task), scanFilter, sink));
+  const epochs = results.map((result) => result.summary);
+  const matches = results.reduce((total, result) => total + result.matches, 0);
+  const base = { epochs, matches, scanned_epochs: epochs.length, skipped_epochs: skipped };
+  if (sink.kind === "count") {
+    // Order groups by their first row in history order, the order in which
+    // the whole-file reader met them, so the stable sort breaks ties the same way.
+    const groups = new Map<string, EpochCountV3 & { epoch: number }>();
+    results.forEach((result, epoch) => {
+      for (const group of result.counts ?? []) {
+        const seen = groups.get(group.key);
+        if (!seen) groups.set(group.key, { ...group, epoch });
+        else {
+          seen.count += group.count;
+          if (compareKeys(group.first_at, group.first_id, seen.first_at, seen.first_id) < 0) {
+            Object.assign(seen, group, { count: seen.count, epoch });
+          }
+        }
+      }
+    });
+    const ordered = [...groups.values()].sort(
+      (left, right) =>
+        compareKeys(left.first_at, left.first_id, right.first_at, right.first_id) ||
+        left.epoch - right.epoch ||
+        left.first_seq - right.first_seq,
+    );
+    const counts = new Map(ordered.map((group) => [group.key, group.count]));
+    return { ...base, counts: sortCounts(counts, sink.by) };
+  }
+  // Epoch order then file order, so the stable sort breaks exact ties as the full sort does.
+  const rows = results.flatMap((result) => result.rows ?? []).sort(compareHistoryRowsV3);
+  return { ...base, rows: request.limit === 0 ? rows : rows.slice(-request.limit) };
+}
+
+type EpochEntryV3 = Omit<EpochTaskV3, "files">;
+
+/** The epochs a query scans, oldest first. Files are listed later, per epoch. */
+function planEpochTasks(
+  coordRoot: string,
+  filter: EventHistoryFilterV3,
+): { tasks: EpochEntryV3[]; skipped: number } {
+  const sinceMs = filter.since?.getTime();
+  const tasks: EpochEntryV3[] = [];
+  let skipped = 0;
   for (const epoch of listEventHistoryEpochsV3(coordRoot)) {
     if (sinceMs !== undefined && epoch.closed_at && epoch.closed_at.getTime() < sinceMs) {
       skipped++;
       continue;
     }
-    const files = epochFiles(epoch.dir);
-    const summary: EventHistoryEpochV3 = {
-      name: epoch.name,
-      relative_path: epoch.relative_path,
-      files: files.map((file) => file.slice(epoch.dir.length + 1)),
-      bytes: 0,
-      events: 0,
-      malformed_lines: 0,
-      first_at: null,
-      last_at: null,
-    };
-    // Completions carry no tool name or executable; join them to their opening event.
-    const openers = new Map<string, string>();
-    const openerTargets = new Map<string, string>();
-    for (const file of files) {
-      const text = readFileSync(file, "utf8");
-      summary.bytes += Buffer.byteLength(text);
-      for (const line of text.split("\n")) {
-        if (!line) continue;
-        let event: Record<string, unknown>;
-        try {
-          event = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          summary.malformed_lines++;
-          continue;
-        }
-        const recordedAt = str(obj(event.time)?.recorded_at);
-        const eventType = str(event.event_type);
-        if (!recordedAt || !eventType) {
-          summary.malformed_lines++;
-          continue;
-        }
-        summary.events++;
-        if (!summary.first_at || recordedAt < summary.first_at) summary.first_at = recordedAt;
-        if (!summary.last_at || recordedAt > summary.last_at) summary.last_at = recordedAt;
-        if (!collectRows) continue;
-
-        const payload = obj(event.payload) ?? {};
-        const eventId = str(event.event_id) ?? "";
-        const opener = openerSubject(eventType, payload);
-        if (opener) openers.set(eventId, opener);
-        const openerTargetValue = openerTarget(eventType, payload);
-        if (openerTargetValue) openerTargets.set(eventId, openerTargetValue);
-
-        const at = Date.parse(recordedAt);
-        if (sinceMs !== undefined && at < sinceMs) continue;
-        if (untilMs !== undefined && at >= untilMs) continue;
-        if (!typeMatch(eventType)) continue;
-        const instanceId = str(obj(event.scope)?.instance_id) ?? null;
-        if (session && !(instanceId ?? "").startsWith(session)) continue;
-        const openEventId = str(obj(payload.span)?.open_event_id);
-        const rowSubject = opener ?? (openEventId ? (openers.get(openEventId) ?? null) : null);
-        if (subject && rowSubject?.toLowerCase() !== subject) continue;
-        const rowOutcome = str(payload.outcome) ?? null;
-        if (outcome && rowOutcome?.toLowerCase() !== outcome) continue;
-
-        rows.push({
-          epoch: epoch.name,
-          event_id: eventId,
-          event_type: eventType,
-          recorded_at: recordedAt,
-          instance_id: instanceId,
-          component: str(obj(event.producer)?.component) ?? null,
-          subject: rowSubject,
-          outcome: rowOutcome,
-          duration_ms: observedNumber(payload.duration_ms),
-          exit_code: typeof payload.exit_code === "number" ? payload.exit_code : null,
-          target:
-            openerTargetValue ?? (openEventId ? (openerTargets.get(openEventId) ?? null) : null),
-        });
-      }
-    }
-    epochs.push(summary);
+    tasks.push({ name: epoch.name, dir: epoch.dir, relative_path: epoch.relative_path });
   }
-  rows.sort(
-    (left, right) =>
-      left.recorded_at.localeCompare(right.recorded_at) ||
-      left.event_id.localeCompare(right.event_id),
-  );
-  return { epochs, rows, scanned_epochs: epochs.length, skipped_epochs: skipped };
+  return { tasks, skipped };
+}
+
+/**
+ * List an epoch's files when its scan starts, not when the query starts, so
+ * archive cleanup that removes a later epoch mid-query leaves it empty
+ * instead of failing the query.
+ */
+function epochTask(entry: EpochEntryV3): EpochTaskV3 {
+  return { ...entry, files: epochFiles(entry.dir) };
+}
+
+function epochFilter(filter: EventHistoryFilterV3): EpochFilterV3 {
+  return {
+    sinceMs: filter.since?.getTime(),
+    untilMs: filter.until?.getTime(),
+    types: filter.types,
+    session: normalizeSession(filter.session),
+    subject: filter.subject?.toLowerCase(),
+    outcome: filter.outcome?.toLowerCase(),
+  };
 }
 
 /**
@@ -255,10 +292,18 @@ export function countEventHistoryV3(
   timeZone?: string,
 ): Array<{ key: string; count: number }> {
   const counts = new Map<string, number>();
+  const stamp = localStamper(timeZone);
   for (const row of rows) {
-    const key = groupKey(row, by, timeZone);
+    const key = groupKey(row, by, stamp);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
+  return sortCounts(counts, by);
+}
+
+function sortCounts(
+  counts: Map<string, number>,
+  by: EventHistoryGroupV3,
+): Array<{ key: string; count: number }> {
   return [...counts.entries()]
     .map(([key, count]) => ({ key, count }))
     .sort((left, right) =>
@@ -279,7 +324,11 @@ export function parseHistoryInstantV3(value: string, now: Date = new Date()): Da
   return new Date(parsed);
 }
 
-function groupKey(row: EventHistoryRowV3, by: EventHistoryGroupV3, timeZone?: string): string {
+function groupKey(
+  row: EventHistoryRowV3,
+  by: EventHistoryGroupV3,
+  stamp: (iso: string) => string,
+): string {
   switch (by) {
     case "type":
       return row.event_type;
@@ -292,27 +341,13 @@ function groupKey(row: EventHistoryRowV3, by: EventHistoryGroupV3, timeZone?: st
     case "epoch":
       return row.epoch;
     case "day":
-      return localStamp(row.recorded_at, timeZone).slice(0, 10);
+      return stamp(row.recorded_at).slice(0, 10);
     case "hour":
-      return `${localStamp(row.recorded_at, timeZone).slice(0, 13)}:00`;
+      return `${stamp(row.recorded_at).slice(0, 13)}:00`;
   }
 }
 
-/** `YYYY-MM-DD HH:MM:SS` in the given (or local) time zone. */
-export function localStamp(iso: string, timeZone?: string): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(new Date(iso));
-  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "00";
-  return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
-}
+export { localStamp };
 
 function repoRelative(coordRoot: string, path: string): string {
   return relative(resolve(coordRoot), path).split("\\").join("/");
@@ -331,47 +366,9 @@ function epochFiles(dir: string): string[] {
   return files;
 }
 
-function openerSubject(eventType: string, payload: Record<string, unknown>): string | null {
-  if (eventType === "tool.requested") {
-    const tool = obj(payload.tool);
-    const name = str(tool?.name);
-    return name ?? null;
-  }
-  if (eventType === "command.started") return str(payload.executable) ?? null;
-  return null;
-}
-
-function openerTarget(eventType: string, payload: Record<string, unknown>): string | null {
-  if (eventType !== "tool.requested" || !Array.isArray(payload.targets)) return null;
-  for (const target of payload.targets) {
-    const display = str(obj(target)?.display);
-    if (display) return display;
-  }
-  return null;
-}
-
-function typeMatcher(types: string[] | undefined): (type: string) => boolean {
-  if (!types || types.length === 0) return () => true;
-  const exact = new Set<string>();
-  const prefixes: string[] = [];
-  for (const raw of types.flatMap((value) => value.split(","))) {
-    const value = raw.trim();
-    if (!value) continue;
-    if (value.endsWith("*")) prefixes.push(value.slice(0, -1));
-    else if (value.endsWith(".")) prefixes.push(value);
-    else exact.add(value);
-  }
-  return (type) => exact.has(type) || prefixes.some((prefix) => type.startsWith(prefix));
-}
-
 function normalizeSession(value: string | undefined): string | undefined {
   if (!value) return undefined;
   return value.startsWith("inst_") ? value : `inst_${value}`;
-}
-
-function observedNumber(value: unknown): number | null {
-  const metric = obj(value);
-  return metric?.state === "observed" && typeof metric.value === "number" ? metric.value : null;
 }
 
 function isDirectory(path: string): boolean {
@@ -380,14 +377,4 @@ function isDirectory(path: string): boolean {
   } catch {
     return false;
   }
-}
-
-function obj(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function str(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
 }

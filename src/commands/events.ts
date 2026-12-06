@@ -5,11 +5,11 @@ import { readLiveCoordinationRows } from "../core/agents/state/live-coordination
 import { resolveBinName } from "../core/config.ts";
 import {
   attachToolFailureDetailsV3,
-  countEventHistoryV3,
   type EventHistoryGroupV3,
   type EventHistoryRowV3,
   localStamp,
   parseHistoryInstantV3,
+  queryEventHistoryV3,
   scanEventHistoryV3,
 } from "../core/events/v3/history.ts";
 import {
@@ -290,22 +290,26 @@ export function registerEventsCommand(
           throw new Error("--limit must be a whole number");
         const now = new Date();
         const sessionFilter = resolveSessionFilter(root, options.session);
-        const scan = scanEventHistoryV3(root, {
-          since: options.since ? parseHistoryInstantV3(options.since, now) : undefined,
-          until: options.until ? parseHistoryInstantV3(options.until, now) : undefined,
-          types: options.type,
-          session: sessionFilter,
-          subject: options.tool,
-          outcome: options.outcome,
-        });
+        const scan = queryEventHistoryV3(
+          root,
+          {
+            since: options.since ? parseHistoryInstantV3(options.since, now) : undefined,
+            until: options.until ? parseHistoryInstantV3(options.until, now) : undefined,
+            types: options.type,
+            session: sessionFilter,
+            subject: options.tool,
+            outcome: options.outcome,
+          },
+          { countBy, timeZone: options.tz, limit },
+        );
         const coverage = coverageLine(scan.epochs, scan.skipped_epochs, options.tz);
         if (countBy) {
-          const counts = countEventHistoryV3(scan.rows, countBy, options.tz);
+          const counts = scan.counts ?? [];
           if (options.json) {
             emit.config({ format: "json" });
             emit.data({
               root,
-              matches: scan.rows.length,
+              matches: scan.matches,
               count_by: countBy,
               counts,
               epochs_scanned: scan.epochs.length,
@@ -318,19 +322,16 @@ export function registerEventsCommand(
             `${renderTable(
               [countBy.toUpperCase(), "COUNT"],
               counts.map(({ key, count }) => [key, String(count)]),
-            )}${scan.rows.length} matching events. ${coverage}\n`,
+            )}${scan.matches} matching events. ${coverage}\n`,
           );
           return;
         }
-        const shown = attachToolFailureDetailsV3(
-          root,
-          limit === 0 ? scan.rows : scan.rows.slice(-limit),
-        );
+        const shown = attachToolFailureDetailsV3(root, scan.rows ?? []);
         if (options.json) {
           emit.config({ format: "json" });
           emit.data({
             root,
-            matches: scan.rows.length,
+            matches: scan.matches,
             rows: shown,
             epochs_scanned: scan.epochs.length,
             skipped_epochs: scan.skipped_epochs,
@@ -339,9 +340,9 @@ export function registerEventsCommand(
           return;
         }
         const note =
-          shown.length < scan.rows.length
-            ? `Showing the latest ${shown.length} of ${scan.rows.length} matching events (--limit 0 for all).`
-            : `${scan.rows.length} matching events.`;
+          shown.length < scan.matches
+            ? `Showing the latest ${shown.length} of ${scan.matches} matching events (--limit 0 for all).`
+            : `${scan.matches} matching events.`;
         emit.text(`${renderHistoryRows(shown, options.tz)}${note} ${coverage}\n`);
       } catch (error) {
         emit.error({
