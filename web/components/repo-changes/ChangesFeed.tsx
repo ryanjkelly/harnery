@@ -392,6 +392,15 @@ const ChangeCard = memo(function ChangeCard({
   wrap: boolean;
 }) {
   const [mode, setMode] = useState<"save" | "commit">("save");
+  // This card's own wrap choice. Pressing the page's Wrap resets every card
+  // to the page-wide choice.
+  const [own, setOwn] = useState<boolean | null>(null);
+  const [pageWrap, setPageWrap] = useState(wrap);
+  if (pageWrap !== wrap) {
+    setPageWrap(wrap);
+    setOwn(null);
+  }
+  const cardWrap = own ?? wrap;
   const [full, setFull] = useState<{ patch?: FilePatch; error?: string; loading: boolean }>({
     loading: false,
   });
@@ -496,6 +505,20 @@ const ChangeCard = memo(function ChangeCard({
           >
             Since last commit
           </Button>
+          <Button
+            size="icon-xs"
+            variant={cardWrap ? "secondary" : "ghost"}
+            aria-pressed={cardWrap}
+            aria-label="Wrap long lines in this file"
+            onClick={() => setOwn(!cardWrap)}
+            tooltip={
+              cardWrap
+                ? "This file's long lines wrap. Turn off to scroll them sideways."
+                : "This file's long lines scroll sideways. Turn on to wrap them."
+            }
+          >
+            <WrapText aria-hidden />
+          </Button>
           {/* Phones: just the agent's name when one is recorded, and the time. */}
           <span className="ml-auto flex min-w-0 items-center gap-2 overflow-hidden pr-1 text-muted-foreground sm:hidden">
             {change.agent ? (
@@ -515,7 +538,7 @@ const ChangeCard = memo(function ChangeCard({
       ) : mode === "commit" && full.error ? (
         <p className="px-3 py-2 text-xs text-muted-foreground">{full.error}</p>
       ) : patch ? (
-        <UnifiedDiff patch={patch} wrap={wrap} />
+        <UnifiedDiff patch={patch} wrap={cardWrap} />
       ) : null}
     </article>
   );

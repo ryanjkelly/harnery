@@ -5,6 +5,16 @@ import { createPortal } from "react-dom";
 
 const OPEN_DELAY_MS = 200;
 const CLOSE_DELAY_MS = 80;
+const INTERACTIVE = "button, a[href], input, select, textarea, summary, [role='button']";
+
+/** True when the browser would draw a keyboard focus ring on the element. */
+function isFocusVisible(element: EventTarget | null): boolean {
+  try {
+    return element instanceof Element && element.matches(":focus-visible");
+  } catch {
+    return true;
+  }
+}
 
 /**
  * Drop-in hover tooltip. Wraps any single child + surfaces `content` in a
@@ -143,6 +153,63 @@ export function Tooltip({
     closeTimer.current = setTimeout(() => setOpen(false), CLOSE_DELAY_MS);
   }, [cancel]);
 
+  /*
+   * Touch screens.
+   *
+   * A tap sends compatibility mouse events after the pointer events, so a
+   * plain `mouseenter` handler opened the tooltip on every tap, and no
+   * `mouseleave` followed to close it: tapping a button left its hint stuck
+   * on screen. `touchRef` records that the latest pointer is not a mouse, so
+   * those compatibility events and the focus a tap gives are ignored.
+   * A tap on a button or link just does its job. A tap on a plain hint
+   * (a badge, a label) toggles the tooltip, and a tap anywhere else closes it.
+   */
+  const touchRef = React.useRef(false);
+  const onPointerEnter = React.useCallback((event: React.PointerEvent) => {
+    touchRef.current = event.pointerType !== "mouse";
+  }, []);
+  const onMouseEnter = React.useCallback(() => {
+    if (!touchRef.current) onEnter();
+  }, [onEnter]);
+  // After a tap the browser may also report the "mouse" leaving when the page
+  // moves under the finger's last position; only a real mouse leaving counts.
+  const onMouseLeave = React.useCallback(() => {
+    if (!touchRef.current) onLeave();
+  }, [onLeave]);
+  const onFocus = React.useCallback(
+    (event: React.FocusEvent) => {
+      if (touchRef.current && !isFocusVisible(event.target)) return;
+      onEnter();
+    },
+    [onEnter],
+  );
+  const onPointerUp = React.useCallback(
+    (event: React.PointerEvent) => {
+      if (event.pointerType === "mouse") return;
+      touchRef.current = true;
+      cancel();
+      const target = event.target as Element | null;
+      const control = target?.closest(INTERACTIVE);
+      if (control && triggerRef.current?.contains(control)) setOpen(false);
+      else setOpen((value) => !value);
+    },
+    [cancel],
+  );
+
+  // Touch has no "pointer left": close on a tap outside the trigger.
+  React.useEffect(() => {
+    if (!open) return;
+    const onDown = (event: PointerEvent) => {
+      if (event.pointerType === "mouse") return;
+      const target = event.target as Node;
+      if (triggerRef.current?.contains(target) || popupRef.current?.contains(target)) return;
+      cancel();
+      setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [open, cancel]);
+
   // Re-position on scroll/resize while open.
   React.useEffect(() => {
     if (!open) return;
@@ -162,9 +229,11 @@ export function Tooltip({
       {/* biome-ignore lint/a11y/noStaticElementInteractions: wrapper must preserve arbitrary child semantics while receiving delegated hover/focus events */}
       <span
         ref={triggerRef}
-        onMouseEnter={onEnter}
-        onMouseLeave={onLeave}
-        onFocus={onEnter}
+        onPointerEnter={onPointerEnter}
+        onPointerUp={onPointerUp}
+        onMouseEnter={onMouseEnter}
+        onMouseLeave={onMouseLeave}
+        onFocus={onFocus}
         onBlur={onLeave}
         className={`inline-flex ${triggerClassName}`}
       >
@@ -177,7 +246,7 @@ export function Tooltip({
             ref={popupRef}
             role="tooltip"
             onMouseEnter={cancel}
-            onMouseLeave={onLeave}
+            onMouseLeave={onMouseLeave}
             style={{
               position: "fixed",
               top: coords?.top ?? 0,
