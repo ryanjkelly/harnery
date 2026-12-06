@@ -1357,6 +1357,7 @@ async function runBrowse(
                 rootBeforePx: 0,
                 rootAfterPx: 0,
                 counts: { scaled: 0, partial: 0, fixed: 0, total: 0 },
+                unmatched: 0,
                 findings: [],
                 truncated: false,
               };
@@ -2941,7 +2942,9 @@ function logAccessibilitySummary(results: AccessibilityResults): void {
     const detail = !t.found
       ? "element not found"
       : `${t.counts.fixed} fixed, ${t.counts.partial} partial, ${t.counts.scaled} scaled of ` +
-        `${t.counts.total} text elements; root ${t.rootBeforePx}px → ${t.rootAfterPx}px; ` +
+        `${t.counts.total} text elements` +
+        (t.unmatched > 0 ? ` (${t.unmatched} changed while measuring)` : "") +
+        `; root ${t.rootBeforePx}px → ${t.rootAfterPx}px; ` +
         `text-scale meta ${t.textScaleMeta === null ? "absent" : `"${t.textScaleMeta}"`}` +
         (t.truncated ? " (incomplete)" : "");
     emit.log(

@@ -283,8 +283,11 @@ otherwise clean result `unknown`. A passing result means no automated rule
 failed. It does not show that the page works with a keyboard, keeps focus
 inside an open dialog, or reads in a sensible order.
 
-Text enlargement samples the same elements before and after the change, so the
-page must not change while it is measured. Each text element is `scaled` when
+Text enlargement samples every visible text element before and after the
+change and pairs them by selector and text. Content that appears, disappears,
+or moves in between, such as a late widget or a rotating carousel, is counted
+as `unmatched` and left out; when fewer than half the elements pair up the
+result is `unknown`. Each text element is `scaled` when
 it reaches the factor within 5%, `partial` when it grew but fell short (fluid
 type that mixes viewport and root units usually lands here), and `fixed` when it
 did not grow. Only `fixed` text fails the check. The result also reports the

@@ -61,17 +61,40 @@ describe("compareTextSizes", () => {
     ).toBe("unknown");
   });
 
-  test("a DOM that changed between samples is not compared", () => {
+  test("content that changes between samples is skipped, not mismatched", () => {
     const result = compareTextSizes(
-      snapshot(16, [["#a", 16]]),
+      snapshot(16, [
+        ["#a", 16],
+        ["#b", 16],
+        ["#gone", 16],
+      ]),
+      snapshot(32, [
+        ["#new", 32],
+        ["#a", 32],
+        ["#b", 16],
+      ]),
+      args,
+    );
+    expect(result.counts).toEqual({ scaled: 1, partial: 0, fixed: 1, total: 2 });
+    expect(result.unmatched).toBe(2);
+    expect(result.outcome).toBe("fail");
+  });
+
+  test("a page that mostly changed is unknown", () => {
+    const result = compareTextSizes(
+      snapshot(16, [
+        ["#a", 16],
+        ["#b", 16],
+        ["#c", 16],
+      ]),
       snapshot(32, [
         ["#a", 32],
-        ["#new", 32],
+        ["#x", 32],
+        ["#y", 32],
       ]),
       args,
     );
     expect(result.outcome).toBe("unknown");
-    expect(result.counts.total).toBe(0);
   });
 
   test("factor 1 cannot show growth", () => {

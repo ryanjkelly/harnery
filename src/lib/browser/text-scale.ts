@@ -64,6 +64,11 @@ export interface TextScaleResult {
   rootBeforePx: number;
   rootAfterPx: number;
   counts: { scaled: number; partial: number; fixed: number; total: number };
+  /**
+   * Elements present in only one sample because the page changed while it was
+   * measured (late widgets, carousels). They are left out of `counts`.
+   */
+  unmatched: number;
   /** Text that did not reach the target, fixed first, capped at `maxFindings`. */
   findings: TextScaleElement[];
   truncated: boolean;
@@ -83,8 +88,10 @@ export function parseTextScaleSource(value: string): TextScaleSource {
 }
 
 /**
- * Compare two snapshots of the same, unchanged DOM. Elements are matched by
- * position in document order, so the DOM must not change between them.
+ * Compare two snapshots of one page. Elements are matched by selector and text
+ * (with an occurrence count for repeats), so content that appears, disappears,
+ * or moves between the samples is skipped rather than mismatched. When fewer
+ * than half the elements match, the result is `unknown`.
  */
 export function compareTextSizes(
   before: TextSizeSnapshot,
@@ -99,44 +106,54 @@ export function compareTextSizes(
   const { selector, factor, source, maxFindings } = args;
   const counts = { scaled: 0, partial: 0, fixed: 0, total: 0 };
   const misses: TextScaleElement[] = [];
-  const pairs = Math.min(before.elements.length, after.elements.length);
-  const aligned =
-    before.elements.length === after.elements.length &&
-    before.elements.every((element, index) => element.selector === after.elements[index]?.selector);
-  if (aligned) {
-    for (let index = 0; index < pairs; index++) {
-      const a = before.elements[index]!;
-      const b = after.elements[index]!;
-      if (a.fontSizePx <= 0) continue;
-      const ratio = b.fontSizePx / a.fontSizePx;
-      const outcome: TextScaleElementOutcome =
-        ratio >= factor * (1 - TEXT_SCALE_TOLERANCE)
-          ? "scaled"
-          : ratio <= TEXT_SCALE_FIXED_RATIO
-            ? "fixed"
-            : "partial";
-      counts[outcome]++;
-      counts.total++;
-      if (outcome !== "scaled") {
-        misses.push({
-          selector: b.selector,
-          text: b.text,
-          beforePx: round(a.fontSizePx),
-          afterPx: round(b.fontSizePx),
-          ratio: round(ratio),
-          outcome,
-          rect: b.rect,
-        });
-      }
+  const keyed = (elements: TextSizeSample[]): Map<string, TextSizeSample> => {
+    const seen = new Map<string, number>();
+    const map = new Map<string, TextSizeSample>();
+    for (const element of elements) {
+      const base = `${element.selector}\u0000${element.text}`;
+      const n = seen.get(base) ?? 0;
+      seen.set(base, n + 1);
+      map.set(`${base}\u0000${n}`, element);
+    }
+    return map;
+  };
+  const beforeMap = keyed(before.elements);
+  const afterMap = keyed(after.elements);
+  let matched = 0;
+  for (const [key, a] of beforeMap) {
+    const b = afterMap.get(key);
+    if (!b) continue;
+    matched++;
+    if (a.fontSizePx <= 0) continue;
+    const ratio = b.fontSizePx / a.fontSizePx;
+    const outcome: TextScaleElementOutcome =
+      ratio >= factor * (1 - TEXT_SCALE_TOLERANCE)
+        ? "scaled"
+        : ratio <= TEXT_SCALE_FIXED_RATIO
+          ? "fixed"
+          : "partial";
+    counts[outcome]++;
+    counts.total++;
+    if (outcome !== "scaled") {
+      misses.push({
+        selector: b.selector,
+        text: b.text,
+        beforePx: round(a.fontSizePx),
+        afterPx: round(b.fontSizePx),
+        ratio: round(ratio),
+        outcome,
+        rect: b.rect,
+      });
     }
   }
   misses.sort((x, y) =>
     x.outcome === y.outcome ? x.ratio - y.ratio : x.outcome === "fixed" ? -1 : 1,
   );
   const truncated = before.truncated || after.truncated;
-  // Factor 1 cannot show growth, and a changed DOM cannot be compared.
+  const unmatched = beforeMap.size + afterMap.size - 2 * matched;
+  // Factor 1 cannot show growth; a page that mostly changed cannot be compared.
   const outcome: TextScaleOutcome =
-    !aligned || factor <= 1 || counts.total === 0
+    factor <= 1 || counts.total === 0 || matched * 2 < Math.max(beforeMap.size, afterMap.size)
       ? "unknown"
       : counts.fixed > 0
         ? "fail"
@@ -154,6 +171,7 @@ export function compareTextSizes(
     rootBeforePx: round(before.rootFontSizePx),
     rootAfterPx: round(after.rootFontSizePx),
     counts,
+    unmatched,
     findings: misses.slice(0, maxFindings),
     truncated,
   };
