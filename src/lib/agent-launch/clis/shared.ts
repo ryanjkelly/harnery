@@ -118,6 +118,9 @@ export function lastJsonObject(text: string): Record<string, unknown> | undefine
   return undefined;
 }
 
+/** An exit-0 answer this long is a real reply, never a usage-limit notice. */
+const EXIT_ZERO_NOTICE_MAX_CHARS = 400;
+
 /**
  * Attach a usage-limit notice (`lib/usage`) to a reply. A failed reply gets
  * `limit` whenever its output reads as a usage-limit notice. A CLI that
@@ -133,9 +136,16 @@ export function withLimitNotice(
 ): CliReply {
   if (raw.timedOut || raw.spawnErrno === "ENOENT") return reply;
   if (reply.ok && !exitZeroNotices) return reply;
-  const text = reply.ok
-    ? [raw.stderr, reply.text].filter(Boolean).join("\n")
-    : [raw.stderr, raw.stdout, raw.outputFileText, reply.error].filter(Boolean).join("\n");
+  let text: string;
+  if (reply.ok) {
+    const answer = reply.text.trim();
+    if (answer.length >= EXIT_ZERO_NOTICE_MAX_CHARS) return reply;
+    // When a CLI exited 0 with an answer, skip stderr: transcripts written
+    // there can quote limit wording from files the agent read.
+    text = answer || raw.stderr;
+  } else {
+    text = [raw.stderr, raw.stdout, raw.outputFileText, reply.error].filter(Boolean).join("\n");
+  }
   const limit = parseLimitNotice(text);
   if (!limit) return reply;
   if (!reply.ok) return { ...reply, limit };
