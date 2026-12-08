@@ -69,6 +69,7 @@ import {
 import { probeBilling } from "../lib/agent-launch/billing.ts";
 import { checkGitHooks, gitHooksInstalled } from "../lib/instructions/git-hooks.ts";
 import { findRg, installRg, managedRgPath, rgInstallSupported } from "../lib/tools/ripgrep.ts";
+import { type RouteInstance, readT3Instances } from "../lib/usage-route.ts";
 
 type Severity = "ok" | "info" | "warn" | "fail";
 
@@ -682,6 +683,18 @@ function checkWorkflowAdapter(adapter: AdapterName): { check: Check; installed: 
   }
   const probe = probeBilling(adapter);
   if (probe.login === "absent" && !probe.apiKeyPresent) {
+    const other = findAlternateSignedInProfile(adapter, probe.loginLocation);
+    if (other) {
+      return {
+        check: {
+          name,
+          scope: "runtime",
+          severity: "info",
+          detail: `${missingLoginDetail(r.out, probe.loginLocation)} (signed in via ${other})`,
+        },
+        installed: true,
+      };
+    }
     return {
       check: {
         name,
@@ -705,6 +718,50 @@ function checkWorkflowAdapter(adapter: AdapterName): { check: Check; installed: 
   };
 }
 
+function formatHomePath(target: string, home: string = os.homedir()): string {
+  const rel = path.relative(home, target);
+  return home && rel && !rel.startsWith("..") && !path.isAbsolute(rel)
+    ? `~${path.sep}${rel}`
+    : target;
+}
+
+const ADAPTER_CONFIG_ENV: Partial<Record<AdapterName, string>> = {
+  "claude-code": "CLAUDE_CONFIG_DIR",
+  codex: "CODEX_HOME",
+};
+
+/**
+ * When the caller's default sign-in folder has no login, check whether another
+ * enabled T3 Code profile for the same adapter is signed in on this machine.
+ * Returns that profile's formatted path, or null when none is signed in.
+ */
+export function findAlternateSignedInProfile(
+  adapter: AdapterName,
+  checkedLocation?: string,
+  opts: {
+    home?: string;
+    instances?: RouteInstance[];
+    probe?: typeof probeBilling;
+  } = {},
+): string | null {
+  const envVar = ADAPTER_CONFIG_ENV[adapter];
+  if (!envVar) return null;
+  const home = opts.home ?? os.homedir();
+  const checked = checkedLocation ? path.resolve(checkedLocation) : null;
+  const instances = opts.instances ?? readT3Instances(home);
+  const probeFn = opts.probe ?? probeBilling;
+  const seen = new Set<string>();
+  for (const inst of instances) {
+    if (inst.tool !== adapter || !inst.enabled || inst.wrapper || !inst.home) continue;
+    const resolved = path.resolve(inst.home);
+    if (resolved === checked || seen.has(resolved)) continue;
+    seen.add(resolved);
+    const other = probeFn(adapter, { env: { ...process.env, [envVar]: resolved } });
+    if (other.login === "present") return formatHomePath(resolved, home);
+  }
+  return null;
+}
+
 /**
  * The warning for an installed adapter with no login. Names the sign-in folder
  * that was checked, because a machine can hold several accounts (one folder
@@ -718,12 +775,7 @@ export function missingLoginDetail(
 ): string {
   const base = `${version} — installed, but no stored login or API key detected`;
   if (!loginLocation) return base;
-  const rel = path.relative(home, loginLocation);
-  const shown =
-    home && rel && !rel.startsWith("..") && !path.isAbsolute(rel)
-      ? `~${path.sep}${rel}`
-      : loginLocation;
-  return `${base} in ${shown}`;
+  return `${base} in ${formatHomePath(loginLocation, home)}`;
 }
 
 /**

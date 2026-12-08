@@ -11,6 +11,7 @@ import {
   doctorOutcome,
   doctorReport,
   finalizationRootChecks,
+  findAlternateSignedInProfile,
   missingLoginDetail,
   nodeCheck,
   optionalWhenAnotherAdapterIsInstalled,
@@ -343,5 +344,87 @@ describe("missingLoginDetail", () => {
     expect(missingLoginDetail("1.0")).toBe(
       "1.0 — installed, but no stored login or API key detected",
     );
+  });
+});
+
+describe("findAlternateSignedInProfile", () => {
+  const home = join(tmpdir(), "doctor-alt-profile-home");
+
+  test("finds a signed-in alternate profile and skips the already-checked folder", () => {
+    const defDir = join(home, ".claude");
+    const altDir = join(home, ".claude_work");
+    const probed: string[] = [];
+    const found = findAlternateSignedInProfile("claude-code", defDir, {
+      home,
+      instances: [
+        {
+          id: "default",
+          displayName: "Default",
+          tool: "claude-code",
+          enabled: true,
+          home: defDir,
+          email: null,
+          wrapper: false,
+        },
+        {
+          id: "disabled",
+          displayName: "Off",
+          tool: "claude-code",
+          enabled: false,
+          home: join(home, ".claude_off"),
+          email: null,
+          wrapper: false,
+        },
+        {
+          id: "work",
+          displayName: "Work",
+          tool: "claude-code",
+          enabled: true,
+          home: altDir,
+          email: null,
+          wrapper: false,
+        },
+      ],
+      probe: (_adapter, io) => {
+        const dir = io?.env?.CLAUDE_CONFIG_DIR ?? "";
+        probed.push(dir);
+        return {
+          adapter: "claude-code",
+          mode: "subscription",
+          login: dir === altDir ? "present" : "absent",
+          apiKeyPresent: false,
+          apiKeySource: null,
+          loginLocation: dir,
+        };
+      },
+    });
+    expect(probed).toEqual([altDir]);
+    expect(found).toBe(join("~", ".claude_work"));
+  });
+
+  test("returns null when no alternate profile is signed in", () => {
+    const found = findAlternateSignedInProfile("claude-code", join(home, ".claude"), {
+      home,
+      instances: [
+        {
+          id: "other",
+          displayName: "Other",
+          tool: "claude-code",
+          enabled: true,
+          home: join(home, ".claude_other"),
+          email: null,
+          wrapper: false,
+        },
+      ],
+      probe: (_adapter, io) => ({
+        adapter: "claude-code",
+        mode: "subscription",
+        login: "absent",
+        apiKeyPresent: false,
+        apiKeySource: null,
+        loginLocation: io?.env?.CLAUDE_CONFIG_DIR,
+      }),
+    });
+    expect(found).toBeNull();
   });
 });
