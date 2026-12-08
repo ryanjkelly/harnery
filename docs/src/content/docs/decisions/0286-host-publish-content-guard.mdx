@@ -1,0 +1,126 @@
+---
+title: "0286: A host-supplied check before presence, mail, docket, and feed publish"
+description: "ADR: a project can name a publish check in .harnery/config.jsonc. Every outbound presence, mail, docket, and feed payload goes to that command on stdin before it is pushed to a refs/harnery/* ref or sent to the relay. Exit 0 publishes; anything else, including a timeout or a missing command, publishes nothing."
+---
+
+**Status:** accepted (2026-12-08) · **Scope:** product tier (`core/presence`, `core/config`)
+
+## Context
+
+Four payloads leave a machine without a person reviewing them. Presence
+(ADR 0016) carries each live session's task title, held file paths, and a short
+Codec digest. Mail (ADR 0222) carries agent-to-agent messages. The shared docket
+(ADR 0255) carries decision questions and briefs. The shared feed (ADR 0274)
+carries messages and journal entries. The git-refs transport pushes each one to
+`refs/harnery/<kind>/<machine>` on origin, and the relay transport sends
+presence frames to every machine in the room.
+
+Agents write that text freely. A task title can name a confidential file path.
+A ping can quote a client identifier, and a journal entry can paste a token.
+Harnery cannot know what a given project treats as sensitive: one project bans
+a list of names, another a path prefix, a third an identifier format. Hosts that
+keep sensitive or regulated content out of shared Git refs and relay frames
+already enforce rules like these on their commits. Nothing applies them to what
+Harnery publishes, so the same text can leave through a presence ref that the
+host's commit hooks never see.
+
+## Alternatives considered
+
+- **Built-in pattern lists in Harnery.** The patterns belong to each project.
+  Shipping a configurable regex list would mean a second rule format beside the
+  one the host already maintains for commits, and the two would drift apart.
+- **Turn off each payload kind.** `presence.enabled: false`, and leaving
+  `decision.share` and `feed.share` off, stop publication entirely. That gives
+  up cross-machine coordination to avoid the few payloads that carry a match.
+- **Redact matches instead of blocking.** Rewriting text needs the check to
+  return an edited payload that Harnery then trusts and parses. A refusal is a
+  smaller contract, and it fails safe when the check is broken.
+- **Run the check asynchronously after publishing.** By then the content is on
+  origin or in every peer's relay cache.
+
+## Decision
+
+**Project-only configuration.** A project names the check in
+`.harnery/config.jsonc`:
+
+```jsonc
+{
+  "presence": {
+    "publishCheck": ["node", "scripts/publish-check.mjs"],
+    "publishCheckTimeoutMs": 5000
+  }
+}
+```
+
+`publishCheck` is an argv array of non-empty strings. A relative script path
+resolves against the coordination root, which is also the check's working
+directory. `publishCheckTimeoutMs` is optional: a positive integer clamped to
+500 through 15,000, defaulting to 5,000. Both are read from the project file
+alone (`readPublishCheckConfig`), with no environment override. A user-global or
+machine-local file can neither name the executable nor remove it.
+
+**One contract for every boundary.** `checkPublishContent(coordRoot, kind,
+payload)` writes this envelope to the check's stdin:
+
+```json
+{ "schema": "harnery.publish-check/v1", "kind": "presence", "payload": { } }
+```
+
+`kind` is `presence`, `mail`, `docket`, or `feed`, and `payload` is the exact
+blob that would be published. Exit 0 allows the publish. A non-zero exit blocks
+it, with the check's first non-empty output line (stderr first, then stdout) as
+the reason. The guard strips control characters from that line and caps it at
+200 characters. It never puts the payload into a reason, a log line, or a
+return value.
+
+**Fail closed.** A non-zero exit, a missing executable, a timeout, output beyond
+64 KiB, or an invalid `publishCheck` value (a bare string, an empty array) all
+block. A broken check stops publication; it never waves content through. Without
+`publishCheck` the guard allows at once and starts no process.
+
+**Wired at all five publish points.**
+
+| Boundary | Checked | On a block |
+| --- | --- | --- |
+| `publishPresence` (git refs) | the presence blob, before the commit is written | no commit or push; returns `skipped` with `publish_guard_blocked: <reason>` |
+| relay daemon | the presence blob, before it is encrypted | no frame is sent; one `relay.publish_blocked` log line per refused content |
+| `publishMail` | the mail blob | no commit or push; `skipped` as above |
+| `publishDocket` | the docket blob | no commit or push; `skipped` as above |
+| `publishFeed` | the feed blob | no commit or push; `skipped` as above |
+
+A blocked publish leaves the last published copy on origin in place: the guard
+stops new content, it does not withdraw old content. Docket and feed
+withdrawals, which carry no docket or feed content and only remove what peers
+show, are not held back.
+
+**Bounded re-checking.** Hooks publish on most turns. A publisher remembers the
+content hash it last saw refused, keyed together with a fingerprint of the
+configured check, and reports the same refusal without starting the check again
+for 5 minutes. Changed content, a changed `publishCheck`, or a forced publish
+runs the check again.
+
+## What a host check can and cannot catch
+
+A publish check enforces deterministic host rules before content leaves the
+machine: blocked names and identifiers, path prefixes, token and key formats,
+and any other pattern the host can test. It fails closed when it errors or
+runs out of time. It cannot understand arbitrary prose. A sentence that
+describes a confidential matter without any listed name, path, or identifier
+passes, as it would pass the same host's commit hooks. The check narrows what
+agents can leak through these four channels; it does not replace keeping the
+underlying material out of agents' reach.
+
+## Consequences
+
+- With a check configured, every publish that reaches the push step costs one
+  process start, within the configured timeout. Hook paths call it
+  synchronously; the change detectors and the re-check window keep that to
+  payloads that actually changed.
+- A check that refuses everything stops presence, mail, docket, and feed
+  publication from that machine. Peers see its last published copies go stale,
+  the same as a machine that went offline.
+- A malformed project config file reads as empty, as it does for every other
+  project-only setting, and leaves the guard unconfigured. A present but invalid
+  `publishCheck` value blocks.
+- The check's own first output line is the reason surfaced to the agent. A check
+  should name the rule that matched, not repeat the matched text.

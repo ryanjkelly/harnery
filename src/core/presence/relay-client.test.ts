@@ -13,6 +13,7 @@ import {
   appendPresenceRelayDiagnostic,
   closeRelaySocket,
   ensureRelayDaemon,
+  planRelayPublish,
   RELAY_LAUNCH_RESERVATION_MS,
   readRelayLockState,
   relayDaemonStatus,
@@ -569,5 +570,96 @@ describe("relay daemon code changes", () => {
         nowMs,
       }),
     ).toBe("idle_exit");
+  });
+});
+
+describe("planRelayPublish: host publish check (ADR 0286)", () => {
+  /** Logs each call under `.harnery/`, then exits with `code`. */
+  function guard(code: number): void {
+    const js =
+      'process.stdin.resume();process.stdin.on("end",()=>{' +
+      'require("node:fs").appendFileSync(".harnery/guard-calls.log","x\\n");' +
+      `process.stderr.write("relay check said no\\n");process.exit(${code})});`;
+    writeFileSync(
+      join(root, ".harnery", "config.jsonc"),
+      JSON.stringify({ presence: { publishCheck: [process.execPath, "-e", js] } }),
+    );
+  }
+  function calls(): number {
+    const p = join(root, ".harnery", "guard-calls.log");
+    return existsSync(p) ? readFileSync(p, "utf8").split("\n").filter(Boolean).length : 0;
+  }
+  async function room() {
+    const creds = await deriveRoomCredentials({
+      rootCommitSha: "0123456789abcdef0123456789abcdef01234567",
+      originUrl: "https://example.com/it/repo.git",
+      salt: `guard-${Math.random()}`,
+    });
+    return { creds, senderId: await computeSenderId(creds, "machine-local") };
+  }
+
+  test("a refused blob yields no frame, and is not re-checked inside the window", async () => {
+    guard(1);
+    const { creds, senderId } = await room();
+    const first = await planRelayPublish(root, {
+      creds,
+      senderId,
+      lastBasisHash: "",
+      lastSentAt: 0,
+    });
+    expect(first).toMatchObject({
+      action: "blocked",
+      reason: "relay check said no",
+      repeated: false,
+    });
+    expect("frame" in first).toBe(false);
+    expect(calls()).toBe(1);
+    if (first.action !== "blocked") throw new Error("expected a block");
+
+    const blocked = { hash: first.basisHash, atMs: Date.now(), reason: first.reason };
+    const again = await planRelayPublish(root, {
+      creds,
+      senderId,
+      lastBasisHash: "",
+      lastSentAt: 0,
+      blocked,
+    });
+    expect(again).toMatchObject({ action: "blocked", repeated: true });
+    expect(calls()).toBe(1);
+
+    const forced = await planRelayPublish(root, {
+      creds,
+      senderId,
+      lastBasisHash: "",
+      lastSentAt: 0,
+      blocked,
+      force: true,
+    });
+    expect(forced).toMatchObject({ action: "blocked", repeated: false });
+    expect(calls()).toBe(2);
+  });
+
+  test("an accepted blob yields an encrypted pub frame; unchanged content skips the check", async () => {
+    guard(0);
+    const { creds, senderId } = await room();
+    const plan = await planRelayPublish(root, {
+      creds,
+      senderId,
+      lastBasisHash: "",
+      lastSentAt: 0,
+    });
+    expect(plan.action).toBe("send");
+    if (plan.action !== "send") throw new Error("expected a frame");
+    expect(JSON.parse(plan.frame)).toMatchObject({ t: "pub", sender: senderId });
+    expect(calls()).toBe(1);
+
+    const unchanged = await planRelayPublish(root, {
+      creds,
+      senderId,
+      lastBasisHash: plan.basisHash,
+      lastSentAt: Date.now(),
+    });
+    expect(unchanged).toEqual({ action: "unchanged" });
+    expect(calls()).toBe(1);
   });
 });

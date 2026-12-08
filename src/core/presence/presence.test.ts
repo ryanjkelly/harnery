@@ -363,3 +363,56 @@ describe("parseForEachRefOutput", () => {
     expect(parseForEachRefOutput("refs/heads/main\u0000nope")).toHaveLength(0);
   });
 });
+
+/**
+ * Host publish check (ADR 0286) for these tests: logs each call under
+ * `.harnery/`, then refuses any payload carrying the marker `SECRET-`.
+ */
+const GUARD_JS =
+  'let d="";process.stdin.setEncoding("utf8");process.stdin.on("data",c=>d+=c);' +
+  'process.stdin.on("end",()=>{require("node:fs").appendFileSync(".harnery/guard-calls.log","x\\n");' +
+  'if(d.includes("SECRET-")){process.stderr.write("blocked: secret marker\\n");process.exit(1)}process.exit(0)});';
+
+function guardCalls(root: string): number {
+  try {
+    return readFileSync(join(root, ".harnery", "guard-calls.log"), "utf8")
+      .split("\n")
+      .filter(Boolean).length;
+  } catch {
+    return 0;
+  }
+}
+
+function guardConfig(root: string): void {
+  writeFileSync(
+    join(root, ".harnery", "config.jsonc"),
+    JSON.stringify({ presence: { publishCheck: [process.execPath, "-e", GUARD_JS] } }),
+  );
+}
+
+describe("host publish check (ADR 0286)", () => {
+  test("a refused blob is never pushed; a clean one is", () => {
+    process.env.HARNERY_MACHINE = "machine-a";
+    guardConfig(cloneA);
+    seedHeartbeat(cloneA, "live-1", { task: "rotate SECRET-7" });
+    const blocked = publishPresence(cloneA, { sync: true });
+    expect(blocked).toEqual({
+      status: "skipped",
+      reason: "publish_guard_blocked: blocked: secret marker",
+    });
+    expect(git(origin, "for-each-ref", `${PRESENCE_REF_PREFIX}*`)).toBe("");
+    expect(guardCalls(cloneA)).toBe(1);
+
+    // The same refused content is not re-checked inside the window, unless forced.
+    expect(publishPresence(cloneA, { sync: true })).toEqual(blocked);
+    expect(guardCalls(cloneA)).toBe(1);
+    expect(publishPresence(cloneA, { sync: true, force: true })).toEqual(blocked);
+    expect(guardCalls(cloneA)).toBe(2);
+    expect(git(origin, "for-each-ref", `${PRESENCE_REF_PREFIX}*`)).toBe("");
+
+    seedHeartbeat(cloneA, "live-1", { task: "rotate the key" });
+    expect(publishPresence(cloneA, { sync: true }).status).toBe("published");
+    expect(guardCalls(cloneA)).toBe(3);
+    expect(git(origin, "for-each-ref", `${PRESENCE_REF_PREFIX}*`)).toContain("machine-a");
+  });
+});

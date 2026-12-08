@@ -36,6 +36,13 @@ import {
   sanitizeRefComponent,
   writePresenceCommit,
 } from "./git.ts";
+import {
+  checkPublishContent,
+  type PublishGuardBlock,
+  publishBlockKey,
+  publishGuardSkipReason,
+  recentPublishBlock,
+} from "./publish-guard.ts";
 
 export { feedShareEnabled } from "../config.ts";
 
@@ -86,6 +93,8 @@ interface FeedState {
   ref?: string;
   had_items?: boolean;
   withdrawn?: boolean;
+  /** The last payload the publish check refused (ADR 0286). */
+  blocked?: PublishGuardBlock;
 }
 
 function presenceDir(coordRoot: string): string {
@@ -273,6 +282,24 @@ export function publishFeed(
       !sharing && state.ref
         ? state.ref
         : chooseFeedRef(coordRoot, machine, machineId, state.ref, now);
+    // The host's publish check (ADR 0286) sees the blob before anything is
+    // written or pushed; a refusal publishes nothing. A withdrawal carries no
+    // feed content and only removes what peers show, so it is not held back.
+    if (sharing) {
+      const blockKey = publishBlockKey(coordRoot, built.basisHash);
+      const remembered = opts.force
+        ? null
+        : recentPublishBlock(state.blocked, blockKey, now.getTime());
+      if (remembered) return { status: "skipped", reason: publishGuardSkipReason(remembered) };
+      const verdict = checkPublishContent(coordRoot, "feed", built.blob);
+      if (!verdict.allowed) {
+        writeState(coordRoot, {
+          ...state,
+          blocked: { hash: blockKey, at: now.toISOString(), reason: verdict.reason },
+        });
+        return { status: "skipped", reason: publishGuardSkipReason(verdict.reason) };
+      }
+    }
     const sha = writePresenceCommit(coordRoot, built.json);
     if (!sha) return { status: "error", error: "commit-tree failed" };
     const push = pushMachineRef(coordRoot, FEED_REF_PREFIX, ref, sha, { sync: opts.sync });

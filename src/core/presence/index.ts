@@ -41,6 +41,13 @@ import {
   sanitizeRefComponent,
   writePresenceCommit,
 } from "./git.ts";
+import {
+  checkPublishContent,
+  type PublishGuardBlock,
+  publishBlockKey,
+  publishGuardSkipReason,
+  recentPublishBlock,
+} from "./publish-guard.ts";
 
 export type { PresenceAgent, PresenceBlob } from "./blob.ts";
 export { buildPresenceBlob } from "./blob.ts";
@@ -75,6 +82,13 @@ export {
   parseForEachRefOutput,
   sanitizeRefComponent,
 } from "./git.ts";
+export {
+  checkPublishContent,
+  PUBLISH_CHECK_SCHEMA,
+  PUBLISH_GUARD_BLOCKED,
+  type PublishGuardVerdict,
+  type PublishKind,
+} from "./publish-guard.ts";
 export { ensureRelayDaemon, relayDaemonStatus, runRelayDaemon } from "./relay-client.ts";
 
 /** Re-push at least this often while sessions are live, so peers can treat a
@@ -101,6 +115,8 @@ interface PublishState {
   basis_hash?: string;
   pushed_at?: string;
   agents?: number;
+  /** The last payload the publish check refused (ADR 0286). */
+  blocked?: PublishGuardBlock;
 }
 
 function presenceDir(coordRoot: string): string {
@@ -189,6 +205,20 @@ function publishPresenceBlob(
       if (!unchanged && sincePush < MIN_PUSH_INTERVAL_SECS) {
         return { status: "skipped", reason: "min push interval" };
       }
+    }
+
+    // The host's publish check (ADR 0286) sees the blob before anything is
+    // written or pushed; a refusal publishes nothing.
+    const blockKey = publishBlockKey(coordRoot, basisHash);
+    const remembered = opts.force ? null : recentPublishBlock(state.blocked, blockKey, Date.now());
+    if (remembered) return { status: "skipped", reason: publishGuardSkipReason(remembered) };
+    const verdict = checkPublishContent(coordRoot, "presence", blob);
+    if (!verdict.allowed) {
+      writeState(coordRoot, {
+        ...state,
+        blocked: { hash: blockKey, at: new Date().toISOString(), reason: verdict.reason },
+      });
+      return { status: "skipped", reason: publishGuardSkipReason(verdict.reason) };
     }
 
     const sha = writePresenceCommit(coordRoot, json);

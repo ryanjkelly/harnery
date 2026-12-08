@@ -12,7 +12,7 @@
  * Readers that guard committed output or a trust boundary (`pinnedBinName`,
  * hook command shapes, finalization roots, worker full access, storage
  * sharing, prompt providers, auto-update, doctor policy, dashboard start commands,
- * docket sharing) read the project file
+ * docket sharing, the presence publish check) read the project file
  * alone through `readProjectConfig`, so neither a user file nor a local file
  * can change them. `readAdmissionConfig` reads project plus local.
  *
@@ -176,8 +176,18 @@ interface HarneryConfig {
    * account). When set, hooks keep a per-machine daemon connected to the
    * relay for seconds-latency presence; the git-refs transport stays on as
    * the floor. Unset → git-refs only.
+   *
+   * `publishCheck` (project only, ADR 0286) is a host-supplied argv that must
+   * accept every outbound presence, mail, docket and feed payload before it
+   * is published; read via `readPublishCheckConfig()`.
    */
-  presence?: { enabled?: boolean; relay?: string; remote_detail?: unknown };
+  presence?: {
+    enabled?: boolean;
+    relay?: string;
+    remote_detail?: unknown;
+    publishCheck?: unknown;
+    publishCheckTimeoutMs?: unknown;
+  };
   /**
    * Coord-layer tunables. `freshness_seconds` is the heartbeat age above which
    * the sweeper prunes an agent (default 600). Read via `coordFreshnessSeconds()`.
@@ -1935,6 +1945,59 @@ export function feedShareEnabled(coordRoot: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Default wait for the presence publish check. */
+export const DEFAULT_PUBLISH_CHECK_TIMEOUT_MS = 5_000;
+/** Bounds the presence publish check's wait is clamped to. */
+export const PUBLISH_CHECK_TIMEOUT_BOUNDS_MS = { min: 500, max: 15_000 } as const;
+
+export interface PublishCheckConfig {
+  /** argv of the check; run with the coord root as working directory. */
+  command: string[];
+  timeoutMs: number;
+}
+
+export class PublishCheckConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PublishCheckConfigError";
+  }
+}
+
+/**
+ * The project's presence publish check (ADR 0286): an argv that inspects each
+ * outbound presence, mail, docket and feed payload before it leaves the
+ * machine. Project file only, with no env override: it is a trust boundary,
+ * so an unreviewed user-global or machine-local file can neither name the
+ * executable nor remove it. Absent returns null. A present but invalid value
+ * throws, so the guard can fail closed instead of silently disabling itself.
+ * `publishCheckTimeoutMs` takes a positive integer, clamped to 500..15000;
+ * anything else uses the 5000 ms default.
+ */
+export function readPublishCheckConfig(coordRoot: string): PublishCheckConfig | null {
+  const presence = readProjectConfig(coordRoot).presence;
+  if (!isPlainObject(presence)) return null;
+  const command = presence.publishCheck;
+  if (command === undefined || command === null) return null;
+  if (
+    !Array.isArray(command) ||
+    command.length === 0 ||
+    !command.every((part) => typeof part === "string" && part.length > 0)
+  ) {
+    throw new PublishCheckConfigError(
+      "presence.publishCheck must be a non-empty array of non-empty strings",
+    );
+  }
+  const raw = presence.publishCheckTimeoutMs;
+  const timeoutMs =
+    Number.isInteger(raw) && (raw as number) > 0
+      ? Math.min(
+          PUBLISH_CHECK_TIMEOUT_BOUNDS_MS.max,
+          Math.max(PUBLISH_CHECK_TIMEOUT_BOUNDS_MS.min, raw as number),
+        )
+      : DEFAULT_PUBLISH_CHECK_TIMEOUT_MS;
+  return { command: [...command] as string[], timeoutMs };
 }
 
 /** How much of another machine's sessions reaches agent context. */

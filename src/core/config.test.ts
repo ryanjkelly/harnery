@@ -32,6 +32,7 @@ import {
   readAutoUpdateConfig,
   readComputerConfig,
   readComputerPreferences,
+  readPublishCheckConfig,
   readViewerStartConfig,
   resolveBinName,
   resolveStatusStyle,
@@ -156,6 +157,16 @@ describe("config reader layer contracts", () => {
       ],
     },
     {
+      setting: "presence.publishCheck",
+      section: "presence",
+      key: "publishCheck",
+      read: (root) => readPublishCheckConfig(root)?.command ?? null,
+      value: ["check-project"],
+      other: ["check-other"],
+      fallback: null,
+      layers: ["project"],
+    },
+    {
       setting: "presence.remote_detail",
       section: "presence",
       key: "remote_detail",
@@ -247,6 +258,41 @@ describe("config reader layer contracts", () => {
     expect(c.read(root)).toEqual(expected(c.value));
     writeFileSync(paths.project, "{ malformed");
     expect(c.read(root)).toEqual(c.key === "start_timeout_seconds" ? undefined : c.fallback);
+  });
+
+  test("publish check timeout is project-only, defaulted and clamped", () => {
+    const cases: [unknown, number][] = [
+      [undefined, 5_000],
+      [100, 500],
+      [2_500, 2_500],
+      [99_999, 15_000],
+      [0, 5_000],
+      [-1, 5_000],
+      [1.5, 5_000],
+      ["2000", 5_000],
+    ];
+    for (const [timeout, expected] of cases) {
+      const root = makeRoot(
+        JSON.stringify({ presence: { publishCheck: ["check"], publishCheckTimeoutMs: timeout } }),
+      );
+      roots.push(root);
+      writeFileSync(
+        join(root, ".harnery", "config.local.jsonc"),
+        '{"presence":{"publishCheckTimeoutMs":600}}',
+      );
+      expect(readPublishCheckConfig(root)?.timeoutMs).toBe(expected);
+    }
+  });
+
+  test("an invalid publish check throws rather than reading as absent", () => {
+    for (const bad of ['"check"', "[]", '[""]', "[1]"]) {
+      const root = makeRoot(`{"presence":{"publishCheck":${bad}}}`);
+      roots.push(root);
+      expect(() => readPublishCheckConfig(root)).toThrow("presence.publishCheck");
+    }
+    const root = makeRoot('{"presence":{"publishCheck":null}}');
+    roots.push(root);
+    expect(readPublishCheckConfig(root)).toBeNull();
   });
 
   test("docket env cannot bypass disabled presence", () => {

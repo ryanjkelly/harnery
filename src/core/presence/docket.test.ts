@@ -356,3 +356,73 @@ describe("read-only docket diagnostics", () => {
     expect(readFileSync(idPath, "utf8").trim()).toMatch(/^[a-f0-9]{12}$/);
   });
 });
+
+/**
+ * Host publish check (ADR 0286) for these tests: logs each call under
+ * `.harnery/`, then refuses any payload carrying the marker `SECRET-`.
+ */
+const GUARD_JS =
+  'let d="";process.stdin.setEncoding("utf8");process.stdin.on("data",c=>d+=c);' +
+  'process.stdin.on("end",()=>{require("node:fs").appendFileSync(".harnery/guard-calls.log","x\\n");' +
+  'if(d.includes("SECRET-")){process.stderr.write("blocked: secret marker\\n");process.exit(1)}process.exit(0)});';
+
+function guardCalls(root: string): number {
+  try {
+    return readFileSync(join(root, ".harnery", "guard-calls.log"), "utf8")
+      .split("\n")
+      .filter(Boolean).length;
+  } catch {
+    return 0;
+  }
+}
+
+function guardConfig(root: string): void {
+  writeFileSync(
+    join(root, ".harnery", "config.jsonc"),
+    JSON.stringify({
+      decision: { share: true },
+      presence: { publishCheck: [process.execPath, "-e", GUARD_JS] },
+    }),
+  );
+}
+
+describe("host publish check (ADR 0286)", () => {
+  test("a refused docket is never pushed", () => {
+    process.env.HARNERY_MACHINE = "machine-a";
+    guardConfig(cloneA);
+    fileWaiting(cloneA, "Should we share SECRET-3 with the vendor?");
+    const t0 = new Date("2026-01-01T00:00:00Z");
+    expect(publishDocket(cloneA, { sync: true, now: t0 })).toEqual({
+      status: "skipped",
+      reason: "publish_guard_blocked: blocked: secret marker",
+    });
+    expect(git(origin, "for-each-ref", `${DOCKET_REF_PREFIX}*`)).toBe("");
+    expect(guardCalls(cloneA)).toBe(1);
+    // Same content inside the recheck window: reported again without a new check.
+    const t1 = new Date(t0.getTime() + 60_000);
+    expect(publishDocket(cloneA, { sync: true, now: t1 }).status).toBe("skipped");
+    expect(guardCalls(cloneA)).toBe(1);
+    expect(git(origin, "for-each-ref", `${DOCKET_REF_PREFIX}*`)).toBe("");
+  });
+
+  test("a clean docket passes the check, and a withdrawal is not held back", () => {
+    process.env.HARNERY_MACHINE = "machine-a";
+    guardConfig(cloneA);
+    fileWaiting(cloneA, "Keep or drop the old flag?");
+    const t0 = new Date("2026-01-01T00:00:00Z");
+    expect(publishDocket(cloneA, { sync: true, now: t0 }).status).toBe("published");
+    expect(guardCalls(cloneA)).toBe(1);
+
+    // Sharing off: the withdrawal carries no docket content and goes out unchecked.
+    writeFileSync(
+      join(cloneA, ".harnery", "config.jsonc"),
+      JSON.stringify({
+        decision: { share: false },
+        presence: { publishCheck: [process.execPath, "-e", GUARD_JS] },
+      }),
+    );
+    const t1 = new Date(t0.getTime() + 60_000);
+    expect(publishDocket(cloneA, { sync: true, now: t1 }).status).toBe("published");
+    expect(guardCalls(cloneA)).toBe(1);
+  });
+});

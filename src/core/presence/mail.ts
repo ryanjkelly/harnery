@@ -53,6 +53,13 @@ import {
   sanitizeRefComponent,
   writePresenceCommit,
 } from "./git.ts";
+import {
+  checkPublishContent,
+  type PublishGuardBlock,
+  publishBlockKey,
+  publishGuardSkipReason,
+  recentPublishBlock,
+} from "./publish-guard.ts";
 
 export const HARNERY_MAIL_ENVELOPE_SCHEMA = "harnery.mail-envelope/v1" as const;
 const MAIL_LOG_SCHEMA = "harnery.mail-log/v1" as const;
@@ -310,6 +317,8 @@ interface MailPublishState {
   hash?: string;
   pushed_at?: string;
   empty?: boolean;
+  /** The last payload the publish check refused (ADR 0286). */
+  blocked?: PublishGuardBlock;
 }
 
 function statePath(coordRoot: string): string {
@@ -391,6 +400,21 @@ export function publishMail(
       if (state.hash === hash && (blob.outbox.length === 0 || sincePush < MAIL_KEEPALIVE_SECS)) {
         return { status: "skipped", reason: "unchanged" };
       }
+    }
+    // The host's publish check (ADR 0286) sees the blob before anything is
+    // written or pushed; a refusal publishes nothing.
+    const blockKey = publishBlockKey(coordRoot, hash);
+    const remembered = opts.force
+      ? null
+      : recentPublishBlock(state.blocked, blockKey, now.getTime());
+    if (remembered) return { status: "skipped", reason: publishGuardSkipReason(remembered) };
+    const verdict = checkPublishContent(coordRoot, "mail", blob);
+    if (!verdict.allowed) {
+      writeState(coordRoot, {
+        ...state,
+        blocked: { hash: blockKey, at: stamp(now), reason: verdict.reason },
+      });
+      return { status: "skipped", reason: publishGuardSkipReason(verdict.reason) };
     }
     const sha = writePresenceCommit(coordRoot, JSON.stringify(blob));
     if (!sha) return { status: "error", error: "commit-tree failed" };

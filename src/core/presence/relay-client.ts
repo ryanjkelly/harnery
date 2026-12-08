@@ -66,12 +66,14 @@ import { closeProcessLoggers, legacyLogFields, processLogger } from "../storage/
 import { RotatingTextSink } from "../storage/process-log.ts";
 import { buildPresenceBlob, type PresenceBlob } from "./blob.ts";
 import { originUrl, rootCommitSha, sanitizeRefComponent } from "./git.ts";
+import { checkPublishContent, PUBLISH_GUARD_RECHECK_SECS } from "./publish-guard.ts";
 import {
   computeSenderId,
   decryptPayload,
   deriveRoomCredentials,
   encryptPayload,
   parseRelayFrame,
+  type RoomCredentials,
 } from "./relay-protocol.ts";
 import { initialReconnectState, planReconnect, type ReconnectState } from "./relay-reconnect.ts";
 
@@ -591,6 +593,67 @@ export function relayTickDecision(input: {
 }
 
 /** Foreground daemon loop (spawned detached by ensureRelayDaemon). */
+/** What the relay daemon does with this machine's presence on one trigger. */
+export type RelayPublishPlan =
+  | { action: "unchanged" }
+  | { action: "send"; frame: string; basisHash: string; agents: number }
+  | {
+      action: "blocked";
+      basisHash: string;
+      agents: number;
+      reason: string;
+      /** True when this content was already refused recently and the check was not run again. */
+      repeated: boolean;
+    };
+
+/**
+ * Build this machine's presence frame for the relay, or say why not. The
+ * host's publish check (ADR 0286) sees the blob before it is encrypted; a
+ * refused blob produces no frame. A blob refused within the recheck window is
+ * reported again without running the check.
+ */
+export async function planRelayPublish(
+  coordRoot: string,
+  input: {
+    creds: RoomCredentials;
+    senderId: string;
+    lastBasisHash: string;
+    lastSentAt: number;
+    blocked?: { hash: string; atMs: number; reason: string } | null;
+    force?: boolean;
+    nowMs?: number;
+  },
+): Promise<RelayPublishPlan> {
+  const now = input.nowMs ?? Date.now();
+  const { blob, basisHash, json } = buildPresenceBlob(coordRoot);
+  const keepaliveDue = now - input.lastSentAt >= KEEPALIVE_MS;
+  if (!input.force && basisHash === input.lastBasisHash && !keepaliveDue) {
+    return { action: "unchanged" };
+  }
+  const agents = blob.agents.length;
+  const prior = input.blocked;
+  if (
+    !input.force &&
+    prior &&
+    prior.hash === basisHash &&
+    now - prior.atMs >= 0 &&
+    now - prior.atMs < PUBLISH_GUARD_RECHECK_SECS * 1000
+  ) {
+    return { action: "blocked", basisHash, agents, reason: prior.reason, repeated: true };
+  }
+  const verdict = checkPublishContent(coordRoot, "presence", blob);
+  if (!verdict.allowed) {
+    return { action: "blocked", basisHash, agents, reason: verdict.reason, repeated: false };
+  }
+  const enc = await encryptPayload(input.creds, json);
+  return {
+    action: "send",
+    frame: JSON.stringify({ t: "pub", sender: input.senderId, ...enc }),
+    basisHash,
+    agents,
+  };
+}
+
 export async function runRelayDaemon(
   coordRoot: string,
   options: { codeWatch?: CodeChangeWatch } = {},
@@ -656,6 +719,7 @@ export async function runRelayDaemon(
   let reconnect: ReconnectState = initialReconnectState();
   let lastBasisHash = "";
   let lastSentAt = 0;
+  let lastBlocked: { hash: string; atMs: number; reason: string } | null = null;
   let idleSince: number | null = null;
   let shuttingDown = false;
 
@@ -676,14 +740,39 @@ export async function runRelayDaemon(
   const publishNow = async (force = false): Promise<void> => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     try {
-      const { blob, basisHash, json } = buildPresenceBlob(coordRoot);
-      const keepaliveDue = Date.now() - lastSentAt >= KEEPALIVE_MS;
-      if (!force && basisHash === lastBasisHash && !keepaliveDue) return;
-      const enc = await encryptPayload(creds, json);
-      ws.send(JSON.stringify({ t: "pub", sender: senderId, ...enc }));
-      lastBasisHash = basisHash;
+      const plan = await planRelayPublish(coordRoot, {
+        creds,
+        senderId,
+        lastBasisHash,
+        lastSentAt,
+        blocked: lastBlocked,
+        force,
+      });
+      if (plan.action === "unchanged") return;
+      if (plan.action === "blocked") {
+        // Nothing is sent. The reason is the check's own capped first line,
+        // never the payload; log it once per refused content.
+        if (!plan.repeated) {
+          lastBlocked = { hash: plan.basisHash, atMs: Date.now(), reason: plan.reason };
+          log(
+            `presence publish blocked: ${plan.reason}`,
+            "publish_blocked",
+            "relay.publish_blocked",
+            {
+              kind: "presence",
+              reason: plan.reason,
+            },
+          );
+        }
+        idleSince = plan.agents === 0 ? (idleSince ?? Date.now()) : null;
+        return;
+      }
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(plan.frame);
+      lastBlocked = null;
+      lastBasisHash = plan.basisHash;
       lastSentAt = Date.now();
-      idleSince = blob.agents.length === 0 ? (idleSince ?? Date.now()) : null;
+      idleSince = plan.agents === 0 ? (idleSince ?? Date.now()) : null;
     } catch {
       /* next trigger retries */
     }

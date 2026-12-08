@@ -419,3 +419,55 @@ describe("cross-machine mail", () => {
     expect(sent).toMatchObject({ ok: false, code: "not_live" });
   });
 });
+
+/**
+ * Host publish check (ADR 0286) for these tests: logs each call under
+ * `.harnery/`, then refuses any payload carrying the marker `SECRET-`.
+ */
+const GUARD_JS =
+  'let d="";process.stdin.setEncoding("utf8");process.stdin.on("data",c=>d+=c);' +
+  'process.stdin.on("end",()=>{require("node:fs").appendFileSync(".harnery/guard-calls.log","x\\n");' +
+  'if(d.includes("SECRET-")){process.stderr.write("blocked: secret marker\\n");process.exit(1)}process.exit(0)});';
+
+function guardCalls(root: string): number {
+  try {
+    return readFileSync(join(root, ".harnery", "guard-calls.log"), "utf8")
+      .split("\n")
+      .filter(Boolean).length;
+  } catch {
+    return 0;
+  }
+}
+
+function guardConfig(root: string): void {
+  writeFileSync(
+    join(root, ".harnery", "config.jsonc"),
+    JSON.stringify({ presence: { publishCheck: [process.execPath, "-e", GUARD_JS] } }),
+  );
+}
+
+describe("host publish check (ADR 0286)", () => {
+  test("a refused mail blob is never pushed; a clean one is", () => {
+    guardConfig(cloneA);
+    queueAtoB("the SECRET-9 is attached");
+    expect(publishMail(cloneA, { sync: true })).toEqual({
+      status: "skipped",
+      reason: "publish_guard_blocked: blocked: secret marker",
+    });
+    expect(git(origin, "for-each-ref", `${MAIL_REF_PREFIX}*`)).toBe("");
+    expect(guardCalls(cloneA)).toBe(1);
+    expect(publishMail(cloneA, { sync: true }).status).toBe("skipped");
+    expect(guardCalls(cloneA)).toBe(1);
+
+    writeFileSync(join(cloneA, ".harnery", "config.jsonc"), "{}");
+    expect(publishMail(cloneA, { sync: true }).status).toBe("published");
+    expect(git(origin, "for-each-ref", `${MAIL_REF_PREFIX}*`)).toContain("machine-a");
+  });
+
+  test("a clean mail blob passes the check and publishes", () => {
+    guardConfig(cloneA);
+    queueAtoB("your pages shipped");
+    expect(publishMail(cloneA, { sync: true }).status).toBe("published");
+    expect(guardCalls(cloneA)).toBe(1);
+  });
+});
