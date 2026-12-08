@@ -11,6 +11,7 @@ import {
   doctorOutcome,
   doctorReport,
   finalizationRootChecks,
+  missingLoginDetail,
   nodeCheck,
   optionalWhenAnotherAdapterIsInstalled,
   runChecks,
@@ -319,5 +320,28 @@ describe("missing adapter CLIs", () => {
     ]);
     expect(result.map((r) => r.check.severity)).toEqual(["warn", "warn"]);
     expect(result.every((r) => r.check.hint === "install it")).toBe(true);
+  });
+});
+
+describe("missingLoginDetail", () => {
+  const home = join(tmpdir(), "doctor-login-home");
+
+  test("names the checked folder relative to home", () => {
+    expect(missingLoginDetail("1.0 (Claude Code)", join(home, ".claude"), home)).toBe(
+      `1.0 (Claude Code) — installed, but no stored login or API key detected in ${join("~", ".claude")}`,
+    );
+  });
+
+  test("keeps an outside folder absolute", () => {
+    const outside = join(tmpdir(), "elsewhere", ".claude-second");
+    expect(missingLoginDetail("1.0", outside, home)).toBe(
+      `1.0 — installed, but no stored login or API key detected in ${outside}`,
+    );
+  });
+
+  test("omits the folder when the adapter has none", () => {
+    expect(missingLoginDetail("1.0")).toBe(
+      "1.0 — installed, but no stored login or API key detected",
+    );
   });
 });

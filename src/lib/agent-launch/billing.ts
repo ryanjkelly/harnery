@@ -53,6 +53,10 @@ export interface BillingProbe {
   apiKeySource: string | null;
   apiKeyPresent: boolean;
   login: LoginState;
+  /** The sign-in folder the login state was read from, when the adapter has
+   * one per account (Claude Code: `$CLAUDE_CONFIG_DIR`, else `~/.claude`).
+   * Lets a report name which account it checked. */
+  loginLocation?: string;
   mode: BillingMode;
 }
 
@@ -72,12 +76,14 @@ export function probeBilling(adapter: AdapterName, io: ProbeIo = {}): BillingPro
   const envKey = keyVar ? Boolean(env[keyVar]?.trim()) : false;
 
   let login: LoginState;
+  let loginLocation: string | undefined;
   let apiKeyPresent = envKey;
   let apiKeySource: string | null = envKey ? keyVar : null;
 
   switch (adapter) {
     case "claude-code":
-      login = probeClaudeLogin(env, home);
+      loginLocation = claudeConfigDir(env, home);
+      login = probeClaudeLogin(loginLocation);
       break;
     case "codex": {
       const codex = probeCodexAuth(env, home);
@@ -111,14 +117,24 @@ export function probeBilling(adapter: AdapterName, io: ProbeIo = {}): BillingPro
         ? "api-key"
         : "subscription";
 
-  return { adapter, apiKeySource, apiKeyPresent, login, mode };
+  return {
+    adapter,
+    apiKeySource,
+    apiKeyPresent,
+    login,
+    ...(loginLocation ? { loginLocation } : {}),
+    mode,
+  };
+}
+
+function claudeConfigDir(env: NodeJS.ProcessEnv, home: string): string {
+  return env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude");
 }
 
 /** Claude Code: OAuth login lives at `$CLAUDE_CONFIG_DIR/.credentials.json`
  * (default `~/.claude`) on Linux; macOS stores it in the keychain (dir exists,
  * file doesn't → unknown). */
-function probeClaudeLogin(env: NodeJS.ProcessEnv, home: string): LoginState {
-  const dir = env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude");
+function probeClaudeLogin(dir: string): LoginState {
   const credFile = join(dir, ".credentials.json");
   if (existsSync(credFile)) {
     try {

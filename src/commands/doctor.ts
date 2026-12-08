@@ -687,7 +687,7 @@ function checkWorkflowAdapter(adapter: AdapterName): { check: Check; installed: 
         name,
         scope: "runtime",
         severity: "warn",
-        detail: `${r.out} — installed, but no stored login or API key detected`,
+        detail: missingLoginDetail(r.out, probe.loginLocation),
         hint: ADAPTER_LOGIN_HINTS[adapter],
       },
       installed: true,
@@ -703,6 +703,27 @@ function checkWorkflowAdapter(adapter: AdapterName): { check: Check; installed: 
     check: { name, scope: "runtime", severity: "ok", detail: `${r.out} — ${billing}` },
     installed: true,
   };
+}
+
+/**
+ * The warning for an installed adapter with no login. Names the sign-in folder
+ * that was checked, because a machine can hold several accounts (one folder
+ * each) and the shell running doctor may select a different one than the
+ * agent sessions do.
+ */
+export function missingLoginDetail(
+  version: string,
+  loginLocation?: string,
+  home: string = os.homedir(),
+): string {
+  const base = `${version} — installed, but no stored login or API key detected`;
+  if (!loginLocation) return base;
+  const rel = path.relative(home, loginLocation);
+  const shown =
+    home && rel && !rel.startsWith("..") && !path.isAbsolute(rel)
+      ? `~${path.sep}${rel}`
+      : loginLocation;
+  return `${base} in ${shown}`;
 }
 
 /**

@@ -168,6 +168,17 @@ describe("probeBilling: per-account locators", () => {
     );
   });
 
+  test("claude-code reports which sign-in folder it checked", () => {
+    const second = join(home, ".claude-second");
+    expect(probeBilling("claude-code", { env: {}, home }).loginLocation).toBe(
+      join(home, ".claude"),
+    );
+    expect(
+      probeBilling("claude-code", { env: { CLAUDE_CONFIG_DIR: second }, home }).loginLocation,
+    ).toBe(second);
+    expect(probeBilling("codex", { env: {}, home }).loginLocation).toBeUndefined();
+  });
+
   test("antigravity finds the standalone CLI sign-in", () => {
     const dir = join(home, ".gemini", "antigravity-cli");
     mkdirSync(dir, { recursive: true });
