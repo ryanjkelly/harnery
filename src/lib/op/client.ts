@@ -185,11 +185,29 @@ export function buildCreateTemplate(spec: {
   for (const f of spec.fields ?? []) {
     const key = f.label.toLowerCase();
     if (login && key === "username") {
-      fields.push({ id: "username", label: "username", purpose: "USERNAME", type: "STRING", value: f.value });
+      fields.push({
+        id: "username",
+        label: "username",
+        purpose: "USERNAME",
+        type: "STRING",
+        value: f.value,
+      });
     } else if (login && key === "password") {
-      fields.push({ id: "password", label: "password", purpose: "PASSWORD", type: "CONCEALED", value: f.value });
+      fields.push({
+        id: "password",
+        label: "password",
+        purpose: "PASSWORD",
+        type: "CONCEALED",
+        value: f.value,
+      });
     } else if (key === "notesplain" || key === "notes") {
-      fields.push({ id: "notesPlain", label: "notesPlain", purpose: "NOTES", type: "STRING", value: f.value });
+      fields.push({
+        id: "notesPlain",
+        label: "notesPlain",
+        purpose: "NOTES",
+        type: "STRING",
+        value: f.value,
+      });
     } else if (login && (key === "website" || key === "url")) {
       urls.push({ href: f.value, primary: urls.length === 0 });
     } else {

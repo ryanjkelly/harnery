@@ -263,12 +263,26 @@ describe.if(posix)("createOpClient against a fake op", () => {
     const template = JSON.parse(readFileSync(join(work, "created.json"), "utf8")) as {
       category: string;
       urls?: Array<{ href: string; primary: boolean }>;
-      fields: Array<{ id?: string; label?: string; purpose?: string; type?: string; value?: string }>;
+      fields: Array<{
+        id?: string;
+        label?: string;
+        purpose?: string;
+        type?: string;
+        value?: string;
+      }>;
     };
     expect(template.category).toBe("LOGIN");
     const byLabel = Object.fromEntries(template.fields.map((f) => [f.label, f]));
-    expect(byLabel.username).toMatchObject({ purpose: "USERNAME", type: "STRING", value: "me@example.com" });
-    expect(byLabel.password).toMatchObject({ purpose: "PASSWORD", type: "CONCEALED", value: "s3cret" });
+    expect(byLabel.username).toMatchObject({
+      purpose: "USERNAME",
+      type: "STRING",
+      value: "me@example.com",
+    });
+    expect(byLabel.password).toMatchObject({
+      purpose: "PASSWORD",
+      type: "CONCEALED",
+      value: "s3cret",
+    });
     expect(byLabel.notesPlain).toMatchObject({ purpose: "NOTES" });
     expect(byLabel.api_key).toMatchObject({ type: "CONCEALED" });
     expect(byLabel.website).toBeUndefined();
