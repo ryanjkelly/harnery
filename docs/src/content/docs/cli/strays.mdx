@@ -1,0 +1,86 @@
+---
+title: harn strays
+description: "Find changed or untracked files no live agent claims, discard them reversibly, and restore a discard."
+---
+
+`harn strays` finds files that are changed or untracked in the checkout but
+claimed by no live agent session. A file an agent writes with a shell command
+leaves no file claim, so no session's end-of-turn check ever asks for it to be
+committed or removed. These files pile up until someone notices them.
+
+The command never commits anything. `list` is read-only; `discard` and
+`restore` preview by default and change the checkout only with `--yes`.
+
+```bash
+harn strays list
+harn strays discard old-export.json build/   # preview
+harn strays discard --yes old-export.json build/
+harn strays restore <hold-id>                # preview
+harn strays restore <hold-id> --yes
+```
+
+## `strays list`
+
+Scans the checkout and every initialized submodule the host names, using
+`git status --porcelain -z`, so paths with spaces or non-ASCII characters come
+through intact on every platform. Each changed path lands in one group:
+
+| Group | Meaning |
+| --- | --- |
+| `strays` | Unchanged for at least the age window and claimed by no live agent |
+| `recent` | Changed inside the window; possibly live work, left alone |
+| `held` | Covered by a live agent's file claim, or containing a claimed path |
+
+The window defaults to 48 hours. `--min-age-hours <n>` changes it, and `--all`
+(the same as `--min-age-hours 0`) reports every unclaimed path. An untracked
+folder is reported once, and its age is the newest modification time inside
+it, so a folder still being written stays recent. Harnery's own `.harnery/`
+state is never reported. Submodule pointer moves are not strays; each
+submodule is scanned as its own repository.
+
+When the coordination ledger cannot be read safely, the report sets
+`claims_verified: false` and shows no path as held. `discard` refuses to run
+in that state.
+
+`--json` emits the whole report, including each entry's status letters,
+`kind` (`untracked`, `modified`, `deleted`, `added`, `renamed` or `conflict`),
+age, size and file count.
+
+## `strays discard <paths...>`
+
+Name paths exactly as `list` prints them (root-relative, `/` separators; a
+trailing slash on a folder is optional). Without `--yes`, the command prints
+the plan and changes nothing.
+
+With `--yes`, the command:
+
+1. Creates a managed artifact workspace with the slug `stray-hold` and 7-day
+   retention.
+2. Copies every named path's current bytes into it under `files/`, verifies
+   each copy, and writes `manifest.json` recording where every copy came from.
+3. Only after every copy is verified, reverts each tracked path to `HEAD`
+   (index and working tree) and removes each untracked or newly added path.
+
+The whole batch is refused, with nothing changed, when any named path is
+claimed by a live agent, is not in the current scan, belongs to an unfinished
+merge, or is a staged rename. `--reason <text>` records why the paths were
+discarded. The command prints the hold id that `restore` takes.
+
+## `strays restore <hold-id>`
+
+Takes the hold's artifact id or its folder name under `.harnery/artifacts/`.
+Without `--yes`, it previews each path and any conflict. A tracked path goes
+back only while it still matches `HEAD`; an untracked path goes back only to
+an empty spot. Any conflict stops the whole restore before anything is
+written, and the command exits non-zero. `--force` overwrites the changed
+paths instead. A deleted file that was brought back by the discard is deleted
+again.
+
+Restored content returns to the working tree unstaged. A hold can be restored
+once; its manifest then records `restored_at`.
+
+## `strays holds`
+
+Lists the stray-file holds still in the artifact store with their state, path
+count, expiry and reason. Holds expire with ordinary artifact retention, and
+`harn artifacts` manages them like any other workspace.

@@ -1,0 +1,72 @@
+---
+title: "0285: Find unclaimed stray files and discard them reversibly"
+description: "ADR: a top-level strays command lists changed or untracked files no live agent claims, never commits them, and discards them only into a stray-hold artifact that a restore can put back."
+---
+
+**Status:** accepted (2026-12-08) · **Scope:** `core/strays` (new), `commands/strays` (new)
+
+## Context
+
+Harnery's end-of-turn checks make a session commit or release the files it
+claimed. A file written by a shell command, a build script or a crashed
+session carries no claim, so no session is ever asked about it. Such files
+stay in the working tree for days: untracked exports, half-edited tracked
+files, generated folders. Every later session sees them in `git status` and
+has to guess whether they are someone's live work.
+
+Agents asked to clean them up have two bad options. Committing them ships
+work nobody reviewed. Deleting or reverting them with Git is permanent, and an
+agent judging files it did not write will sometimes be wrong.
+
+## Decision
+
+1. **A top-level `strays` command.** It is named `strays`, not a subcommand of
+   `repo`, so it cannot collide with a host CLI's own `repo` command when the
+   host composes Harnery's command tree.
+2. **The scan is read-only and claim-aware.** `strays list` reads
+   `git status --porcelain=v1 -z` in the checkout and each initialized
+   submodule the host names, measures each path's newest modification time,
+   and sorts it into `strays`, `recent` or `held`. A path is held when a live,
+   authority-eligible session in the V3 coordination view claims it or a path
+   inside it. The default window is 48 hours. `.harnery/` is never reported.
+3. **Nothing is committed automatically.** Neither the scan nor any other
+   subcommand stages or commits a stray. Committing stays a deliberate step.
+4. **Discard is a preview until `--yes`, and is always reversible.** Applying a
+   discard creates a `stray-hold` managed artifact with 7-day retention, copies
+   each path's bytes into it, verifies the copies, and writes a
+   `manifest.json`. Only then does it revert tracked paths to `HEAD` and remove
+   untracked ones. A failed copy leaves the checkout untouched.
+5. **Discard fails closed.** The whole batch is refused when any named path is
+   claimed by a live agent, is missing from the current scan, belongs to an
+   unfinished merge, or is a staged rename. When the coordination view cannot
+   be read safely, discard refuses outright.
+6. **Restore refuses to overwrite.** `strays restore <hold-id>` previews by
+   default. With `--yes` it writes each copy back only where the tracked path
+   still matches `HEAD` or the untracked path is still empty; any conflict
+   stops the whole restore. `--force` accepts overwriting.
+
+## Alternatives considered
+
+- **Save tracked changes as patches.** A patch is smaller, but it fails to
+  apply once `HEAD` moves, and binary or line-ending differences make it
+  fragile across platforms. Whole-file copies restore exactly what was there.
+- **Move files instead of copying them.** A move is cheaper, but a failure
+  halfway leaves a path neither in the checkout nor fully in the hold.
+  Copy-verify-then-remove keeps one complete copy at every step.
+- **Let `rm` handle strays.** `rm` deletes permanently and refuses tracked
+  paths by design. Strays include modified tracked files, and their discard
+  must be undoable.
+- **Commit strays to a side branch.** That records unreviewed content in Git
+  history, which may be pushed and is hard to retract.
+
+## Consequences
+
+- Sessions can see and clear unclaimed leftovers without guessing, and a wrong
+  discard is one `restore` away for 7 days.
+- Holds count toward artifact storage and expire through ordinary artifact
+  retention; `harn artifacts` can renew or hold one that must stay longer.
+- Restored content comes back unstaged; the index state at discard time is not
+  recorded.
+- The scan depends on file modification times. A tool that preserves old
+  timestamps when writing can make fresh output look old; claims, not age, are
+  what protect live work.

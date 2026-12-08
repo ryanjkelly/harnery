@@ -758,6 +758,12 @@ function harneryCommandBundles({
         (await import("./commands/rm.ts")).registerRmCommand(program, emit, context),
       { hasOptions: true },
     ),
+    lazy(
+      "strays",
+      "Find changed or untracked files no live agent claims; discard them reversibly or restore a discard",
+      async (program) =>
+        (await import("./commands/strays.ts")).registerStraysCommand(program, emit, context),
+    ),
     lazy("logs", "List and query bounded Harnery log families", async (program) =>
       (await import("./commands/logs.ts")).registerLogsCommand(program, emit, context),
     ),
