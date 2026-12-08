@@ -1800,8 +1800,8 @@ describe("computer browser open", () => {
       url: "https://example.com/",
       placement_skipped: "no installed driver can move windows",
     });
-    // Taken for the open, then refreshed to the idle period.
-    expect(leaseApi.acquired.length).toBe(2);
+    // Taken for the open, refreshed after starting the daemon, then refreshed to the idle period.
+    expect(leaseApi.acquired.length).toBe(3);
   });
 
   test("text output names the ids and the close command", async () => {
@@ -2649,7 +2649,8 @@ describe("computer with a background-tab driver (ADR 0276)", () => {
       ...quiet,
     });
     expect(cap.exitCode()).toBe(0);
-    expect(leaseApi.acquired).toHaveLength(1);
+    // Initial acquire plus post-daemon-start refresh before the call.
+    expect(leaseApi.acquired).toHaveLength(2);
     expect(released).toBe(1);
   });
 
@@ -2690,5 +2691,92 @@ describe("computer with a background-tab driver (ADR 0276)", () => {
       expect(driver.ended).toEqual(["agent-Me"]);
       expect(cap.text.join("\n")).toContain("Closed 1 tab for agent-Me.");
     }
+  });
+});
+
+describe("unanswered daemon status (ADR 0287)", () => {
+  test("status reports all four daemon states and includes unanswered in JSON", async () => {
+    const cases: Array<{ status: DaemonStatus; text: RegExp }> = [
+      {
+        status: { running: true, pid: 7332, detail: "running" },
+        text: /daemon:\s+running \(pid 7332\)/,
+      },
+      {
+        status: { running: false, detail: "not running" },
+        text: /daemon:\s+stopped \(not running\)/,
+      },
+      {
+        status: {
+          running: true,
+          unanswered: "timeout",
+          pid: 7332,
+          detail: "cua-driver status timed out after 45s",
+        },
+        text: /daemon:\s+running but slow to answer \(pid 7332; cua-driver status timed out after 45s\)/,
+      },
+      {
+        status: {
+          running: false,
+          unanswered: "timeout",
+          detail: "cua-driver status timed out after 45s",
+        },
+        text: /daemon:\s+unknown \(cua-driver status timed out after 45s; no recorded daemon process found\)/,
+      },
+    ];
+    for (const c of cases) {
+      const driver = fakeDriver();
+      driver.daemonStatus = () => c.status;
+      const plain = await run(["status"], { driver });
+      expect(plain.text.join("\n")).toMatch(c.text);
+      const json = await run(["status", "--json"], { driver });
+      const payload = json.data[0] as { drivers: Array<{ daemon: DaemonStatus | null }> };
+      expect(payload.drivers[0]?.daemon?.unanswered).toBe(c.status.unanswered);
+    }
+  });
+
+  test("call fails with computer_daemon_unresponsive without calling startDaemon when status is unknown", async () => {
+    const driver = fakeDriver({ running: false });
+    driver.daemonStatus = () => ({
+      running: false,
+      unanswered: "timeout",
+      detail: "cua-driver status timed out after 45s",
+    });
+    const cap = await run(["call", "screenshot", "{}"], { driver, config: () => cfg("on") });
+    expect(cap.exitCode()).toBe(1);
+    expect(cap.errors[0]?.code).toBe("computer_daemon_unresponsive");
+    expect(driver.started).toBe(0);
+    expect(driver.calls).toHaveLength(0);
+  });
+
+  test("call proceeds and up notes slow status when daemon is alive but slow to answer", async () => {
+    const driver = fakeDriver({ running: true });
+    driver.daemonStatus = () => ({
+      running: true,
+      unanswered: "timeout",
+      pid: 7332,
+      version: "1.2.3",
+      detail: "cua-driver status timed out after 45s",
+    });
+    const callCap = await run(["call", "screenshot", "{}"], { driver, config: () => cfg("on") });
+    expect(callCap.exitCode()).toBe(0);
+    expect(driver.started).toBe(0);
+    expect(driver.calls).toHaveLength(1);
+
+    const upCap = await run(["up"], { driver, config: () => cfg("on") });
+    expect(upCap.exitCode()).toBe(0);
+    expect(upCap.text.join("\n")).toContain("slow to answer its status check");
+  });
+
+  test("call refreshes the desktop lease after ensureDaemon returns", async () => {
+    const driver = fakeDriver({ running: false });
+    const leaseApi = fakeLease();
+    const cap = await run(["call", "screenshot", "{}"], {
+      driver,
+      lease: leaseApi,
+      config: () => cfg("on"),
+    });
+    expect(cap.exitCode()).toBe(0);
+    // Initial acquire before ensureDaemon, refresh after ensureDaemon, final refresh after call.
+    expect(leaseApi.acquired.length).toBeGreaterThanOrEqual(3);
   });
 });

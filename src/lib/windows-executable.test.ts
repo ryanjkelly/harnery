@@ -9,6 +9,9 @@ describe("windowsExecutable", () => {
     expect(windowsExecutable("powershell.exe", { platform: "linux", exists: () => true })).toBe(
       "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
     );
+    expect(windowsExecutable("tasklist.exe", { platform: "linux", exists: () => true })).toBe(
+      "/mnt/c/Windows/System32/tasklist.exe",
+    );
   });
 
   test("falls back to the bare name", () => {

@@ -41,7 +41,7 @@ export interface ComputerStatus {
     version: string;
     summary: string;
     installed: string | null;
-    daemon: { running: boolean; detail?: string } | null;
+    daemon: { running: boolean; unanswered?: "timeout" | "error"; detail?: string } | null;
   }>;
   lease: {
     owner_label?: string;
@@ -77,7 +77,7 @@ export async function readPermissionsPage(): Promise<{
 }> {
   const [permissions, computer] = await Promise.all([
     json<PermissionsReport>(["permissions", "--json"], 45_000),
-    json<ComputerStatus>(["computer", "status", "--json"], 30_000),
+    json<ComputerStatus>(["computer", "status", "--json"], 60_000),
   ]);
   return {
     permissions: permissions.value,

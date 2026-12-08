@@ -687,9 +687,16 @@ function driverRefused(result: DriverCallResult): boolean {
 async function ensureDaemon(
   driver: DesktopDriver,
   host: HostInfo,
-  options: { browserAttach?: boolean; requireGrant?: boolean } = {},
-): Promise<DaemonStatus & { restartedFrom?: string }> {
+  options: { browserAttach?: boolean; requireGrant?: boolean; binName?: string } = {},
+): Promise<DaemonStatus & { restartedFrom?: string; started?: boolean }> {
+  const bin = options.binName ?? "harn";
   let current = driver.daemonStatus(host);
+  if (!current.running && current.unanswered) {
+    throw new ComputerError(
+      "computer_daemon_unresponsive",
+      `The ${driver.id} daemon status check did not answer${current.detail ? ` (${current.detail})` : ""}; no second daemon was started. The machine may be under load; retry, or run \`${bin} computer down\` then \`${bin} computer up\`.`,
+    );
+  }
   // A daemon left running by an older (or newer) Harnery build speaks a
   // different protocol than the pinned driver, so restart it (ADR 0250).
   let restartedFrom: string | undefined;
@@ -702,6 +709,12 @@ async function ensureDaemon(
         `The ${driver.id} daemon is running version ${old}, not the pinned ${driver.version}, and did not stop for a restart${current.detail ? `: ${current.detail}` : "."}`,
       );
     }
+    if (current.unanswered) {
+      throw new ComputerError(
+        "computer_daemon_unresponsive",
+        `The ${driver.id} daemon status check did not answer after stopping version ${old}${current.detail ? ` (${current.detail})` : ""}; retry, or run \`${bin} computer down\` then \`${bin} computer up\`.`,
+      );
+    }
     restartedFrom = old;
   }
   if (current.running && options.requireGrant && current.browserAttach !== true) {
@@ -712,16 +725,29 @@ async function ensureDaemon(
         `The ${driver.id} daemon is running without browser attach and did not stop for a restart${current.detail ? `: ${current.detail}` : "."}`,
       );
     }
+    if (current.unanswered) {
+      throw new ComputerError(
+        "computer_daemon_unresponsive",
+        `The ${driver.id} daemon status check did not answer after stopping for browser attach${current.detail ? ` (${current.detail})` : ""}; retry, or run \`${bin} computer down\` then \`${bin} computer up\`.`,
+      );
+    }
   }
   if (current.running) return current;
-  const started = await driver.startDaemon(host, { browserAttach: options.browserAttach === true });
+  const started = await driver.startDaemon(host, {
+    browserAttach: options.browserAttach === true,
+    current,
+  });
   if (!started.running) {
     throw new ComputerError(
       "computer_daemon_failed",
-      `The ${driver.id} daemon did not start${started.detail ? `: ${started.detail}` : "."}`,
+      started.unanswered
+        ? `The ${driver.id} daemon was started but did not answer within the startup deadline${started.detail ? `: ${started.detail}` : "."}`
+        : `The ${driver.id} daemon did not start${started.detail ? `: ${started.detail}` : "."}`,
     );
   }
-  return restartedFrom !== undefined ? { ...started, restartedFrom } : started;
+  return restartedFrom !== undefined
+    ? { ...started, restartedFrom, started: true }
+    : { ...started, started: true };
 }
 
 function describeBackground(procs: BackgroundProcess[], stopHint?: string): string {
@@ -735,6 +761,18 @@ function describeBackground(procs: BackgroundProcess[], stopHint?: string): stri
 function describeDaemon(driver: DesktopDriver, daemon: DaemonStatus | null): string {
   if (!driver.hasDaemon) return "not needed (runs per call)";
   if (!daemon) return "n/a";
+  if (daemon.unanswered) {
+    if (daemon.running) {
+      const info = [daemon.pid !== undefined ? `pid ${daemon.pid}` : null, daemon.detail || null]
+        .filter(Boolean)
+        .join("; ");
+      return `running but slow to answer${info ? ` (${info})` : ""}${daemon.browserAttach ? ", able to attach to your browser" : ""}${daemon.version !== undefined && daemon.version !== driver.version ? `, version ${daemon.version} (not the pinned ${driver.version}; the next call restarts it)` : ""}`;
+    }
+    const info = [daemon.detail || null, "no recorded daemon process found"]
+      .filter(Boolean)
+      .join("; ");
+    return `unknown (${info})`;
+  }
   return daemon.running
     ? `running${daemon.pid !== undefined ? ` (pid ${daemon.pid})` : ""}${daemon.browserAttach ? ", able to attach to your browser" : ""}${daemon.version !== undefined && daemon.version !== driver.version ? `, version ${daemon.version} (not the pinned ${driver.version}; the next call restarts it)` : ""}`
     : `stopped${daemon.detail ? ` (${daemon.detail})` : ""}`;
@@ -865,7 +903,7 @@ export function createComputerCommand(
             try {
               daemon = driver.daemonStatus(host);
             } catch (err) {
-              daemon = { running: false, detail: (err as Error).message };
+              daemon = { running: false, unanswered: "error", detail: (err as Error).message };
             }
           }
           let background: BackgroundProcess[] | null = null;
@@ -1088,11 +1126,12 @@ export function createComputerCommand(
           }
           const status = await ensureDaemon(driver, host, {
             browserAttach: wantsBrowserAttach(deps.config(), driver),
+            binName: deps.binName,
           });
           lines.push(
             status.restartedFrom !== undefined
-              ? `${driver.id}: restarted the daemon on the pinned ${driver.version} (was ${status.restartedFrom})${status.pid !== undefined ? `, pid ${status.pid}` : ""}${status.browserAttach ? ", able to attach to your browser" : ""}.`
-              : `${driver.id}: daemon running${status.pid !== undefined ? ` (pid ${status.pid})` : ""}${status.browserAttach ? ", able to attach to your browser" : ""}.`,
+              ? `${driver.id}: restarted the daemon on the pinned ${driver.version} (was ${status.restartedFrom})${status.pid !== undefined ? `, pid ${status.pid}` : ""}${status.browserAttach ? ", able to attach to your browser" : ""}${status.unanswered ? ", slow to answer its status check" : ""}.`
+              : `${driver.id}: daemon running${status.pid !== undefined ? ` (pid ${status.pid})` : ""}${status.browserAttach ? ", able to attach to your browser" : ""}${status.unanswered ? ", slow to answer its status check" : ""}.`,
           );
         }
         emitLine(deps.emit, lines.join("\n"));
@@ -1141,9 +1180,11 @@ export function createComputerCommand(
           lines.push(
             status.running
               ? `${driver.id}: daemon still running: ${status.detail}`
-              : `${driver.id}: daemon stopped.`,
+              : status.unanswered
+                ? `${driver.id}: daemon status unknown (${status.detail}).`
+                : `${driver.id}: daemon stopped.`,
           );
-          if (status.running) deps.emit.setExitCode(1);
+          if (status.running || status.unanswered) deps.emit.setExitCode(1);
         }
         emitLine(deps.emit, lines.length ? lines.join("\n") : "No driver is installed.");
       }),
@@ -1366,11 +1407,26 @@ export function createComputerCommand(
             releaseAfter = driver.usesDesktop === false && acquired.fresh;
           }
 
-          if (driver.hasDaemon)
-            await ensureDaemon(driver, host, {
+          if (driver.hasDaemon) {
+            const beforeEnsure = deps.now();
+            const ensured = await ensureDaemon(driver, host, {
               browserAttach: wantsBrowserAttach(config, driver),
               requireGrant: attach,
+              binName: deps.binName,
             });
+            // Refresh the lease when daemon startup or a slow status probe ate into the call window.
+            if (needsLease && (ensured.started || deps.now() - beforeEnsure >= 1_000)) {
+              await deps.lease.acquire(
+                owner,
+                leaseOptions(
+                  deps,
+                  host,
+                  Math.round(waitSeconds * 1000),
+                  callLeaseIdleMs(deps, driver, tool, args) + (foreground ? quiet.maxWaitMs : 0),
+                ),
+              );
+            }
+          }
           if (foreground) await awaitQuietDesktop(deps, host, owner, quiet);
           const translated = driver.translateArgsPaths(host, tool, args);
           const result = driver.call(host, tool, translated);
@@ -1462,8 +1518,26 @@ export function createComputerCommand(
             ),
           );
           if (!acquired.ok) throw heldError(deps, acquired.holder);
-          if (driver.hasDaemon)
-            await ensureDaemon(driver, host, { browserAttach: true, requireGrant: true });
+          if (driver.hasDaemon) {
+            const beforeEnsure = deps.now();
+            const ensured = await ensureDaemon(driver, host, {
+              browserAttach: true,
+              requireGrant: true,
+              binName: deps.binName,
+            });
+            if (ensured.started || deps.now() - beforeEnsure >= 1_000) {
+              await deps.lease.acquire(
+                owner,
+                leaseOptions(
+                  deps,
+                  host,
+                  Math.round(waitSeconds * 1000),
+                  callLeaseIdleMs(deps, driver, "browser_prepare", { session }) +
+                    (quiet.quietMs > 0 ? quiet.maxWaitMs : 0),
+                ),
+              );
+            }
+          }
           // Opening a window and attaching both take the screen.
           if (quiet.quietMs > 0) await awaitQuietDesktop(deps, host, owner, quiet);
 
@@ -2369,12 +2443,16 @@ async function alignBrowserAttachDaemons(
       continue;
     }
     const stopped = driver.stopDaemon(host);
-    if (stopped.running) {
-      lines.push(`${driver.id}: the running daemon did not stop: ${stopped.detail}`);
+    if (stopped.running || stopped.unanswered) {
+      lines.push(
+        stopped.running
+          ? `${driver.id}: the running daemon did not stop: ${stopped.detail}`
+          : `${driver.id}: daemon status unknown after stopping: ${stopped.detail}`,
+      );
       deps.emit.setExitCode(1);
       continue;
     }
-    const started = await driver.startDaemon(host, { browserAttach: want });
+    const started = await driver.startDaemon(host, { browserAttach: want, current: stopped });
     lines.push(
       started.running
         ? `${driver.id}: restarted the daemon ${want ? "with" : "without"} browser attach.`
@@ -2615,7 +2693,9 @@ function disconnectIdleBrowser(deps: ComputerDeps, host: HostInfo): string | nul
     if (!guard.idleAttach()) return null;
     const holder = deps.lease.read(leaseOptions(deps, supported));
     if (holder && holder.owner_id !== deps.owner().id) return null;
-    if (!driver.daemonStatus(host).running) {
+    const daemonStatus = driver.daemonStatus(host);
+    if (daemonStatus.unanswered) return null;
+    if (!daemonStatus.running) {
       guard.forgetAttach();
       return null;
     }

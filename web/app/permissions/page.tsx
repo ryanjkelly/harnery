@@ -293,8 +293,12 @@ function ComputerRow({
         ? "not installed"
         : d.daemon
           ? d.daemon.running
-            ? "running"
-            : "stopped"
+            ? d.daemon.unanswered
+              ? "running (slow to answer)"
+              : "running"
+            : d.daemon.unanswered
+              ? "unknown"
+              : "stopped"
           : "installed";
       return `${d.id} ${d.version} (${state})`;
     })

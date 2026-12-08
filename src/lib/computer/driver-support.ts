@@ -90,8 +90,10 @@ export function toCallResult(
 ): DriverCallResult {
   const stdout = normalize(result.stdout);
   let stderr = normalize(result.stderr);
+  let runFailure: DriverCallResult["runFailure"];
   if (result.error) {
     const code = (result.error as NodeJS.ErrnoException).code;
+    runFailure = code === "ETIMEDOUT" ? "timeout" : "spawn";
     const note =
       code === "ETIMEDOUT"
         ? `${label} timed out after ${Math.round(timeout / 1000)}s`
@@ -105,6 +107,7 @@ export function toCallResult(
   };
   const json = parseJson(stdout);
   if (json !== undefined) out.json = json;
+  if (runFailure) out.runFailure = runFailure;
   return out;
 }
 

@@ -153,9 +153,14 @@ export const CUA_PREFERENCES: Readonly<Record<string, unknown>> = Object.freeze(
 
 export const CUA_TELEMETRY_ENV = "CUA_DRIVER_RS_TELEMETRY_ENABLED";
 export const CALL_TIMEOUT_MS = 120_000;
+/** Timeout for quick OS helper spawns (cmd.exe, wslpath, tasklist, ps, readlink). */
 export const STATUS_TIMEOUT_MS = 15_000;
-export const START_DEADLINE_MS = 10_000;
-const START_POLL_MS = 250;
+/** Timeout for driver status, stop and version probes; covers loaded Windows hosts (ADR 0287). */
+export const DAEMON_PROBE_TIMEOUT_MS = 45_000;
+/** Startup poll window: last poll starts before this, so it always outlasts one probe. */
+export const START_DEADLINE_MS = 60_000;
+const START_POLL_INITIAL_MS = 250;
+const START_POLL_MAX_MS = 2_000;
 /** How long `openBrowserWindow` waits for the new window, and how often it looks. */
 export const OPEN_WINDOW_DEADLINE_MS = 8_000;
 const OPEN_WINDOW_POLL_MS = 250;
@@ -193,6 +198,8 @@ export interface CuaDeps {
   macApplicationsDir?: string;
   /** `wslpath <flag> <path>`; returns undefined when the conversion fails. */
   wslpath?: (flag: "-w" | "-u", path: string) => string | undefined;
+  /** Override OS liveness check for a recorded daemon pid (tests). */
+  isDaemonProcessAlive?: (host: HostInfo, pid: number) => boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }
@@ -485,7 +492,7 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
   /** The running daemon's version from `get_config`, or undefined on any failure. */
   function queryDaemonVersion(host: HostInfo): string | undefined {
     try {
-      const result = exec(host, ["call", "get_config", "{}"], STATUS_TIMEOUT_MS);
+      const result = exec(host, ["call", "get_config", "{}"], DAEMON_PROBE_TIMEOUT_MS);
       if (result.exitCode !== 0) return undefined;
       const json = result.json as { version?: unknown } | undefined;
       return json && typeof json.version === "string" && json.version !== ""
@@ -496,10 +503,68 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
     }
   }
 
+  /**
+   * Check whether a recorded daemon pid is still alive and still a cua-driver
+   * process (guards against pid reuse). Used only when `status` went unanswered
+   * (ADR 0287). Uses `tasklist.exe` on Windows/WSL to avoid slow PowerShell startup.
+   */
+  function defaultIsDaemonProcessAlive(host: HostInfo, pid: number): boolean {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      if (host.kind === "windows" || host.kind === "wsl") {
+        const result = run(
+          windowsExecutable("tasklist.exe"),
+          ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"],
+          { timeout: STATUS_TIMEOUT_MS, env: baseEnv() },
+        );
+        if (result.status !== 0) return false;
+        const pattern = new RegExp(`^"cua-driver\\.exe"\\s*,\\s*"${pid}"`, "i");
+        return normalize(result.stdout)
+          .split("\n")
+          .some((line) => pattern.test(line.trim()));
+      }
+      const result = run("ps", ["-o", "comm=", "-p", String(pid)], {
+        timeout: STATUS_TIMEOUT_MS,
+        env: baseEnv(),
+      });
+      if (result.status !== 0) return false;
+      return /\bcua-driver\b/i.test(normalize(result.stdout));
+    } catch {
+      return false;
+    }
+  }
+
+  const checkProcessAlive = deps.isDaemonProcessAlive ?? defaultIsDaemonProcessAlive;
+
   function daemonStatus(host: HostInfo): DaemonStatus {
-    const result = exec(host, ["status"], STATUS_TIMEOUT_MS);
+    const result = exec(host, ["status"], DAEMON_PROBE_TIMEOUT_MS);
     const text = result.stdout.trim() || result.stderr.trim();
     const detail = text.split("\n").slice(0, 3).join("\n");
+    if (result.runFailure) {
+      const unanswered: DaemonStatus["unanswered"] =
+        result.runFailure === "timeout" ? "timeout" : "error";
+      const record = readStartRecord(host);
+      if (
+        typeof record.pid === "number" &&
+        Number.isInteger(record.pid) &&
+        record.pid > 0 &&
+        checkProcessAlive(host, record.pid)
+      ) {
+        return {
+          running: true,
+          unanswered,
+          detail,
+          pid: record.pid,
+          ...(typeof record.browser_attach === "boolean"
+            ? { browserAttach: record.browser_attach }
+            : {}),
+          ...(typeof record.version === "string" && record.version !== ""
+            ? { version: record.version }
+            : {}),
+        };
+      }
+      return { running: false, unanswered, detail };
+    }
     const running = result.exitCode === 0 && !/not running/i.test(result.stdout);
     const status: DaemonStatus = { running, detail };
     if (!running) return status;
@@ -631,8 +696,8 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
     options: DaemonStartOptions = {},
   ): Promise<DaemonStatus> {
     const exe = requireExecutable(host);
-    const current = daemonStatus(host);
-    if (current.running) return current;
+    const current = options.current ?? daemonStatus(host);
+    if (current.running || current.unanswered) return current;
     const env = driverEnv(host);
     const browserAttach = options.browserAttach === true;
     const serveArgs = ["serve", ...(browserAttach ? CUA_BROWSER_ATTACH_GRANT : [])];
@@ -656,11 +721,13 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
       (deps.spawnDetached ?? defaultSpawnDetached)(exe, serveArgs, env);
     }
     const deadline = now() + START_DEADLINE_MS;
+    let delay = START_POLL_INITIAL_MS;
     let status = current;
     while (now() < deadline) {
-      await sleep(START_POLL_MS);
+      await sleep(delay);
+      delay = Math.min(delay * 2, START_POLL_MAX_MS);
       status = daemonStatus(host);
-      if (status.running) {
+      if (status.running && !status.unanswered) {
         if (status.pid !== undefined) {
           // Harnery started the pinned executable, so the version is known.
           writeStartRecord(host, {
@@ -877,7 +944,7 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
   }
 
   function stopDaemon(host: HostInfo): DaemonStatus {
-    exec(host, ["stop"], STATUS_TIMEOUT_MS);
+    exec(host, ["stop"], DAEMON_PROBE_TIMEOUT_MS);
     return daemonStatus(host);
   }
 

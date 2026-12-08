@@ -11,6 +11,7 @@ import { platform } from "node:os";
 const WSL_PATHS = {
   "cmd.exe": "/mnt/c/Windows/System32/cmd.exe",
   "powershell.exe": "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+  "tasklist.exe": "/mnt/c/Windows/System32/tasklist.exe",
 } as const;
 
 export type WindowsTool = keyof typeof WSL_PATHS;

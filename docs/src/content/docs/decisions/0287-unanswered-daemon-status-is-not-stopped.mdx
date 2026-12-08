@@ -1,0 +1,85 @@
+---
+title: "0287: A status check that does not answer is not a stopped daemon"
+description: "ADR: distinguish an unanswered desktop-driver status probe from a stopped daemon, check recorded process liveness on timeout, raise probe and startup budgets, and refuse to spawn a duplicate daemon when status went unanswered."
+---
+
+**Status:** accepted (2026-12-08) · **Scope:** product tier (`commands/computer`, `lib/computer`)
+
+## Context
+
+`harn computer` manages a background daemon for drivers that run one (currently
+`cua`). Before a tool call, `ensureDaemon` asks the driver for `status`,
+expects a quick reply, and spawns a fresh daemon when `running` is `false`.
+
+On busy Windows laptops with active endpoint security scanners, spawning the
+driver binary and reading its local pipe can take roughly 30 seconds even when
+the daemon itself is healthy. With a 15-second status timeout and a 10-second
+startup deadline, three things went wrong at once:
+
+1. A timed-out `status` check returned `{ running: false, detail: "... timed out after 15s" }`,
+   which `computer status` displayed as `stopped` even while the daemon process
+   was running.
+2. `ensureDaemon` treated `running: false` as "not running", called
+   `startDaemon`, paid a second 15-second timeout on its redundant pre-start
+   `status` check, and then spawned a second daemon process.
+3. Because `START_DEADLINE_MS` (10 s) was shorter than a single status timeout
+   (15 s), the startup poll loop exited after one timed-out check, and long
+   daemon checks ate into the desktop lease window acquired before `ensureDaemon`.
+
+## Alternatives considered
+
+- **Raise the timeout alone.** Raising 15 s to 45 s moves the cliff without
+  fixing what happens when a host exceeds the new limit: a timeout would still
+  read as `stopped` and spawn a duplicate daemon.
+- **Retry a timed-out status probe.** On a host where process startup or pipe
+  inspection is slow, a second probe pays the same startup cost and fails at
+  the same point.
+- **Automatically kill and restart on timeout.** A slow daemon is often a
+  working daemon handling real work; killing it drops active sessions.
+- **Discover unrecorded daemons by process image name.** `tasklist` cannot tell
+  a `serve` daemon from a lingering `status` probe. Relying on the pid
+  recorded in `daemon-start.json` avoids false positives while still catching
+  every daemon Harnery started.
+
+## Decision
+
+1. **Separate probe and startup budgets.** Give driver `status`, `stop`, and
+   `get_config` probes `DAEMON_PROBE_TIMEOUT_MS = 45_000` while keeping
+   `STATUS_TIMEOUT_MS = 15_000` for quick OS helper spawns (`cmd.exe`,
+   `wslpath`, `tasklist.exe`, `ps`, `readlink`, `xdg-settings`). Raise
+   `START_DEADLINE_MS` to `60_000` (strictly greater than one probe timeout)
+   with exponential poll backoff from `250 ms` to `2_000 ms`, treating an
+   unanswered poll during startup as "keep waiting".
+2. **Represent unanswered probes explicitly.** Record
+   `runFailure?: "timeout" | "spawn"` on `DriverCallResult` and
+   `unanswered?: "timeout" | "error"` on `DaemonStatus`. When a `status` probe
+   goes unanswered, check only the pid recorded in `daemon-start.json` via
+   `tasklist.exe` (Windows/WSL) or `ps` (macOS/Linux), matching the driver
+   executable name to guard against pid reuse:
+   - Alive: `running: true`, `unanswered`, carrying `pid`, `version`, and
+     `browserAttach` from the start record, skipping `get_config`. Display as
+     `running but slow to answer`.
+   - Dead or unrecorded: `running: false`, `unanswered`. Display as `unknown`.
+3. **Never spawn a duplicate daemon on an unanswered status.**
+   - `ensureDaemon` passes its already-read status through
+     `DaemonStartOptions.current`, eliminating `startDaemon`'s redundant
+     pre-start probe.
+   - `startDaemon` returns immediately without spawning `serve` when
+     `current.unanswered` is set.
+   - When slow-but-alive (`running && unanswered`), `ensureDaemon` proceeds to
+     the call (the call's 120 s timeout is the real health check).
+   - When unknown (`!running && unanswered`), `ensureDaemon` fails with
+     `computer_daemon_unresponsive` and tells the caller to retry or run
+     `computer down` then `computer up`.
+   - Refresh the desktop lease after `ensureDaemon` returns so startup latency
+     does not shorten the call's lease.
+   - `disconnectIdleBrowser` returns early when `unanswered` rather than
+     forgetting an active browser attach.
+
+## Consequences
+
+- Healthy machines see no latency change; slow machines get a 45 s probe
+  window, truthful status output (`running but slow to answer` / `unknown`),
+  no duplicate daemon spawns, and a fresh lease for the tool call itself.
+- The `playwright` driver's HTTP ping check has a similar failure mode when a
+  ping fails and starts a fresh server; that stays a separate follow-up.

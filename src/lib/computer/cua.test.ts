@@ -13,8 +13,10 @@ import {
   createCuaDriver,
   cuaAttachesPersonBrowser,
   cuaTakesForeground,
+  DAEMON_PROBE_TIMEOUT_MS,
   INSTALL_MARKER,
   type SpawnResult,
+  START_DEADLINE_MS,
 } from "./cua.ts";
 import type { HostInfo } from "./types.ts";
 
@@ -275,9 +277,10 @@ describe("running the driver", () => {
       detail: "running\npid: 4242\nsocket: x",
     });
     expect(rec.calls[0]?.args).toEqual(["status"]);
-    expect(rec.calls[0]?.timeout).toBe(15_000);
+    expect(rec.calls[0]?.timeout).toBe(DAEMON_PROBE_TIMEOUT_MS);
     // A failed version query leaves the version unknown.
     expect(rec.calls[1]?.args).toEqual(["call", "get_config", "{}"]);
+    expect(rec.calls[1]?.timeout).toBe(DAEMON_PROBE_TIMEOUT_MS);
     out = "cua-driver daemon is not running\n";
     rec.calls.length = 0;
     expect(driver.daemonStatus(host).running).toBe(false);
@@ -434,9 +437,10 @@ describe("running the driver", () => {
     expect(driver.daemonStatus(host).browserAttach).toBeUndefined();
   });
 
-  test("startDaemon gives up after its deadline", async () => {
+  test("startDaemon gives up after its deadline with backoff", async () => {
     let clock = 0;
     let polls = 0;
+    const delays: number[] = [];
     const rec = recorder((c) => {
       if (c.args[0] === "status") polls++;
       return { stdout: "not running\n" };
@@ -445,13 +449,152 @@ describe("running the driver", () => {
       spawnSync: rec.spawnSync,
       now: () => clock,
       sleep: async (ms) => {
+        delays.push(ms);
         clock += ms;
       },
     });
     const status = await driver.startDaemon(host);
     expect(status.running).toBe(false);
-    expect(clock).toBe(10_000);
-    expect(polls).toBe(41);
+    expect(START_DEADLINE_MS).toBeGreaterThan(DAEMON_PROBE_TIMEOUT_MS);
+    expect(clock).toBeGreaterThanOrEqual(START_DEADLINE_MS);
+    expect(delays.slice(0, 5)).toEqual([250, 500, 1000, 2000, 2000]);
+    expect(polls).toBe(1 + delays.length);
+  });
+
+  test("daemonStatus treats a timed-out probe with a live recorded pid as slow-but-running and skips get_config", async () => {
+    const timedOut: Partial<SpawnResult> = {
+      status: null,
+      error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }),
+    };
+    const rec = recorder((c) => {
+      if (c.command.endsWith("tasklist.exe")) {
+        return { stdout: '"cua-driver.exe","7332","Console","1","40,000 K"\r\n' };
+      }
+      return timedOut;
+    });
+    const { driver, host } = await installed({ spawnSync: rec.spawnSync });
+    const recordFile = join(host.desktopStateDir as string, "tools/cua-driver/daemon-start.json");
+    mkdirSync(join(host.desktopStateDir as string, "tools/cua-driver"), { recursive: true });
+    writeFileSync(
+      recordFile,
+      JSON.stringify({ pid: 7332, browser_attach: true, version: CUA_DRIVER_VERSION }),
+    );
+    const status = driver.daemonStatus(host);
+    expect(status).toEqual({
+      running: true,
+      unanswered: "timeout",
+      pid: 7332,
+      browserAttach: true,
+      version: CUA_DRIVER_VERSION,
+      detail: `cua-driver status timed out after ${DAEMON_PROBE_TIMEOUT_MS / 1000}s`,
+    });
+    expect(rec.calls.some((c) => c.args[1] === "get_config")).toBe(false);
+    const tasklist = rec.calls.find((c) => c.command.endsWith("tasklist.exe"));
+    expect(tasklist?.args).toEqual(["/FI", "PID eq 7332", "/FO", "CSV", "/NH"]);
+  });
+
+  test("daemonStatus treats a timed-out probe with no record or a dead pid as unknown", async () => {
+    const timedOut: Partial<SpawnResult> = {
+      status: null,
+      error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }),
+    };
+    const rec = recorder((c) => {
+      if (c.command.endsWith("tasklist.exe")) {
+        return { stdout: "INFO: No tasks are running which match the specified criteria.\r\n" };
+      }
+      return timedOut;
+    });
+    const { driver, host } = await installed({ spawnSync: rec.spawnSync });
+    // No record at all.
+    expect(driver.daemonStatus(host)).toEqual({
+      running: false,
+      unanswered: "timeout",
+      detail: `cua-driver status timed out after ${DAEMON_PROBE_TIMEOUT_MS / 1000}s`,
+    });
+    // Record points to a dead pid (or reused by another process).
+    const recordFile = join(host.desktopStateDir as string, "tools/cua-driver/daemon-start.json");
+    mkdirSync(join(host.desktopStateDir as string, "tools/cua-driver"), { recursive: true });
+    writeFileSync(recordFile, JSON.stringify({ pid: 7332, version: CUA_DRIVER_VERSION }));
+    expect(driver.daemonStatus(host)).toEqual({
+      running: false,
+      unanswered: "timeout",
+      detail: `cua-driver status timed out after ${DAEMON_PROBE_TIMEOUT_MS / 1000}s`,
+    });
+  });
+
+  test("daemonStatus marks a spawn error as unanswered error", async () => {
+    const rec = recorder(() => ({
+      status: null,
+      error: Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }),
+    }));
+    const { driver, host } = await installed({ spawnSync: rec.spawnSync });
+    const status = driver.daemonStatus(host);
+    expect(status.running).toBe(false);
+    expect(status.unanswered).toBe("error");
+    expect(status.detail).toContain("failed to run");
+  });
+
+  test("startDaemon skips probing when current is supplied and never spawns serve when unanswered", async () => {
+    const rec = recorder(() => ({ stdout: "running\npid: 99\n" }));
+    const { driver, host } = await installed({
+      spawnSync: rec.spawnSync,
+      wslpath: () => "C:\\cua-driver.exe",
+      sleep: async () => {},
+    });
+    // Unanswered current: returns as-is without starting serve or probing.
+    const unanswered = { running: false, unanswered: "timeout" as const, detail: "timed out" };
+    expect(await driver.startDaemon(host, { current: unanswered })).toEqual(unanswered);
+    expect(rec.calls).toHaveLength(0);
+
+    // Stopped current: spawns serve directly with no pre-spawn status call.
+    const started = await driver.startDaemon(host, {
+      current: { running: false, detail: "not running" },
+    });
+    expect(started.running).toBe(true);
+    expect(started.pid).toBe(99);
+    expect(rec.calls[0]?.command.endsWith("powershell.exe")).toBe(true);
+    expect(rec.calls[1]?.args).toEqual(["status"]);
+  });
+
+  test("startDaemon keeps polling past a timed-out status probe until the daemon answers", async () => {
+    let clock = 0;
+    let statusCalls = 0;
+    const rec = recorder((c) => {
+      if (c.command.endsWith("powershell.exe")) return {};
+      if (c.args[0] === "status") {
+        statusCalls++;
+        if (statusCalls === 1) {
+          return {
+            status: null,
+            error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }),
+          };
+        }
+        return { stdout: "running\npid: 555\n" };
+      }
+      return {};
+    });
+    const { driver, host } = await installed({
+      spawnSync: rec.spawnSync,
+      wslpath: () => "C:\\cua-driver.exe",
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+    });
+    const status = await driver.startDaemon(host, {
+      current: { running: false, detail: "not running" },
+    });
+    expect(status.running).toBe(true);
+    expect(status.unanswered).toBeUndefined();
+    expect(status.pid).toBe(555);
+    expect(statusCalls).toBe(2);
+    const record = JSON.parse(
+      readFileSync(
+        join(host.desktopStateDir as string, "tools/cua-driver/daemon-start.json"),
+        "utf8",
+      ),
+    );
+    expect(record.pid).toBe(555);
   });
 
   test("startDaemon is a no-op when already running", async () => {

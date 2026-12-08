@@ -89,6 +89,12 @@ export interface DaemonStatus {
   running: boolean;
   /** Raw first line(s) from the driver's status output, for display. */
   detail: string;
+  /**
+   * Set when the status probe gave no answer (timed out or failed to spawn)
+   * instead of reporting running or stopped (ADR 0287). When set, `running`
+   * reflects whether the recorded daemon process is still alive.
+   */
+  unanswered?: "timeout" | "error";
   pid?: number;
   /**
    * Whether this daemon was started with the grant that lets it attach to the
@@ -180,6 +186,8 @@ export interface DisplayInfo {
 export interface DaemonStartOptions {
   /** Start it able to attach to the person's running browser (ADR 0249). */
   browserAttach?: boolean;
+  /** Status already read by the caller, so `startDaemon` avoids a redundant probe. */
+  current?: DaemonStatus;
 }
 
 /**
@@ -209,6 +217,8 @@ export interface DriverCallResult {
   stderr: string;
   /** Parsed stdout when it is a single JSON value, else undefined. */
   json?: unknown;
+  /** Set when spawning the driver timed out or failed before it answered. */
+  runFailure?: "timeout" | "spawn";
 }
 
 /**
