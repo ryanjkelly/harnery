@@ -577,15 +577,26 @@ Look up a tool's arguments with \`${b} computer describe --driver playwright <to
    values, clicks or submits is refused, and so is \`browser_run_code_unsafe\`.
 3. Never type into a password, code or card field; \`call\` checks the field
    first and refuses (exit 4). Tell the person, or use the sign-in route below.
-4. \`${b} computer done\` closes your tabs, which removes your tab group, and
+4. Your tab stays hidden behind the person's own tab, and some web apps
+   stop responding while hidden: every click and screenshot times out, and
+   \`browser_evaluate\` reads \`document.visibilityState\` as \`hidden\`. Never
+   bring the tab forward with \`browser_tabs\` \`{"action": "select"}\`: it
+   puts your tab in front of the person in their own window, wherever they
+   are working. Run \`${b} computer done\` to close your tabs, then switch to
+   the cua route below with \`--driver cua\`, which opens a window of your
+   own where \`${b} computer window\` places it. That window is attached
+   through the DevTools protocol, so if the page asks for a sign-in there,
+   stop and use the sign-in route below.
+5. \`${b} computer done\` closes your tabs, which removes your tab group, and
    ends your session. Subagents share their parent's name, so they share its
    tab group, and one subagent's \`done\` closes the whole group: let one
    agent of a group do the browser work at a time. Chrome shows "started debugging this browser" while any
    agent's tab is open; it clears when the last one closes.
 
-**The cua route** is the fallback when the Playwright driver is not set up:
+**The cua route** is the fallback when the Playwright driver is not set up,
+or when a page stalls in a hidden Playwright tab:
 
-1. Run \`${b} computer browser open <url>\`. It waits for a quiet keyboard
+1. Run \`${b} computer browser open --driver cua <url>\`. It waits for a quiet keyboard
    and mouse, opens a new window for you in their default browser,
    attaches and binds it, and prints \`pid\`, \`window_id\`, \`session\`,
    \`target_id\` and \`tab_id\`. Keep them; work only in that window.
