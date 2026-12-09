@@ -34,6 +34,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { coordEnv } from "../../../lib/env.ts";
+import { windowsProcessStartTicks } from "../../../lib/windows-process.ts";
 
 /** Which probe answers "when did this process start?" on this machine. */
 export type StartTokenProbe = "procfs" | "ps" | "windows";
@@ -167,6 +168,10 @@ export function processStartToken(pid: number): string | null {
 /** Windows process creation time in invariant UTC ticks, independent of locale. */
 export function windowsStartToken(pid: number): string | null {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  // Fast zero-spawn path via kernel32 GetProcessTimes under Bun; avoids
+  // launching powershell.exe (and AMSI/AV scans) on every hook and pidmap check.
+  const native = windowsProcessStartTicks(pid);
+  if (native.available) return native.ticks ? `w${native.ticks}` : null;
   try {
     const out = spawnSync(
       "powershell.exe",

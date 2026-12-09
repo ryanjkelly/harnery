@@ -69,6 +69,11 @@ export function adapterPidFromEnv(): number | undefined {
   return undefined;
 }
 
+function normalizeComm(comm: string): string {
+  const lower = comm.toLowerCase();
+  return lower.endsWith(".exe") ? lower.slice(0, -4) : lower;
+}
+
 /**
  * Does an executable path belong to a adapter?
  *
@@ -79,8 +84,9 @@ export function adapterPidFromEnv(): number | undefined {
  */
 function pathNamesAAdapter(exePath: string | undefined): boolean {
   if (!exePath) return false;
-  for (const raw of exePath.split("/")) {
-    const segment = raw.startsWith(".") ? raw.slice(1) : raw;
+  for (const raw of exePath.split(/[\\/]/)) {
+    const trimmed = raw.startsWith(".") ? raw.slice(1) : raw;
+    const segment = normalizeComm(trimmed);
     if (PRIMARY_COMM_TOKENS.has(segment)) return true;
   }
   return false;
@@ -97,7 +103,7 @@ export function selectAnchorPid(
   adapter?: string,
 ): number | undefined {
   for (const hop of chain) {
-    if (PRIMARY_COMM_TOKENS.has(hop.comm)) return hop.pid;
+    if (PRIMARY_COMM_TOKENS.has(normalizeComm(hop.comm))) return hop.pid;
   }
   // Second pass on the executable path, for a adapter whose binary is not named
   // after itself. Kept behind the comm pass so an exactly-named ancestor still
@@ -107,7 +113,7 @@ export function selectAnchorPid(
   }
   if (adapter === "cursor") {
     for (const hop of chain) {
-      if (hop.comm === "node") return hop.pid;
+      if (normalizeComm(hop.comm) === "node") return hop.pid;
     }
   }
   return undefined;

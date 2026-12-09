@@ -187,6 +187,7 @@ import {
 import { type RemoteMachine, readRemoteMachines } from "../core/presence/index.ts";
 import { formatResourceSummary, readResourceStatus } from "../core/resources/status.ts";
 import { parseDurationMs } from "../lib/duration.ts";
+import { windowsProcessChain } from "../lib/windows-process.ts";
 import { registerContextCommand } from "./context.ts";
 import { registerInboxCommand } from "./inbox.ts";
 
@@ -5162,35 +5163,44 @@ function runAdapterProbe(
   const override = process.env.HARNERY_AGENT_COORD_TEST_ANCHOR_PID;
   let anchorPid = override && Number(override) > 0 ? override : "";
   const chainParts: string[] = [];
-  let walkPid = process.pid;
-  for (let hops = 0; hops < 20; hops++) {
-    let comm = "?";
-    let ppid = 0;
-    let got = false;
-    try {
-      comm = readFileSync(`/proc/${walkPid}/comm`, "utf8").trim() || "?";
-      const status = readFileSync(`/proc/${walkPid}/status`, "utf8");
-      const m = status.match(/^PPid:\s+(\d+)/m);
-      ppid = m ? Number(m[1]) : 0;
-      got = true;
-    } catch {
-      // non-Linux (no /proc): fall through to the portable ps walk below.
+  if (process.platform === "win32") {
+    const winChain = windowsProcessChain(process.pid, 20) ?? [];
+    for (const hop of winChain) {
+      const normalized = hop.comm.toLowerCase().replace(/\.exe$/, "");
+      chainParts.push(`${hop.pid}:${hop.comm}`);
+      if (!anchorPid && anchorTokens.has(normalized)) anchorPid = String(hop.pid);
     }
-    if (!got) {
-      const out = spawnSync("ps", ["-o", "ppid=,comm=", "-p", String(walkPid)], {
-        windowsHide: true,
-        encoding: "utf8",
-      });
-      const parsed = out.status === 0 ? parsePsChainLine(out.stdout) : null;
-      if (parsed) {
-        comm = parsed.comm || "?";
-        ppid = parsed.ppid;
+  } else {
+    let walkPid = process.pid;
+    for (let hops = 0; hops < 20; hops++) {
+      let comm = "?";
+      let ppid = 0;
+      let got = false;
+      try {
+        comm = readFileSync(`/proc/${walkPid}/comm`, "utf8").trim() || "?";
+        const status = readFileSync(`/proc/${walkPid}/status`, "utf8");
+        const m = status.match(/^PPid:\s+(\d+)/m);
+        ppid = m ? Number(m[1]) : 0;
+        got = true;
+      } catch {
+        // non-Linux (no /proc): fall through to the portable ps walk below.
       }
+      if (!got) {
+        const out = spawnSync("ps", ["-o", "ppid=,comm=", "-p", String(walkPid)], {
+          windowsHide: true,
+          encoding: "utf8",
+        });
+        const parsed = out.status === 0 ? parsePsChainLine(out.stdout) : null;
+        if (parsed) {
+          comm = parsed.comm || "?";
+          ppid = parsed.ppid;
+        }
+      }
+      chainParts.push(`${walkPid}:${comm}`);
+      if (!anchorPid && anchorTokens.has(comm)) anchorPid = String(walkPid);
+      if (!ppid || ppid === 0) break;
+      walkPid = ppid;
     }
-    chainParts.push(`${walkPid}:${comm}`);
-    if (!anchorPid && anchorTokens.has(comm)) anchorPid = String(walkPid);
-    if (!ppid || ppid === 0) break;
-    walkPid = ppid;
   }
 
   const data: Record<string, unknown> = {

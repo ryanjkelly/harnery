@@ -22,6 +22,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { coordEnv } from "../../lib/env.ts";
 import { buildInstructionBundle } from "../../lib/instructions/bundle.ts";
+import { windowsProcessChain } from "../../lib/windows-process.ts";
 import { type Adapter, adapterFromPlatform as sharedAdapterFromPlatform } from "../adapter.ts";
 import { canonicalClaimPath } from "../agents/claim-path.ts";
 import { resolveCoordRoot } from "../agents/coord-client.ts";
@@ -2801,6 +2802,10 @@ function findAdapterAnchorPid(adapter?: Adapter): number | undefined {
   // path-based pass. Asking `ps` for one means either a second spawn per hop or
   // splitting `comm` from `args` on a line where comm may itself contain spaces,
   // and the adapter that needs the path pass states its pid in the env anyway.
+  if (process.platform === "win32") {
+    const winChain = windowsProcessChain(process.pid, 20);
+    return winChain ? selectAnchorPid(winChain, adapter) : undefined;
+  }
   const chain: Array<{ pid: number; comm: string; exe?: string }> = [];
   let pid = process.pid;
   for (let hops = 0; hops < 20; hops++) {

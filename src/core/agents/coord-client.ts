@@ -8,7 +8,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
 import {
   listHookProducerStateRecordsV3,
@@ -121,8 +122,12 @@ export function resolveCoordRoot(start: string = process.cwd()): string | null {
 
   // Only reached when no enclosing root knows this session: a linked worktree
   // of a submodule has no ancestor relationship with the superproject that
-  // registered the session, so ask git for it.
-  const gitRoots = gitCoordRoots(start).filter((r) => !ancestors.includes(r));
+  // registered the session, so ask git for it. Skip the three `git rev-parse`
+  // spawns when `ancestors` already found a `.harnery/` and the nearest `.git`
+  // is a plain directory (not a gitfile for a worktree/submodule), since git
+  // cannot discover any root outside the ancestor chain in that layout.
+  const needGitRoots = ancestors.length === 0 || mayBeLinkedWorktreeOrSubmodule(start);
+  const gitRoots = needGitRoots ? gitCoordRoots(start).filter((r) => !ancestors.includes(r)) : [];
   for (const candidate of gitRoots) {
     if (rootKnowsSession(candidate)) return candidate;
   }
@@ -133,6 +138,30 @@ export function resolveCoordRoot(start: string = process.cwd()): string | null {
   // first run (`harn init`, agent-hook's session.started) has somewhere to
   // create it.
   return gitToplevel(start);
+}
+
+/**
+ * True when `start` may sit inside a linked worktree or submodule whose
+ * superproject is not an ancestor (`.git` is a gitfile, or `GIT_DIR` is set).
+ * A plain `.git` directory guarantees `--show-toplevel`, `--git-common-dir`,
+ * and `--show-superproject-working-tree` cannot reveal a root outside `start`'s
+ * own ancestor chain.
+ */
+function mayBeLinkedWorktreeOrSubmodule(start: string): boolean {
+  if (process.env.GIT_DIR) return true;
+  let dir = resolve(start);
+  while (true) {
+    const dotGit = join(dir, ".git");
+    try {
+      const st = statSync(dotGit);
+      return !st.isDirectory();
+    } catch {
+      // No `.git` at this level; keep walking up.
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
 }
 
 /** Nearest enclosing directory carrying `.harnery/`, or null. */
@@ -272,6 +301,8 @@ export function pidStartToken(pid: number): string | null {
   // Windows has neither procfs nor `ps`; it reports the creation time in UTC
   // ticks, which needs no locale pinning.
   if (forcedProbe === "windows" || (!forcedProbe && process.platform === "win32")) {
+    const native = windowsStartTicksInProcess(pid);
+    if (native.available) return native.ticks ? `w${native.ticks}` : null;
     try {
       const out = spawnSync(
         "powershell.exe",
@@ -785,7 +816,142 @@ function nativeOwnerForV3Instance(root: string, instanceId: string): string {
   return instanceId.startsWith("inst_") ? instanceId.slice(5) : instanceId;
 }
 
+interface InlineKernel32 {
+  ptr: (buffer: ArrayBufferView) => unknown;
+  OpenProcess: (access: number, inherit: number, pid: number) => unknown;
+  GetProcessTimes: (
+    handle: unknown,
+    creation: unknown,
+    exit: unknown,
+    kernel: unknown,
+    user: unknown,
+  ) => number;
+  CreateToolhelp32Snapshot: (flags: number, pid: number) => unknown;
+  Process32FirstW: (snapshot: unknown, entry: unknown) => number;
+  Process32NextW: (snapshot: unknown, entry: unknown) => number;
+  CloseHandle: (handle: unknown) => number;
+}
+
+let cachedInlineKernel32: InlineKernel32 | null | undefined;
+
+function loadInlineKernel32(): InlineKernel32 | null {
+  if (cachedInlineKernel32 !== undefined) return cachedInlineKernel32;
+  if (process.platform !== "win32" || typeof (globalThis as { Bun?: unknown }).Bun !== "object") {
+    cachedInlineKernel32 = null;
+    return null;
+  }
+  try {
+    const req = createRequire(import.meta.url);
+    const modName = "bun:ffi";
+    const ffi = req(modName) as {
+      dlopen: (
+        path: string,
+        symbols: Record<string, { args: readonly unknown[]; returns: unknown }>,
+      ) => { symbols: Record<string, (...args: unknown[]) => unknown> };
+      FFIType: { u32: unknown; i32: unknown; ptr: unknown };
+      ptr: (buffer: ArrayBufferView) => unknown;
+    };
+    const { FFIType } = ffi;
+    const lib = ffi.dlopen("kernel32.dll", {
+      OpenProcess: { args: [FFIType.u32, FFIType.i32, FFIType.u32], returns: FFIType.ptr },
+      GetProcessTimes: {
+        args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
+        returns: FFIType.i32,
+      },
+      CreateToolhelp32Snapshot: { args: [FFIType.u32, FFIType.u32], returns: FFIType.ptr },
+      Process32FirstW: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+      Process32NextW: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+      CloseHandle: { args: [FFIType.ptr], returns: FFIType.i32 },
+    });
+    cachedInlineKernel32 = {
+      ptr: ffi.ptr,
+      OpenProcess: lib.symbols.OpenProcess as InlineKernel32["OpenProcess"],
+      GetProcessTimes: lib.symbols.GetProcessTimes as InlineKernel32["GetProcessTimes"],
+      CreateToolhelp32Snapshot: lib.symbols
+        .CreateToolhelp32Snapshot as InlineKernel32["CreateToolhelp32Snapshot"],
+      Process32FirstW: lib.symbols.Process32FirstW as InlineKernel32["Process32FirstW"],
+      Process32NextW: lib.symbols.Process32NextW as InlineKernel32["Process32NextW"],
+      CloseHandle: lib.symbols.CloseHandle as InlineKernel32["CloseHandle"],
+    };
+  } catch {
+    cachedInlineKernel32 = null;
+  }
+  return cachedInlineKernel32;
+}
+
+function windowsStartTicksInProcess(
+  pid: number,
+): { available: true; ticks: string | null } | { available: false } {
+  const k32 = loadInlineKernel32();
+  if (!k32) return { available: false };
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0xffff_ffff) {
+    return { available: true, ticks: null };
+  }
+  const handle = k32.OpenProcess(0x1000, 0, pid);
+  if (!handle) return { available: true, ticks: null };
+  try {
+    const times = new BigUint64Array(4);
+    const ok = k32.GetProcessTimes(
+      handle,
+      k32.ptr(times.subarray(0, 1)),
+      k32.ptr(times.subarray(1, 2)),
+      k32.ptr(times.subarray(2, 3)),
+      k32.ptr(times.subarray(3, 4)),
+    );
+    if (!ok || times[0] === 0n) return { available: true, ticks: null };
+    return { available: true, ticks: String(times[0]! + 504_911_232_000_000_000n) };
+  } catch {
+    return { available: true, ticks: null };
+  } finally {
+    try {
+      k32.CloseHandle(handle);
+    } catch {
+      /* best-effort handle cleanup */
+    }
+  }
+}
+
+function windowsParentPidInProcess(targetPid: number): number | null {
+  if (targetPid === process.pid && Number.isFinite(process.ppid) && process.ppid > 0) {
+    return process.ppid;
+  }
+  const k32 = loadInlineKernel32();
+  if (!k32 || !Number.isSafeInteger(targetPid) || targetPid <= 0) return null;
+  const snap = k32.CreateToolhelp32Snapshot(0x0000_0002, 0);
+  if (!snap || Number(snap) === 0 || Number(snap) === -1) return null;
+  try {
+    const is64 = process.arch === "x64" || process.arch === "arm64";
+    const structSize = is64 ? 568 : 556;
+    const ppidOffset = is64 ? 32 : 24;
+    const buf = new Uint8Array(structSize);
+    const view = new DataView(buf.buffer);
+    view.setUint32(0, structSize, true);
+    const bufPtr = k32.ptr(buf);
+    let ok = k32.Process32FirstW(snap, bufPtr);
+    while (ok) {
+      if (view.getUint32(8, true) === targetPid) {
+        const ppid = view.getUint32(ppidOffset, true);
+        return ppid > 0 ? ppid : null;
+      }
+      ok = k32.Process32NextW(snap, bufPtr);
+    }
+  } finally {
+    try {
+      k32.CloseHandle(snap);
+    } catch {
+      /* best-effort handle cleanup */
+    }
+  }
+  return null;
+}
+
 function readPpid(pid: number): number | null {
+  if (pid === process.pid && Number.isFinite(process.ppid) && process.ppid > 0) {
+    return process.ppid;
+  }
+  if (process.platform === "win32") {
+    return windowsParentPidInProcess(pid);
+  }
   // Linux/WSL fast path: /proc/<pid>/status carries `PPid:`.
   try {
     const status = readFileSync(`/proc/${pid}/status`, "utf8");

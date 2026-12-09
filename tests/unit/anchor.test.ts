@@ -109,6 +109,29 @@ describe("selectAnchorPid", () => {
     expect(selectAnchorPid(CLAUDE_CHAIN, "claude-code")).toBe(4900);
     expect(selectAnchorPid(CURSOR_POST_TOOL_USE_CHAIN, "claude-code")).toBeUndefined();
   });
+
+  test("windows: matches .exe comms case-insensitively and backslash install paths", () => {
+    const winClaude = [
+      { pid: 9001, comm: "bun.exe" },
+      { pid: 9000, comm: "cmd.exe" },
+      { pid: 8900, comm: "Claude.EXE" },
+      { pid: 4000, comm: "explorer.exe" },
+    ];
+    expect(selectAnchorPid(winClaude, "claude-code")).toBe(8900);
+
+    const winCursor = [
+      { pid: 9001, comm: "bun.exe" },
+      { pid: 8800, comm: "node.exe" },
+      { pid: 4000, comm: "explorer.exe" },
+    ];
+    expect(selectAnchorPid(winCursor, "cursor")).toBe(8800);
+
+    const winVersioned = [
+      { pid: 9001, comm: "bun.exe", exe: "C:\\Users\\user\\.bun\\bin\\bun.exe" },
+      { pid: 8700, comm: "2.1.332.exe", exe: "C:\\Users\\user\\.claude\\versions\\2.1.332.exe" },
+    ];
+    expect(selectAnchorPid(winVersioned, "claude-code")).toBe(8700);
+  });
 });
 
 describe("adapterPidFromEnv", () => {

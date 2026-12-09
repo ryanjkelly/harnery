@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { coordEnv } from "../../../lib/env.ts";
+import { windowsParentPid } from "../../../lib/windows-process.ts";
 import { resolveOwnerBySessionEnv } from "../../agents/coord-client.ts";
 import { readLiveCoordinationRow } from "../../agents/state/live-coordination-view.ts";
 import { verifyProcessGeneration } from "../../agents/state/proc-start.ts";
@@ -120,6 +121,12 @@ export function resolveOwner(opts: {
 }
 
 export function readPpid(pid: number): number | null {
+  if (pid === process.pid && Number.isFinite(process.ppid) && process.ppid > 0) {
+    return process.ppid;
+  }
+  if (process.platform === "win32") {
+    return windowsParentPid(pid);
+  }
   // Linux/WSL fast path: /proc/<pid>/status carries `PPid:`.
   try {
     const status = readFileSync(`/proc/${pid}/status`, "utf8");
