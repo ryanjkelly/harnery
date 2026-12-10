@@ -486,9 +486,9 @@
   min-height: 2.75rem;
   border: 1px solid rgb(251 191 36 / 0.32);
   border-radius: 0.65rem;
-  padding: 0.55rem 0.7rem;
+  padding: 0.55rem var(--select-padding-end, 1.875rem) 0.55rem 0.7rem;
   color: rgb(254 243 199);
-  background: rgb(24 16 8);
+  background-color: rgb(24 16 8);
 }
 
 .correctionField select:focus-visible {

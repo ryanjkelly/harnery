@@ -213,9 +213,13 @@
   border-radius: 0.55rem;
   padding: 0.38rem 0.52rem;
   color: rgb(228 228 231);
-  background: rgb(9 11 18 / 0.92);
+  background-color: rgb(9 11 18 / 0.92);
   font-family: var(--font-geist-mono), ui-monospace, monospace;
   font-size: 0.65rem;
+}
+
+.controlGroup select {
+  padding-inline-end: var(--select-padding-end, 1.875rem);
 }
 
 .controlGroup button {

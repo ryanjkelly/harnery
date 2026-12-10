@@ -153,6 +153,39 @@
   }
 }
 
+/* Native <select> controls: browsers draw the default dropdown arrow flush
+ * against the right border once padding or border-radius overrides the native
+ * chrome. Replacing it with a custom chevron gives every single-select in the
+ * dashboard consistent spacing and stroke weight matching the header menus.
+ * Kept unlayered so padding-inline-end beats Tailwind px-* utilities while
+ * preserving padding-inline-start; individual controls can override via
+ * --select-caret-inset and --select-padding-end. */
+select:not([multiple]):not([size]) {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235d646b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right var(--select-caret-inset, 0.5rem) center;
+  background-size: 0.875rem 0.875rem;
+  padding-inline-end: var(--select-padding-end, 1.875rem);
+}
+
+.dark select:not([multiple]):not([size]) {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239fa5ac' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+select:not([multiple]):not([size]):dir(rtl) {
+  background-position: left var(--select-caret-inset, 0.5rem) center;
+}
+
+@media (forced-colors: active) {
+  select:not([multiple]):not([size]) {
+    appearance: auto;
+    -webkit-appearance: auto;
+    background-image: none;
+  }
+}
+
 /* Scrollbars come from theme-core/scrollbars.css, at the quieter strength set
  * by --theme-scrollbar-strength on :root. These ::-webkit-scrollbar rules give
  * older Safari the same thin, token-coloured thumb. */
