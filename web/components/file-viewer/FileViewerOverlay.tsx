@@ -11,6 +11,7 @@
 
 import { Check, Copy, Download, ExternalLink, Eye, Maximize2, Minimize2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Tooltip } from "@/components/ui/tooltip";
 import {
   type FetchResult,
   fetchMeta,
@@ -190,9 +191,9 @@ export default function FileViewerOverlay({
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-          <span className="truncate font-mono text-sm text-foreground" title={path}>
-            {filename}
-          </span>
+          <Tooltip content={m?.relPath ?? path} triggerClassName="min-w-0 max-w-full">
+            <span className="truncate font-mono text-sm text-foreground">{filename}</span>
+          </Tooltip>
           <CopyButton value={m?.relPath ?? path} title="Copy path" />
           {m && (
             <span className="ml-1 hidden items-center gap-2 text-xs text-muted-foreground sm:flex">
@@ -202,11 +203,11 @@ export default function FileViewerOverlay({
             </span>
           )}
           {inSequence && (
-            <span className="ml-auto text-xs tabular-nums text-muted-foreground">
+            <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">
               {index + 1} / {sequence.length}
             </span>
           )}
-          <div className={`flex items-center gap-1 ${inSequence ? "" : "ml-auto"}`}>
+          <div className={`flex shrink-0 items-center gap-1 ${inSequence ? "" : "ml-auto"}`}>
             {m && <RevealInFileManagerButton path={m.relPath} />}
             {isHtmlPreviewPath(path) && (
               <IconLink
@@ -234,24 +235,26 @@ export default function FileViewerOverlay({
             >
               <Download className="size-4" />
             </IconLink>
-            <button
-              type="button"
-              onClick={toggleMaximized}
-              className="rounded border border-border p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-              aria-label={maximized ? "Restore default size" : "Maximize"}
-              title={maximized ? "Restore default size (f)" : "Maximize (f)"}
-            >
-              {maximized ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-              aria-label="Close"
-              title="Close (Esc)"
-            >
-              <X className="size-4" />
-            </button>
+            <Tooltip content={maximized ? "Restore default size (f)" : "Maximize (f)"}>
+              <button
+                type="button"
+                onClick={toggleMaximized}
+                className="rounded border border-border p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                aria-label={maximized ? "Restore default size" : "Maximize"}
+              >
+                {maximized ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+              </button>
+            </Tooltip>
+            <Tooltip content="Close (Esc)">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                aria-label="Close"
+              >
+                <X className="size-4" />
+              </button>
+            </Tooltip>
           </div>
         </header>
 
@@ -330,44 +333,46 @@ function IconLink({
   download?: string;
 }) {
   return (
-    <a
-      href={href}
-      title={title}
-      aria-label={label}
-      target={target}
-      rel={target === "_blank" ? "noopener noreferrer" : undefined}
-      download={download}
-      onClick={(e) => e.stopPropagation()}
-      className="inline-flex items-center justify-center rounded border border-border p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-    >
-      {children}
-    </a>
+    <Tooltip content={title}>
+      <a
+        href={href}
+        aria-label={label}
+        target={target}
+        rel={target === "_blank" ? "noopener noreferrer" : undefined}
+        download={download}
+        onClick={(e) => e.stopPropagation()}
+        className="inline-flex items-center justify-center rounded border border-border p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+      >
+        {children}
+      </a>
+    </Tooltip>
   );
 }
 
 function CopyButton({ value, title }: { value: string; title: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <button
-      type="button"
-      title={title}
-      aria-label={title}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1200);
-        } catch {
-          /* silent */
-        }
-      }}
-      className="inline-flex items-center justify-center rounded p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-    >
-      {copied ? (
-        <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-      ) : (
-        <Copy className="size-3.5" />
-      )}
-    </button>
+    <Tooltip content={copied ? "Copied" : title} triggerClassName="shrink-0">
+      <button
+        type="button"
+        aria-label={title}
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(value);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1200);
+          } catch {
+            /* silent */
+          }
+        }}
+        className="inline-flex items-center justify-center rounded p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+      >
+        {copied ? (
+          <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+        ) : (
+          <Copy className="size-3.5" />
+        )}
+      </button>
+    </Tooltip>
   );
 }

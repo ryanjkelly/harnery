@@ -115,16 +115,18 @@ export function NavBar({ scannedDir, compact = false }: { scannedDir: string; co
             !compact && "md:flex-wrap md:items-baseline md:gap-x-6 md:gap-y-1",
           )}
         >
-          <Link
-            href="/"
-            prefetch={false}
-            aria-label="Harnery dashboard"
-            className="flex shrink-0 items-center gap-2 font-semibold text-base hover:text-foreground"
-          >
-            {/* Brand emblem (provisional). Served from web/public/; swap when final. */}
-            <img src="/harnery-emblem.svg" alt="" width={22} height={22} className="shrink-0" />
-            <span className="hidden sm:inline">Harnery</span>
-          </Link>
+          <Tooltip content="Harnery dashboard" triggerClassName="shrink-0">
+            <Link
+              href="/"
+              prefetch={false}
+              aria-label="Harnery dashboard"
+              className="flex shrink-0 items-center gap-2 font-semibold text-base hover:text-foreground"
+            >
+              {/* Brand emblem (provisional). Served from web/public/; swap when final. */}
+              <img src="/harnery-emblem.svg" alt="" width={22} height={22} className="shrink-0" />
+              <span className="hidden sm:inline">Harnery</span>
+            </Link>
+          </Tooltip>
           <NavMenu
             entries={nav}
             pathname={pathname}
@@ -172,15 +174,16 @@ export function NavBar({ scannedDir, compact = false }: { scannedDir: string; co
           {/* min-w-0 + a viewport-relative cap so the (long, unbreakable) scan
               path truncates on narrow screens instead of forcing horizontal
               page overflow. Desktop keeps the original ~420px cap. */}
-          <span
-            className={
+          <Tooltip
+            content={scannedDir}
+            triggerClassName={
               compact
-                ? "hidden min-w-0 max-w-[30vw] truncate font-mono text-xs text-muted-foreground md:block"
-                : "hidden min-w-0 max-w-[45vw] truncate font-mono text-xs text-muted-foreground md:block md:max-w-105"
+                ? "hidden min-w-0 max-w-[30vw] md:inline-flex"
+                : "hidden min-w-0 max-w-[45vw] md:inline-flex md:max-w-105"
             }
           >
-            {scannedDir}
-          </span>
+            <span className="truncate font-mono text-xs text-muted-foreground">{scannedDir}</span>
+          </Tooltip>
           <Tooltip content={`Command palette (${kbd} or /): search everything`}>
             <button
               type="button"

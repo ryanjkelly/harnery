@@ -58,7 +58,7 @@ function SelectedFilePane({ path }: { path: string }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-        <Tooltip content={path} triggerClassName="min-w-0 max-w-full">
+        <Tooltip content={m?.relPath ?? path} triggerClassName="min-w-0 max-w-full">
           <span className="truncate font-mono text-sm text-foreground">{filename}</span>
         </Tooltip>
         <CopyButton value={m?.relPath ?? path} />
@@ -69,16 +69,18 @@ function SelectedFilePane({ path }: { path: string }) {
             <span>{m.category}</span>
           </span>
         )}
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {m && <RevealInFileManagerButton path={m.relPath} />}
-          <button
-            type="button"
-            onClick={load}
-            aria-label="Refresh preview"
-            className="inline-flex items-center gap-1.5 rounded border border-border px-2 py-1.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-          >
-            <RefreshCw className="size-3.5" /> Refresh
-          </button>
+          <Tooltip content="Refresh preview">
+            <button
+              type="button"
+              onClick={load}
+              aria-label="Refresh preview"
+              className="inline-flex items-center gap-1.5 rounded border border-border px-2 py-1.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+            >
+              <RefreshCw className="size-3.5" /> Refresh
+            </button>
+          </Tooltip>
           <IconLink
             href={isHtmlPreviewPath(path) ? renderUrl(path) : rawUrl(path)}
             target="_blank"
@@ -156,41 +158,45 @@ function IconLink({
   download?: string;
 }) {
   return (
-    <a
-      href={href}
-      aria-label={title}
-      target={target}
-      rel={target === "_blank" ? "noopener noreferrer" : undefined}
-      download={download}
-      className="inline-flex items-center justify-center gap-1.5 rounded border border-border px-2 py-1.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-    >
-      {children}
-    </a>
+    <Tooltip content={title}>
+      <a
+        href={href}
+        aria-label={title}
+        target={target}
+        rel={target === "_blank" ? "noopener noreferrer" : undefined}
+        download={download}
+        className="inline-flex items-center justify-center gap-1.5 rounded border border-border px-2 py-1.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+      >
+        {children}
+      </a>
+    </Tooltip>
   );
 }
 
 function CopyButton({ value }: { value: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <button
-      type="button"
-      aria-label="Copy path"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1200);
-        } catch {
-          /* silent */
-        }
-      }}
-      className="inline-flex items-center justify-center rounded p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-    >
-      {copied ? (
-        <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-      ) : (
-        <Copy className="size-3.5" />
-      )}
-    </button>
+    <Tooltip content={copied ? "Copied" : "Copy path"} triggerClassName="shrink-0">
+      <button
+        type="button"
+        aria-label="Copy path"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(value);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1200);
+          } catch {
+            /* silent */
+          }
+        }}
+        className="inline-flex items-center justify-center rounded p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+      >
+        {copied ? (
+          <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+        ) : (
+          <Copy className="size-3.5" />
+        )}
+      </button>
+    </Tooltip>
   );
 }

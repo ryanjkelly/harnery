@@ -8,6 +8,7 @@
 
 import { Check, Copy, Download, ExternalLink, Eye, FileText } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { Tooltip } from "@/components/ui/tooltip";
 import {
   type FetchResult,
   fetchMeta,
@@ -55,9 +56,9 @@ export function StandaloneFileViewer({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        <span className="truncate font-mono text-sm text-foreground" title={path}>
-          {filename}
-        </span>
+        <Tooltip content={m?.relPath ?? path} triggerClassName="min-w-0 max-w-full">
+          <span className="truncate font-mono text-sm text-foreground">{filename}</span>
+        </Tooltip>
         <CopyButton value={m?.relPath ?? path} />
         {m && (
           <span className="ml-1 hidden items-center gap-2 text-xs text-muted-foreground sm:flex">
@@ -66,7 +67,7 @@ export function StandaloneFileViewer({
             <span>{m.category}</span>
           </span>
         )}
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {m && <RevealInFileManagerButton path={m.relPath} />}
           {isHtmlPreviewPath(path) && (
             <IconLink
@@ -157,43 +158,45 @@ function IconLink({
   download?: string;
 }) {
   return (
-    <a
-      href={href}
-      title={title}
-      aria-label={title}
-      target={target}
-      rel={target === "_blank" ? "noopener noreferrer" : undefined}
-      download={download}
-      className="inline-flex items-center justify-center rounded border border-border p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-    >
-      {children}
-    </a>
+    <Tooltip content={title}>
+      <a
+        href={href}
+        aria-label={title}
+        target={target}
+        rel={target === "_blank" ? "noopener noreferrer" : undefined}
+        download={download}
+        className="inline-flex items-center justify-center rounded border border-border p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+      >
+        {children}
+      </a>
+    </Tooltip>
   );
 }
 
 function CopyButton({ value }: { value: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <button
-      type="button"
-      title="Copy path"
-      aria-label="Copy path"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1200);
-        } catch {
-          /* silent */
-        }
-      }}
-      className="inline-flex items-center justify-center rounded p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-    >
-      {copied ? (
-        <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-      ) : (
-        <Copy className="size-3.5" />
-      )}
-    </button>
+    <Tooltip content={copied ? "Copied" : "Copy path"} triggerClassName="shrink-0">
+      <button
+        type="button"
+        aria-label="Copy path"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(value);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1200);
+          } catch {
+            /* silent */
+          }
+        }}
+        className="inline-flex items-center justify-center rounded p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+      >
+        {copied ? (
+          <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+        ) : (
+          <Copy className="size-3.5" />
+        )}
+      </button>
+    </Tooltip>
   );
 }
