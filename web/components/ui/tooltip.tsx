@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
+import { cn } from "@/lib/cn";
 
 const OPEN_DELAY_MS = 200;
 const CLOSE_DELAY_MS = 80;
@@ -235,7 +236,7 @@ export function Tooltip({
         onMouseLeave={onMouseLeave}
         onFocus={onFocus}
         onBlur={onLeave}
-        className={`inline-flex ${triggerClassName}`}
+        className={cn("inline-flex", triggerClassName)}
       >
         {children}
       </span>
@@ -257,7 +258,10 @@ export function Tooltip({
               // would throw away, and the effect reveals it before paint.
               visibility: coords ? "visible" : "hidden",
             }}
-            className={`pointer-events-auto rounded-md border border-border bg-popover px-2 py-1.5 text-[11px] leading-relaxed text-popover-foreground shadow-lg max-w-xs whitespace-normal ${className}`}
+            className={cn(
+              "pointer-events-auto max-w-xs whitespace-normal rounded-md border border-border bg-popover px-2 py-1.5 text-[11px] leading-relaxed text-popover-foreground shadow-lg",
+              className,
+            )}
           >
             {content}
           </div>,
