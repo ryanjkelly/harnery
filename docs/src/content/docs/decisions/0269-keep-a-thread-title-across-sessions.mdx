@@ -119,3 +119,30 @@ mid-thread retitling this decision removes.
 
 The lookup depends on the title memory, which is pruned after 30 days without
 a change. A thread resumed after that is titled again as if it were new.
+
+## Update: renames made through a tool proxy
+
+The lookup above only sees a title when a hook confirmed the rename. An agent
+can reach `t3_thread_update` through T3's deferred-proxy `tool_call`, or
+through Antigravity's own `call_mcp_tool` dispatcher, which can wrap
+`tool_call` again. The hooks then saw `mcp_t3-code_tool_call` or
+`call_mcp_tool`, never confirmed the rename, and the next session in the
+thread was told to write a brand-new title over a title that already existed.
+
+Two changes close that gap:
+
+- Hook payload parsing unwraps both proxies, so every consumer that matches a
+  tool by name (the title and delegation surfaces, guards, the event ledger)
+  sees the tool that actually ran. The title surface also lets T3's own
+  `tool_search` through while a title is pending.
+- When no session's memory confirms a title for the thread, `set-task` reads
+  the thread's title from T3 Code's local store, read-only, and keeps it only
+  when T3 marks the thread `titleRenamed`. T3's placeholder title on a thread
+  nobody renamed is never kept. A session-memory backstop was rejected: a
+  session that fell back to the name block leaves the same memory as one that
+  renamed through a proxy, and would make a later session keep T3's
+  placeholder. The store lookup also covers threads whose memory was pruned.
+
+The `set-task` note for a name change now says to read the current title
+first, because Antigravity does not show the agent the PostToolUse
+instruction that carries that step.

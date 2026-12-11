@@ -37,6 +37,12 @@ export const T3_THREAD_ID_ENV = "T3CODE_THREAD_ID";
  */
 const T3_THREAD_UPDATE_TOOL = /^mcp_{1,2}t3[-_]code_{1,2}t3_thread_update$/;
 const T3_THREAD_READ_TOOL = /^mcp_{1,2}t3[-_]code_{1,2}t3_thread_read$/;
+/**
+ * T3's deferred-proxy search, which loads a tool's schema in providers that
+ * reach T3 tools through its `tool_call` proxy. The hook parser reports
+ * `tool_call` itself under the tool it runs.
+ */
+const T3_TOOL_SEARCH = /^mcp_{1,2}t3[-_]code_{1,2}tool_search$/;
 
 const CLAUDE_CODE_TOOL_NAME = "mcp__t3-code__t3_thread_update";
 const CODEX_TOOL_NAME = "mcp__t3_code__t3_thread_update";
@@ -352,12 +358,17 @@ export const t3CodeSurface: SessionTitleSurface = {
   instruction,
   reminder,
   note: "Next, before any prose or another tool call, rename this thread to suggested_session_name with the T3 Code tool t3_thread_update (action: rename). If that tool is unavailable, send suggested_session_name verbatim by itself in a fenced code block.",
+  nameChangeNote:
+    "An earlier session titled this thread; change only the agent name in it. Next, before any prose or another tool call, read the thread's current title with the T3 Code tool t3_thread_read (limit 1, maxCharsPerItem 1), then call t3_thread_update (action: rename) with that title with the name after `Agent ` replaced by this session's name, keeping every other character. If nobody edited the title, that is suggested_session_name. If the current title is not in the form `Agent <name> - <description>`, or either tool is unavailable, do not rename the thread; send suggested_session_name verbatim by itself in a fenced code block instead.",
   allowsWhilePending(call: ToolCall, accepted: readonly string[], ctx: TitleSurfaceContext) {
     const agentName = nameChangeTarget(accepted, ctx);
     const done = agentName === null && isDoneRequest(accepted);
     // Both the done request and the name change read the current title first.
     const reads = done || agentName !== null;
-    if (call.toolName === "ToolSearch") {
+    if (
+      call.toolName === "ToolSearch" ||
+      (typeof call.toolName === "string" && T3_TOOL_SEARCH.test(call.toolName))
+    ) {
       const query = asRecord(call.toolInput)?.query;
       if (typeof query !== "string") return false;
       return query.includes("t3_thread_update") || (reads && query.includes("t3_thread_read"));

@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -308,7 +309,7 @@ describe("harn agents lifecycle on the V3 ledger", () => {
       suggested_session_name: owed,
       title_surface: "t3-code",
       kept_thread_title: kept,
-      note: t3CodeSurface.note,
+      note: t3CodeSurface.nameChangeNote,
     });
     expect(heartbeat(root)).toMatchObject({
       suggested_session_name: owed,
@@ -363,6 +364,55 @@ describe("harn agents lifecycle on the V3 ledger", () => {
       note: t3CodeSurface.note,
     });
     expect(mintedOut.kept_thread_title).toBeUndefined();
+  });
+
+  test("a T3 thread its store marks renamed keeps its title with no session memory", () => {
+    // A rename that went through a tool proxy reaches T3 but not the hooks,
+    // so no session memory records it. T3's own store still knows.
+    const thread = "0f8c5c3e-6a3b-4c1e-9d43-2f0a7b9e1c55";
+    const writeStore = (home: string, title: string, renamed: boolean) => {
+      const dir = path.join(home, ".t3", "userdata");
+      mkdirSync(dir, { recursive: true });
+      const db = new Database(path.join(dir, "statev2.sqlite"));
+      db.exec(
+        "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, payload_json TEXT)",
+      );
+      db.query("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?)").run(
+        thread,
+        title,
+        JSON.stringify({ titleRenamed: renamed }),
+      );
+      db.close();
+    };
+    const setTask = (root: string, home: string) =>
+      harn(root, ["agents", "set-task", "Recovered focus", "--session-id", OWNER], {
+        T3CODE_THREAD_ID: thread,
+        HOME: home,
+      });
+
+    const kept = "Agent Mavis - Earlier provider's work";
+    const root = makeMidFlightSandbox(true, "claude-code");
+    const home = path.join(root, "home");
+    writeStore(home, kept, true);
+    expect(outputObject(setTask(root, home))).toMatchObject({
+      first_of_session: true,
+      suggested_session_name: "Agent Anna - Earlier provider's work",
+      kept_thread_title: kept,
+      note: t3CodeSurface.nameChangeNote,
+    });
+    expect(heartbeat(root)).toMatchObject({ session_title_applied_for: kept });
+
+    // T3's placeholder on a thread nobody renamed is not a title to keep.
+    const fresh = makeMidFlightSandbox(true, "claude-code");
+    const freshHome = path.join(fresh, "home");
+    writeStore(freshHome, "Reviewers Cannot Run Shell Commands", false);
+    const minted = outputObject(setTask(fresh, freshHome));
+    expect(minted).toMatchObject({
+      first_of_session: true,
+      suggested_session_name: "Agent Anna - Recovered focus",
+      note: t3CodeSurface.note,
+    });
+    expect(minted.kept_thread_title).toBeUndefined();
   });
 
   test("a delegated T3 thread and a plain shell keep the name block", () => {

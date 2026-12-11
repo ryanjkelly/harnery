@@ -73,8 +73,15 @@ export function parsePayload(raw: string, adapter: Adapter): ParsedPayload | nul
     adapter === "cursor" &&
     (hookEventName === "beforeShellExecution" || hookEventName === "afterShellExecution");
   const cursorCommand = cursorShellHook ? pickStr(json, "command") : undefined;
-  const normalizedToolInput =
-    antigravity !== null ? antigravity.toolInput : normalizeToolInput(json.tool_input, adapter);
+  const proxied = unwrapToolProxy(
+    antigravity !== null
+      ? antigravity.toolName
+      : cursorShellHook
+        ? "Shell"
+        : pickStr(json, "tool_name"),
+    antigravity !== null ? antigravity.toolInput : normalizeToolInput(json.tool_input, adapter),
+  );
+  const normalizedToolInput = proxied.toolInput;
   const normalizedRaw =
     adapter === "cursor"
       ? {
@@ -113,12 +120,7 @@ export function parsePayload(raw: string, adapter: Adapter): ParsedPayload | nul
     source: pickStr(json, "source"),
     prompt: antigravity?.prompt ?? pickStr(json, "prompt"),
     agent_message: pickStr(json, "agent_message"),
-    tool_name:
-      antigravity !== null
-        ? antigravity.toolName
-        : cursorShellHook
-          ? "Shell"
-          : pickStr(json, "tool_name"),
+    tool_name: proxied.toolName,
     tool_input: cursorCommand ? { command: cursorCommand } : normalizedToolInput,
     tool_response:
       antigravity !== null
@@ -317,6 +319,73 @@ function cursorMode(
   const nativeId = conversationId ?? sessionId;
   if (!nativeId) return "unknown";
   return nativeId.startsWith("bc-") ? "cloud" : "local";
+}
+
+/**
+ * Antigravity's built-in MCP dispatcher: `call_mcp_tool` with
+ * `{ ServerName, ToolName, Arguments }`.
+ */
+const ANTIGRAVITY_MCP_DISPATCH = "call_mcp_tool";
+
+/**
+ * T3 Code's deferred-proxy MCP tool, `<server prefix>tool_call` with
+ * `{ name, arguments }`. T3 exposes it to every provider it hosts, so the
+ * match covers each adapter's prefix (`mcp__t3-code__`, `mcp__t3_code__`,
+ * `mcp_t3-code_`).
+ */
+const T3_PROXY_CALL = /^(mcp_{1,2}t3[-_]code_{1,2})tool_call$/;
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  let parsed = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * Report a proxied MCP call under the tool it actually runs. Antigravity can
+ * reach a T3 Code tool through `call_mcp_tool`, through T3's own `tool_call`
+ * proxy, or through both nested, so a rename of the thread arrives as
+ * `call_mcp_tool` or `mcp_t3-code_tool_call` instead of
+ * `mcp_t3-code_t3_thread_update`. Every consumer that matches a tool by name
+ * (the session-title surface, the delegation surface, guards, the ledger)
+ * then sees the real call. Anything that does not parse as a proxy passes
+ * through unchanged.
+ */
+export function unwrapToolProxy(
+  toolName: string | undefined,
+  toolInput: unknown,
+): { toolName: string | undefined; toolInput: unknown } {
+  let name = toolName;
+  let input = toolInput;
+  if (name === ANTIGRAVITY_MCP_DISPATCH) {
+    const args = asObject(input);
+    const server = args ? pickStr(args, "ServerName") : undefined;
+    const tool = args ? pickStr(args, "ToolName") : undefined;
+    if (args && server && tool) {
+      name = `mcp_${server}_${tool}`;
+      input = asObject(args.Arguments) ?? {};
+    }
+  }
+  const proxy = name ? T3_PROXY_CALL.exec(name) : null;
+  if (proxy) {
+    const args = asObject(input);
+    const rawInner = args ? pickStr(args, "name") : undefined;
+    // T3 shows the inner tool as `t3-code.t3_thread_update`; the proxy takes the bare name.
+    const inner = rawInner?.slice(rawInner.lastIndexOf(".") + 1);
+    if (args && inner) {
+      name = `${proxy[1]}${inner}`;
+      input = asObject(args.arguments) ?? {};
+    }
+  }
+  return { toolName: name, toolInput: input };
 }
 
 /** Cursor can serialize generic tool_input as a JSON string instead of an object. */

@@ -101,6 +101,7 @@ import {
   titleSurfaceContext,
   titleSurfaceForRequest,
 } from "../core/agents/session-title/registry.ts";
+import { T3_CODE_SURFACE_ID } from "../core/agents/session-title/types.ts";
 import { agentDisplayName } from "../core/agents/state/activity-log.ts";
 import {
   buildLifecycleSuggestedName,
@@ -178,6 +179,7 @@ import {
   readRuntimeContextTelemetry,
   readRuntimeContextUsage,
 } from "../core/hooks/adapter/runtime-telemetry.ts";
+import { renamedT3ThreadTitle } from "../core/hooks/effects/t3-store.ts";
 import { HarneryInboxCapacityError } from "../core/inbox/contract.ts";
 import {
   type PeerRecipientResult,
@@ -2327,10 +2329,13 @@ function runSetTask(task: string, opts?: { sessionId?: string }): void {
     // as this session's applied title: its description stays, and the only
     // changes that may follow are this session's agent name and the terminal
     // done marker (ADR 0086, ADR 0269).
+    // When no session's memory confirms a title, ask the client: a rename can
+    // succeed without the hooks seeing it, and the thread still has a title.
     const keptTitle =
       surface.delivery === "display"
         ? undefined
-        : latestClientThreadTitle(titledThreads, surface.id, clientThreadId);
+        : (latestClientThreadTitle(titledThreads, surface.id, clientThreadId) ??
+          (surface.id === T3_CODE_SURFACE_ID ? renamedT3ThreadTitle(clientThreadId) : undefined));
     if (keptTitle) {
       stampSessionTitleApplied(root, myOwner, keptTitle, surface.id);
       keptThreadTitle = keptTitle;
@@ -2340,6 +2345,9 @@ function runSetTask(task: string, opts?: { sessionId?: string }): void {
         // its stored name and the thread agree. That title is owed now.
         stampSuggestedSessionName(root, myOwner, renamed);
         suggestedName = renamed;
+        // Some adapters never show the agent the hook's full instruction, so
+        // the note itself must say to read the current title first.
+        titleNote = surface.nameChangeNote ?? titleNote;
       } else {
         suggestedName = null;
         firstOfSession = false;

@@ -148,6 +148,11 @@ describe("allowsWhilePending", () => {
     expect(allows("ToolSearch", { query: "select:mcp__t3-code__t3_thread_update" })).toBe(true);
     expect(allows("ToolSearch", { query: "select:Bash" })).toBe(false);
   });
+  test("allows T3's own tool_search when it looks up the rename tool", () => {
+    expect(allows("mcp_t3-code_tool_search", { query: "t3_thread_update" })).toBe(true);
+    expect(allows("mcp__t3-code__tool_search", { query: "t3_thread_update" })).toBe(true);
+    expect(allows("mcp_t3-code_tool_search", { query: "delegate_task" })).toBe(false);
+  });
   test("allows the exact rename on this thread", () => {
     expect(allows(CC_TOOL, { action: "rename", title: TITLE })).toBe(true);
     expect(allows(CODEX_TOOL, { action: "rename", title: TITLE, threadId: "" }, codex)).toBe(true);

@@ -14,7 +14,6 @@
  */
 
 import { existsSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import type { PresenceState } from "../../../lib/presence.ts";
 import {
@@ -22,8 +21,7 @@ import {
   T3_THREAD_ID_ENV,
 } from "../../agents/session-title/surfaces/t3-code.ts";
 import { t3CodeStorePath } from "../../schedule/readers/t3-code.ts";
-
-const require = createRequire(import.meta.url);
+import { loadT3StoreReader, type T3StoreHandle } from "./t3-store.ts";
 
 export type T3HumanCreationSource = "mobile" | "web";
 
@@ -62,84 +60,6 @@ interface LatestUserMessageRow {
   created_by?: unknown;
 }
 
-interface ReadonlySqliteHandle {
-  get(sql: string, param: string): LatestUserMessageRow | undefined;
-  close(): void;
-}
-
-type ReadonlySqliteOpener = (path: string) => ReadonlySqliteHandle;
-
-interface BunStatement {
-  get(...params: unknown[]): unknown;
-}
-interface BunDatabase {
-  query(sql: string): BunStatement;
-  exec(sql: string): void;
-  close(): void;
-}
-interface NodeStatement {
-  get(...params: unknown[]): unknown;
-}
-interface NodeDatabase {
-  prepare(sql: string): NodeStatement;
-  exec(sql: string): void;
-  close(): void;
-}
-
-function loadBunReadonlyEngine(): ReadonlySqliteOpener | null {
-  try {
-    const { Database } = require("bun:sqlite") as {
-      Database: new (filename: string, options?: { readonly?: boolean }) => BunDatabase;
-    };
-    return (path) => {
-      const db = new Database(path, { readonly: true });
-      try {
-        db.exec("PRAGMA query_only = ON");
-        db.exec("PRAGMA busy_timeout = 100");
-      } catch (err) {
-        db.close();
-        throw err;
-      }
-      return {
-        get: (sql, param) => db.query(sql).get(param) as LatestUserMessageRow | undefined,
-        close: () => db.close(),
-      };
-    };
-  } catch {
-    return null;
-  }
-}
-
-function loadNodeReadonlyEngine(): ReadonlySqliteOpener | null {
-  try {
-    const { DatabaseSync } = require("node:sqlite") as {
-      DatabaseSync: new (filename: string, options?: { readOnly?: boolean }) => NodeDatabase;
-    };
-    return (path) => {
-      const db = new DatabaseSync(path, { readOnly: true });
-      try {
-        db.exec("PRAGMA query_only = ON");
-        db.exec("PRAGMA busy_timeout = 100");
-      } catch (err) {
-        db.close();
-        throw err;
-      }
-      return {
-        get: (sql, param) => db.prepare(sql).get(param) as LatestUserMessageRow | undefined,
-        close: () => db.close(),
-      };
-    };
-  } catch {
-    return null;
-  }
-}
-
-function loadReadonlyEngine(): ReadonlySqliteOpener | null {
-  return typeof process.versions.bun === "string"
-    ? loadBunReadonlyEngine()
-    : loadNodeReadonlyEngine();
-}
-
 function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
@@ -164,14 +84,14 @@ export function detectT3Presence(options: T3PresenceOptions = {}): T3PresencePro
     return { kind: "unavailable", reason: "missing-db" };
   }
 
-  const open = loadReadonlyEngine();
+  const open = loadT3StoreReader();
   if (!open) return { kind: "unavailable", reason: "no-engine" };
 
-  let handle: ReadonlySqliteHandle | undefined;
+  let handle: T3StoreHandle | undefined;
   let row: LatestUserMessageRow | undefined;
   try {
     handle = open(dbPath);
-    row = handle.get(LATEST_USER_MESSAGE_SQL, threadId);
+    row = handle.get(LATEST_USER_MESSAGE_SQL, threadId) as LatestUserMessageRow | undefined;
   } catch {
     return { kind: "unavailable", reason: "query-failed" };
   } finally {

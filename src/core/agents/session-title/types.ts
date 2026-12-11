@@ -69,6 +69,12 @@ export interface SessionTitleSurface {
   /** The one-line version carried in command JSON (`note`). */
   note: string;
   /**
+   * The one-line `note` when the session keeps an earlier session's thread
+   * title and owes only an agent-name change. Adapters that drop PostToolUse
+   * context see only this note, so it must carry the read-first step.
+   */
+  nameChangeNote?: string;
+  /**
    * agent-tool: whether this call is part of delivering the owed title and so
    * must pass the pending-title gate. `accepted` lists every title whose exact
    * delivery satisfies the current request.

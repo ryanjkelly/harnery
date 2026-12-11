@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ADAPTER_SPECS } from "./events.ts";
-import { normalizeEventName, parsePayload } from "./parse.ts";
+import { normalizeEventName, parsePayload, unwrapToolProxy } from "./parse.ts";
 
 describe("parsePayload session ids", () => {
   test("normalizes Cursor Glass bc- ids in parsed and owner-resolution fields", () => {
@@ -318,5 +318,77 @@ describe("parsePayload antigravity", () => {
       "antigravity",
     );
     expect(plain?.effort).toBeUndefined();
+  });
+});
+
+describe("MCP tool proxies", () => {
+  const rename = { action: "rename", title: "Agent Damon - Prep" };
+
+  test("Antigravity's T3 tool_call proxy reports the tool it runs", () => {
+    const parsed = parsePayload(
+      JSON.stringify({
+        hookEventName: "PostToolUse",
+        conversationId: "conv-1",
+        toolCall: {
+          id: "tc-1",
+          name: "mcp_t3-code_tool_call",
+          args: { name: "t3_thread_update", arguments: rename },
+        },
+      }),
+      "antigravity",
+    );
+    expect(parsed).toMatchObject({ tool_name: "mcp_t3-code_t3_thread_update", tool_input: rename });
+  });
+
+  test("call_mcp_tool unwraps, including a nested T3 tool_call with string arguments", () => {
+    const parsed = parsePayload(
+      JSON.stringify({
+        hookEventName: "PreToolUse",
+        conversationId: "conv-1",
+        toolCall: {
+          id: "tc-2",
+          name: "call_mcp_tool",
+          args: {
+            ServerName: "t3-code",
+            ToolName: "tool_call",
+            Arguments: JSON.stringify({ name: "t3_thread_update", arguments: rename }),
+          },
+        },
+      }),
+      "antigravity",
+    );
+    expect(parsed).toMatchObject({ tool_name: "mcp_t3-code_t3_thread_update", tool_input: rename });
+    expect(
+      unwrapToolProxy("call_mcp_tool", {
+        ServerName: "t3-code",
+        ToolName: "delegate_task",
+        Arguments: { task: "x" },
+      }),
+    ).toEqual({ toolName: "mcp_t3-code_delegate_task", toolInput: { task: "x" } });
+  });
+
+  test("other adapters' T3 proxy prefixes and dotted inner names unwrap", () => {
+    expect(
+      unwrapToolProxy("mcp__t3-code__tool_call", { name: "t3-code.t3_thread_read", arguments: {} }),
+    ).toEqual({ toolName: "mcp__t3-code__t3_thread_read", toolInput: {} });
+    expect(unwrapToolProxy("mcp__t3_code__tool_call", { name: "t3_thread_update" })).toEqual({
+      toolName: "mcp__t3_code__t3_thread_update",
+      toolInput: {},
+    });
+  });
+
+  test("anything that is not a parseable proxy passes through unchanged", () => {
+    expect(unwrapToolProxy("Bash", { command: "ls" })).toEqual({
+      toolName: "Bash",
+      toolInput: { command: "ls" },
+    });
+    expect(unwrapToolProxy("mcp_t3-code_tool_call", { arguments: {} })).toEqual({
+      toolName: "mcp_t3-code_tool_call",
+      toolInput: { arguments: {} },
+    });
+    expect(unwrapToolProxy("call_mcp_tool", "not json")).toEqual({
+      toolName: "call_mcp_tool",
+      toolInput: "not json",
+    });
   });
 });
