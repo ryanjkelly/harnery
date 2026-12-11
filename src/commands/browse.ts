@@ -141,6 +141,12 @@ import {
   startBrowserSessionServer,
 } from "../lib/browser/session-control.ts";
 import {
+  readSessionStorageFile,
+  SESSION_STORAGE_SNAPSHOT_EXPRESSION,
+  sessionStorageInitScript,
+  writeSessionStorageOrigin,
+} from "../lib/browser/session-storage-file.ts";
+import {
   compareTextSizes,
   parseTextScaleFactor,
   parseTextScaleSource,
@@ -270,6 +276,7 @@ interface BrowseOpts {
   pace?: boolean;
   store?: string;
   profile?: string;
+  sessionStorage?: string;
   viewport?: string;
   deviceScaleFactor?: string;
   colorScheme?: string;
@@ -609,6 +616,11 @@ export function registerBrowseCommand(
     )
     .option("--store <path>", `Cookie store path (default ${DEFAULT_STORE})`)
     .option("--profile <dir>", `Persistent Chromium profile dir (default ${DEFAULT_PROFILE})`)
+    .option(
+      "--session-storage <file>",
+      "Restore sessionStorage for the page's origin from this JSON file before any page script runs, and save it back on close. " +
+        "Chromium never keeps sessionStorage in a profile, so this lets a series of runs keep tab state (a chat session, a wizard step) the way one visitor's tab would.",
+    )
     .option(
       "--export-cookies <path>",
       "Write live profile cookies as an owner-only Netscape cookies.txt file on close",
@@ -1311,6 +1323,11 @@ async function runBrowse(
   try {
     await browser.open();
     if (proxyGate) await verifyBrowserProxyGate(browser, proxyGate);
+    const sessionStorageFile = opts.sessionStorage ? resolve(opts.sessionStorage) : null;
+    if (sessionStorageFile)
+      await browser.addInitScript(
+        sessionStorageInitScript(readSessionStorageFile(sessionStorageFile)),
+      );
     const navResult = await browser.navigate(url);
 
     if (opts.fill) {
@@ -2048,6 +2065,25 @@ async function runBrowse(
     process.removeListener("SIGINT", handleSigint);
     process.removeListener("SIGTERM", handleSigterm);
     await controlServer?.cleanup();
+    if (opts.sessionStorage) {
+      try {
+        const snapshot = await browser.evaluate<{
+          origin: string;
+          entries: Record<string, string>;
+        }>(SESSION_STORAGE_SNAPSHOT_EXPRESSION);
+        if (snapshot?.origin && snapshot.origin !== "null")
+          writeSessionStorageOrigin(
+            resolve(opts.sessionStorage),
+            snapshot.origin,
+            snapshot.entries,
+          );
+      } catch (error) {
+        emit.log(
+          `sessionStorage was not saved: ${error instanceof Error ? error.message : String(error)}`,
+          "warn",
+        );
+      }
+    }
     await browser.close();
     if (browser.cookieSaveFault) {
       const fault = browser.cookieSaveFault;

@@ -75,6 +75,7 @@ signals are outside the identity override. See [ADR 0186](/decisions/0186-consis
 | `--no-pace` | Skip the human-pace gap between page loads of the same site for this run. See [Human pace](/cli/browse/#human-pace). |
 | `--store <path>` | Cookie store path. Default `~/.cache/harnery/cookies.json`. |
 | `--profile <dir>` | Persistent Chromium profile dir. Default `~/.cache/harnery/browser-profile`. |
+| `--session-storage <file>` | Restore the page origin's sessionStorage from this JSON file before any page script runs, and save it back on close. Chromium never keeps sessionStorage in a profile, so this is how a series of runs keeps tab state, such as a chat session or a wizard step, the way one visitor's tab would. Keys the page already holds are never overwritten; the file is written owner-only. |
 | `--export-cookies <path>` | Export the live profile to an owner-only Netscape `cookies.txt` file before closing. |
 
 ### Authenticated proxy sessions
