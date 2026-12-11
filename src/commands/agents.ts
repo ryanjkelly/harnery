@@ -2329,13 +2329,15 @@ function runSetTask(task: string, opts?: { sessionId?: string }): void {
     // as this session's applied title: its description stays, and the only
     // changes that may follow are this session's agent name and the terminal
     // done marker (ADR 0086, ADR 0269).
-    // When no session's memory confirms a title, ask the client: a rename can
-    // succeed without the hooks seeing it, and the thread still has a title.
+    // T3 Code's own record comes first: it holds the thread's real title,
+    // including renames the hooks never confirmed (a tool proxy) or never
+    // owed (a person, or an agent at a person's request). Session memory is
+    // the fallback when the store cannot be read.
     const keptTitle =
       surface.delivery === "display"
         ? undefined
-        : (latestClientThreadTitle(titledThreads, surface.id, clientThreadId) ??
-          (surface.id === T3_CODE_SURFACE_ID ? renamedT3ThreadTitle(clientThreadId) : undefined));
+        : ((surface.id === T3_CODE_SURFACE_ID ? renamedT3ThreadTitle(clientThreadId) : undefined) ??
+          latestClientThreadTitle(titledThreads, surface.id, clientThreadId));
     if (keptTitle) {
       stampSessionTitleApplied(root, myOwner, keptTitle, surface.id);
       keptThreadTitle = keptTitle;

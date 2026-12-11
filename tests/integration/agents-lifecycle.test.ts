@@ -402,6 +402,28 @@ describe("harn agents lifecycle on the V3 ledger", () => {
     });
     expect(heartbeat(root)).toMatchObject({ session_title_applied_for: kept });
 
+    // A later rename the hooks never confirmed outranks an older session memory.
+    const renamedLater = makeMidFlightSandbox(true, "claude-code");
+    const laterHome = path.join(renamedLater, "home");
+    writeStore(laterHome, kept, true);
+    const memoryDir = path.join(renamedLater, ".harnery", "session-titles");
+    mkdirSync(memoryDir, { recursive: true });
+    writeFileSync(
+      path.join(memoryDir, "earlier.json"),
+      JSON.stringify({
+        instance_id: "earlier",
+        session_id: "earlier",
+        name: "Mavis",
+        session_title_surface: "t3-code",
+        session_title_client_thread: thread,
+        session_title_applied_for: "Agent Mavis - Stale description",
+      }),
+    );
+    expect(outputObject(setTask(renamedLater, laterHome))).toMatchObject({
+      kept_thread_title: kept,
+      suggested_session_name: "Agent Anna - Earlier provider's work",
+    });
+
     // T3's placeholder on a thread nobody renamed is not a title to keep.
     const fresh = makeMidFlightSandbox(true, "claude-code");
     const freshHome = path.join(fresh, "home");

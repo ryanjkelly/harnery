@@ -135,10 +135,12 @@ Two changes close that gap:
   tool by name (the title and delegation surfaces, guards, the event ledger)
   sees the tool that actually ran. The title surface also lets T3's own
   `tool_search` through while a title is pending.
-- When no session's memory confirms a title for the thread, `set-task` reads
-  the thread's title from T3 Code's local store, read-only, and keeps it only
-  when T3 marks the thread `titleRenamed`. T3's placeholder title on a thread
-  nobody renamed is never kept. A session-memory backstop was rejected: a
+- `set-task` first reads the thread's title from T3 Code's local store,
+  read-only, and keeps it only when T3 marks the thread `titleRenamed`. T3's
+  placeholder title on a thread nobody renamed is never kept. The store
+  outranks session memory because it also holds renames no hook confirmed: a
+  proxied call, or a rename a person made or asked an agent to make. Session
+  memory is the fallback when the store cannot be read. A session-memory backstop was rejected: a
   session that fell back to the name block leaves the same memory as one that
   renamed through a proxy, and would make a later session keep T3's
   placeholder. The store lookup also covers threads whose memory was pruned.
