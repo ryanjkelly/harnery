@@ -930,6 +930,8 @@ function checkPlaywright(): Check {
   const candidates = [
     path.join(home, ".cache", "ms-playwright"),
     path.join(home, "Library", "Caches", "ms-playwright"),
+    // Windows keeps Playwright's browsers under %LOCALAPPDATA%.
+    ...(process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, "ms-playwright")] : []),
   ];
   const found = candidates.find(existsSync);
   if (!found) {

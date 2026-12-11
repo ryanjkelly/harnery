@@ -216,6 +216,32 @@ describe("playwright driver", () => {
     expect(byName.server?.status).toBe("pass");
   });
 
+  test.skipIf(process.platform !== "win32")(
+    "on Windows, install runs npm-cli.js through the Node that where.exe finds",
+    async () => {
+      host = { kind: "windows", desktopStateDir: join(dir, "state") };
+      const nodeExe = join(dir, "nodejs", "node.exe");
+      const spawned: { command: string; args: readonly string[] }[] = [];
+      const d = createPlaywrightDriver({
+        host: () => host,
+        home: () => join(dir, "home"),
+        sleep: async () => {},
+        pickPort: () => 41234,
+        spawnSync: (command, args) => {
+          spawned.push({ command, args });
+          if (command === "where.exe") return { status: 0, stdout: `${nodeExe}\r\n`, stderr: "" };
+          if (args[0] === "--version") return { status: 0, stdout: "v22.11.0\n", stderr: "" };
+          return { status: 1, stdout: "", stderr: "stop here" };
+        },
+      });
+      await expect(d.install(d.planInstall(host))).rejects.toThrow("npm ci failed");
+      const npm = spawned.find((c) => c.args.includes("ci"));
+      expect(npm?.command).toBe(nodeExe);
+      expect(npm?.args[0]).toBe(join(dir, "nodejs", "node_modules", "npm", "bin", "npm-cli.js"));
+      expect(spawned.some((c) => /npm\.cmd$/i.test(c.command))).toBe(false);
+    },
+  );
+
   test("plan names the extension when Chrome does not have it", () => {
     removeDir(join(dir, "home"));
     const plan = driver().planInstall(host);

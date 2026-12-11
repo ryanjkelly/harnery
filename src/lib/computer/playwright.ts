@@ -370,17 +370,23 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
   // ------------------------------------------------------------------ node
   /** The Node executable in the caller's path syntax, or undefined when none is found. */
   function nodeExecutable(host: HostInfo): string | undefined {
-    if (host.kind !== "wsl") return "node";
+    if (host.kind !== "wsl" && host.kind !== "windows") return "node";
     if (windowsNode !== undefined) return windowsNode ?? undefined;
-    const result = run(windowsExecutable("cmd.exe"), ["/c", "where node"], {
-      timeout: QUICK_TIMEOUT_MS,
-      env: env(),
-    });
+    // On Windows the full path is needed: npm runs as `node <node dir>/node_modules/npm/bin/npm-cli.js`,
+    // because Node and Bun refuse to spawn `npm.cmd` without a shell (EINVAL).
+    const result =
+      host.kind === "windows"
+        ? run("where.exe", ["node"], { timeout: QUICK_TIMEOUT_MS, env: env() })
+        : run(windowsExecutable("cmd.exe"), ["/c", "where node"], {
+            timeout: QUICK_TIMEOUT_MS,
+            env: env(),
+          });
     const first = normalize(result.stdout)
       .split("\n")
       .map((l) => l.trim())
       .find((l) => /node\.exe$/i.test(l));
-    windowsNode = result.status === 0 && first ? paths.toCaller(first) : null;
+    windowsNode =
+      result.status === 0 && first ? (host.kind === "wsl" ? paths.toCaller(first) : first) : null;
     return windowsNode ?? undefined;
   }
 
@@ -778,8 +784,10 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
       "--no-audit",
       "--no-fund",
     ];
+    // Windows and WSL run npm's own script through Node: spawning `npm.cmd` without a shell fails
+    // with EINVAL, and WSL's Windows Node has no `npm` the caller can spawn directly.
     const result =
-      host.kind === "wsl"
+      host.kind === "wsl" || host.kind === "windows"
         ? run(
             node,
             [
@@ -788,10 +796,7 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
             ],
             { timeout: INSTALL_TIMEOUT_MS, env: env() },
           )
-        : run(host.kind === "windows" ? "npm.cmd" : "npm", npmArgs, {
-            timeout: INSTALL_TIMEOUT_MS,
-            env: env(),
-          });
+        : run("npm", npmArgs, { timeout: INSTALL_TIMEOUT_MS, env: env() });
     if (result.status !== 0)
       throw new Error(
         `npm ci failed for the Playwright driver: ${normalize(
