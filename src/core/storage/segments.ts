@@ -17,6 +17,7 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  type Stats,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -758,15 +759,28 @@ function writeNewFile(path: string, content: Buffer, mode = stateFileMode()): vo
   }
 }
 
-function truncateRegularFile(path: string): void {
+function truncateRegularFile(path: string, recovery?: { end: number; original: Stats }): void {
   const parent = captureDirectoryIdentity(dirname(path));
   rejectExistingSymlink(path);
-  // Windows rejects O_TRUNC without O_CREAT (EINVAL), so open the existing file and truncate the
-  // descriptor instead. Checking identity first also means a swapped path is never emptied.
+  // On Windows O_TRUNC without O_CREAT fails, and an O_APPEND handle cannot
+  // resize the file. Open for writing and verify the handle before truncating.
   const fd = openSync(path, fsConstants.O_WRONLY | noFollowFlag());
   try {
     assertOpenFileIdentity(path, fd, parent);
-    ftruncateSync(fd, 0);
+    if (recovery) {
+      const { original } = recovery;
+      const current = fstatSync(fd);
+      if (
+        current.dev !== original.dev ||
+        current.ino !== original.ino ||
+        current.nlink !== 1 ||
+        current.size !== original.size ||
+        current.ctimeMs !== original.ctimeMs
+      ) {
+        throw new Error(`log storage changed during recovery: ${path}`);
+      }
+    }
+    ftruncateSync(fd, recovery?.end ?? 0);
     fdatasyncSync(fd);
   } finally {
     closeSync(fd);
@@ -803,6 +817,8 @@ function ensureCompleteTail(
     throw new Error(`log storage has a partial JSONL record: ${path}`);
   }
   const original = readRegularFile(path, maximumActiveBytes(options));
+  if (original.length !== stat.size)
+    throw new Error(`log storage changed during recovery: ${path}`);
   const end = original.indexOf(0);
   if (end <= 0 || !isUtf8(original) || original.subarray(end).some((byte) => byte !== 0)) {
     throw new Error(`log storage has a partial JSONL record: ${path}`);
@@ -821,12 +837,7 @@ function ensureCompleteTail(
     throw new Error(`log quarantine failed verification: ${backup}`);
   }
   assertOpenFileIdentity(path, fd, directory);
-  const current = fstatSync(fd);
-  if (current.nlink !== 1 || current.size !== original.length || current.ctimeMs !== stat.ctimeMs) {
-    throw new Error(`log storage changed during recovery: ${path}`);
-  }
-  ftruncateSync(fd, end);
-  fdatasyncSync(fd);
+  truncateRegularFile(path, { end, original: stat });
   mergeMetricsSidecar(
     join(directory.path, "metrics.json"),
     { failures: { recovered_nul_tail: 1 } },
