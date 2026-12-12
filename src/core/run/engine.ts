@@ -22,6 +22,13 @@ import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type BillingProbe, probeBilling } from "../../lib/agent-launch/billing.ts";
+import {
+  blockingLimitHit,
+  type LimitHit,
+  limitHitResetMs,
+  limitPoolFor,
+  parseLimitNotice,
+} from "../../lib/usage/index.ts";
 import { builtinAdapterProfile } from "../adapters/profiles.ts";
 import { workflowWorkerFullAccessConfig } from "../config.ts";
 import { snapshotRepo } from "../context/index.ts";
@@ -334,6 +341,9 @@ async function executeWorkflow(
   let evidenceSeq = 0;
   let policySeq = 0;
   const billingProbed = new Map<AdapterName, BillingProbe>();
+  // A run has one fixed spawner per adapter. Keep hits local to that
+  // spawner: the engine does not know which sign-in its child will inherit.
+  const limitHits: LimitHit[] = [];
   const agentProofs = new Map<string, WorkflowAgentProof>();
   let terminalRecordingError: Error | undefined;
   const evidenceRecords: WorkflowEvidenceRecord[] = [];
@@ -726,26 +736,6 @@ async function executeWorkflow(
       },
     });
     agentProof.access = access;
-    if (opts.recordHelperUsage) {
-      try {
-        opts.recordHelperUsage({
-          ts: new Date().toISOString(),
-          tool: adapter,
-          kind: "run-worker",
-          session_id: runId,
-          agent_id: childInstanceId(runId, id),
-          ...(agentOpts.specialist ? { agent_type: agentOpts.specialist } : {}),
-          ...(askedModel !== undefined ? { asked_model: askedModel } : {}),
-          ...(askedEffort !== undefined ? { asked_effort: askedEffort } : {}),
-          ...(agentOpts.model !== undefined ? { sent_model: agentOpts.model } : {}),
-          ...(agentOpts.effort !== undefined ? { sent_effort: agentOpts.effort } : {}),
-          lowered: helperLimit.lowered,
-        });
-      } catch {
-        // A usage record is best effort and must never fail the run.
-      }
-    }
-
     let recordAgentEnd: (() => void) | undefined;
     const finalizeChild = (): void => {
       try {
@@ -774,6 +764,46 @@ async function executeWorkflow(
       }
     };
     await acquire();
+    const tool =
+      adapter === "claude-code" ||
+      adapter === "codex" ||
+      adapter === "cursor" ||
+      adapter === "antigravity"
+        ? adapter
+        : undefined;
+    // Check after admission: a sibling may have hit its limit while this
+    // job was queued. Do not emit a start or terminal for an unstarted child.
+    const blocked =
+      tool && blockingLimitHit(limitHits, { tool, accountId: adapter, model: agentOpts.model });
+    if (blocked) {
+      reservedCostUsd = Math.max(0, reservedCostUsd - reservedForDispatch);
+      agentsSpawned--;
+      release();
+      agentProof.class = "upstream";
+      agentProof.error = `${adapter} ${blocked.pool} usage limit hit earlier in this run. Skipping launch until ${new Date(limitHitResetMs(blocked)).toISOString()}${blocked.resetEstimated ? " (estimated)" : ""}.`;
+      transcript("agent.failed", { id, error: agentProof.error });
+      throw new Error(`agent ${proofLabel}: ${agentProof.error}`);
+    }
+    if (opts.recordHelperUsage) {
+      try {
+        opts.recordHelperUsage({
+          ts: new Date().toISOString(),
+          tool: adapter,
+          kind: "run-worker",
+          session_id: runId,
+          agent_id: childInstanceId(runId, id),
+          ...(agentOpts.specialist ? { agent_type: agentOpts.specialist } : {}),
+          ...(askedModel !== undefined ? { asked_model: askedModel } : {}),
+          ...(askedEffort !== undefined ? { asked_effort: askedEffort } : {}),
+          ...(agentOpts.model !== undefined ? { sent_model: agentOpts.model } : {}),
+          ...(agentOpts.effort !== undefined ? { sent_effort: agentOpts.effort } : {}),
+          lowered: helperLimit.lowered,
+        });
+      } catch {
+        // A usage record is best effort and must never fail the run.
+      }
+    }
+
     try {
       transcript("agent.start", {
         id,
@@ -835,6 +865,24 @@ async function executeWorkflow(
           // retry too — not just the outer attempt/replan budget. An upstream
           // refusal keeps retrying here: the vendor may recover mid-loop.
           if (last.class === "environment") break;
+          // Only inspect failed CLI diagnostics. A successful answer or
+          // schema mismatch can legitimately discuss a usage limit.
+          const now = Date.now();
+          const notice = tool && parseLimitNotice(last.error ?? "", now);
+          if (tool && notice) {
+            const hit: LimitHit = {
+              tool,
+              accountId: adapter,
+              pool: limitPoolFor(tool, agentOpts.model),
+              hitAt: new Date(now).toISOString(),
+              resetsAt: notice.resetsAt,
+              resetEstimated: notice.resetEstimated,
+              source: "workflow",
+            };
+            limitHits.push(hit);
+            last = { ...last, class: "upstream" };
+            break;
+          }
           continue; // spawn-level failure: retry with the original prompt
         }
         if (!agentOpts.schema) {

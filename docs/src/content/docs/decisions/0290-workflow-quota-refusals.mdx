@@ -1,0 +1,24 @@
+---
+title: "ADR 0290: Stop repeating a refused workflow launch"
+description: "Use account evidence for helper advice and limit a workflow refusal to the affected adapter and quota pool."
+sidebar:
+  order: 290
+---
+
+**Accepted on December 12, 2026.** This extends [helper routing](/decisions/0282-route-helper-batches-by-account-room/) and the [usage record](/decisions/0284-one-launcher-and-limit-record/).
+
+## Context
+
+The workflow engine retried a refusal even when the provider said its usage limit was exhausted. Queued siblings then made the same request. Separately, helper advice looked at the calling account even when another account was the intended target.
+
+## Decision
+
+For a local T3 launch, use its explicit provider instance and model when supplied. Unknown or remote targets receive no local advice. Native Codex helper launches also trigger the existing reminder. The picker and hooks consult active account limits. A newer live account reading showing room can supersede a hit. A newly assembled report containing old readings cannot.
+
+Within one workflow, a failed supported CLI launch that reports a usage limit stops retrying. Check the adapter and model pool after acquiring the concurrency slot. Queued jobs on that pool report the refusal without spawning until the stated reset or the shared 30-minute estimate. The engine records zero attempts for a skipped job. Other adapters and unaffected pools keep working. Already running jobs finish normally.
+
+## Alternatives and limits
+
+A global block based on the workflow adapter could silence unrelated accounts. The engine has one spawner per adapter but does not know which credentials a custom spawner uses. Its refusal stays in that run. A new run can try again. The native launch reminder stays advisory because a hook cannot reroute a child or know the size of a batch. Serializing every batch behind a probe would delay healthy work.
+
+Only failed launch diagnostics count. A successful reply can discuss limits, and transient service errors still use the retry budget. The queue test covers six requests with one slot, a separate pool, and another adapter. A simultaneous burst can start before any refusal arrives.

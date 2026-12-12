@@ -190,6 +190,65 @@ describe("runWorkflow", () => {
     expect(end?.ok).toBe(false);
   });
 
+  test("a usage refusal stops retries and queued launches on the same pool only", async () => {
+    const calls: string[] = [];
+    let usages = 0;
+    const script = writeScript(`export default ({ agent, parallel }) => parallel([
+      ...Array.from({length:6},(_,i) => () => agent("job " + i, {model:"claude-fable-5-2",maxAttempts:3})),
+      () => agent("another pool",{model:"opus"}),
+      () => agent("another adapter",{adapter:"codex"}),
+    ]);`);
+    const spawner: Spawner = async ({ prompt }) => {
+      calls.push(prompt);
+      if (prompt.startsWith("job"))
+        return {
+          ok: false,
+          text: "",
+          durationMs: 2,
+          error: "You've hit your usage limit. Try again in 2 hours",
+        };
+      return okSpawn("quota exceeded is only an example");
+    };
+    const report = await runWorkflow(script, {
+      coordRoot: root,
+      concurrency: 1,
+      spawners: { "claude-code": spawner, codex: spawner },
+      recordHelperUsage: () => {
+        usages++;
+      },
+      ...quiet,
+    });
+    expect(calls).toEqual(["job 0", "another pool", "another adapter"]);
+    expect(report.result).toEqual([
+      ...Array(6).fill(null),
+      ...Array(2).fill("quota exceeded is only an example"),
+    ]);
+    expect(report.agentsSpawned).toBe(3);
+    expect(usages).toBe(3);
+  }, 30_000);
+
+  test("transient provider errors still get the configured retry", async () => {
+    let calls = 0;
+    const script = writeScript(`export default ({ agent }) => agent("job",{maxAttempts:2});`);
+    const spawner: Spawner = async () =>
+      ++calls === 1
+        ? {
+            ok: false,
+            text: "",
+            durationMs: 1,
+            error: "HTTP 503 service unavailable",
+            class: "upstream",
+          }
+        : okSpawn("recovered");
+    const report = await runWorkflow(script, {
+      coordRoot: root,
+      spawners: { "claude-code": spawner },
+      ...quiet,
+    });
+    expect(report.result).toBe("recovered");
+    expect(calls).toBe(2);
+  }, 30_000);
+
   test("maxAgents cap: excess parallel items fail to null, direct call throws", async () => {
     const spawner: Spawner = async () => okSpawn("text");
     const script = writeScript(`
