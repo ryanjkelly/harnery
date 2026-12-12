@@ -25,6 +25,7 @@ import {
   toolForFamily,
 } from "../../lib/usage-route.ts";
 import { harnCliEntry } from "../cli-entry.ts";
+import { isDelegatedTool } from "./subagent-tool.ts";
 
 /** Snapshot age past which the hooks stay silent and ask for a refresh. */
 export const ROUTE_SNAPSHOT_MAX_AGE_MS = 15 * 60_000;
@@ -39,22 +40,10 @@ const REPEAT_GAP_MS: Record<RouteNoteEvent, number> = {
 
 export type RouteNoteEvent = "SessionStart" | "UserPromptSubmit" | "PreToolUse";
 
-/** Subagent tools whose launch gets the reminder. */
-const NATIVE_TOOLS = new Set(["Agent", "Task", "spawn_agent", "collaborationspawn_agent"]);
-const DELEGATE_TOOLS = new Set([
-  "mcp__t3-code__delegate_task",
-  "mcp__t3_code__delegate_task",
-  "mcp__t3_code_direct__delegate_task",
-]);
-
 function fields(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
-}
-
-export function isSubagentTool(toolName: string | undefined): boolean {
-  return toolName != null && (NATIVE_TOOLS.has(toolName) || DELEGATE_TOOLS.has(toolName));
 }
 
 /** Wording for a `switch` advice; "" for anything else. Pure. */
@@ -108,7 +97,7 @@ export function sessionRouteNote(input: RouteNoteInput): string {
     const args = fields(
       typeof input.toolInput === "string" ? JSON.parse(input.toolInput) : input.toolInput,
     );
-    const delegated = DELEGATE_TOOLS.has(input.toolName ?? "");
+    const delegated = isDelegatedTool(input.toolName);
     const target = delegated ? fields(args.target) : args;
     const model = typeof target.model === "string" ? target.model : undefined;
     const requested =

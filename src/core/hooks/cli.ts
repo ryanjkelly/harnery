@@ -26,6 +26,7 @@ import { windowsProcessChain } from "../../lib/windows-process.ts";
 import { type Adapter, adapterFromPlatform as sharedAdapterFromPlatform } from "../adapter.ts";
 import { canonicalClaimPath } from "../agents/claim-path.ts";
 import { resolveCoordRoot } from "../agents/coord-client.ts";
+import { delegationSurfaceForTool } from "../agents/delegation-surface/registry.ts";
 import {
   type ClaimFinalizationDecision,
   type ClaimFinalizationDescriptor,
@@ -122,7 +123,6 @@ import {
 } from "./adapter/parse.ts";
 import { hookTimeoutFor } from "./adapter/wiring.ts";
 import { autoUpdateHookContext } from "./autoupdate-cue.ts";
-import { scheduleBackupSnapshot } from "./backup-schedule.ts";
 import {
   captureImages,
   detectTurnPresence,
@@ -136,7 +136,6 @@ import {
   runSessionSyncExtension,
   soundForEvent,
 } from "./effects/index.ts";
-import { toolInputHash, toolTargetHash } from "./events/input-hash.ts";
 import { detectClaudeCodeFork } from "./fork-lineage.ts";
 import { canonicalize } from "./guard-path.ts";
 import { writeToolFilePath, writeToolTargets } from "./guard-targets.ts";
@@ -173,7 +172,8 @@ import {
 import { shellCommitTreeReason } from "./shell-commit-tree.ts";
 import { shellRmReason } from "./shell-rm.ts";
 import { shellWaiterReason } from "./shell-waiter.ts";
-import { isSubagentTool, type RouteNoteEvent, sessionRouteNote } from "./usage-route-note.ts";
+import { isSubagentTool } from "./subagent-tool.ts";
+import type { RouteNoteEvent } from "./usage-route-note.ts";
 
 interface Argv {
   eventName: string | null;
@@ -428,22 +428,11 @@ function clampString(s: string, max: number): { value: string; truncated: boolea
   return { value: s.slice(0, max), truncated: true };
 }
 
-function summarizeOutput(value: unknown, headTail = 500): { summary: string; truncated: boolean } {
-  const str = typeof value === "string" ? value : JSON.stringify(value ?? "");
-  if (str.length <= headTail * 2) return { summary: str, truncated: false };
-  return {
-    summary: `${str.slice(0, headTail)}\n…[truncated]…\n${str.slice(-headTail)}`,
-    truncated: true,
-  };
-}
-
 interface BuildContext {
   coordRoot: string;
   payload: ParsedPayload | null;
-  raw: string;
   adapter: Adapter;
   instanceId: string;
-  eventName: string;
 }
 
 function buildEventData(
@@ -643,24 +632,15 @@ function buildEventData(
       const toolName = p?.tool_name ?? "unknown";
       const command = extractBashCommand(toolName, p?.tool_input);
       const description = extractToolDescription(p?.tool_input);
-      const { intent, source } = resolveIntent({
+      const { intent } = resolveIntent({
         coordRoot: ctx.coordRoot,
         instanceId: ctx.instanceId,
         commandIntentComment: extractIntentComment(command),
         description,
       });
-      const toolInputStr = JSON.stringify(p?.tool_input ?? null);
-      const clamped = clampString(toolInputStr, 8000);
-      return {
-        tool_name: toolName,
-        tool_input: clamped.value,
-        input_hash: toolInputHash(toolName, p?.tool_input ?? null),
-        target_hash: toolTargetHash(toolName, p?.tool_input ?? null),
-        intent,
-        intent_source: source,
-        tool_use_id: p?.tool_use_id,
-        ...(clamped.truncated ? { truncated: true } : {}),
-      };
+      // V3 fingerprints the original payload in the producer. The hook only
+      // needs the intent for live display and the tool name for the guard.
+      return { tool_name: toolName, intent };
     }
 
     case "wait.started": {
@@ -673,31 +653,8 @@ function buildEventData(
       };
     }
 
-    case "tool.completed": {
-      const toolName = p?.tool_name ?? "unknown";
-      const summary = summarizeOutput(p?.tool_response);
-      const isFailure =
-        ctx.eventName === "post-tool-use-failure" ||
-        (ctx.adapter === "antigravity" &&
-          typeof p?.raw?.error === "string" &&
-          p.raw.error.length > 0);
-      return isFailure
-        ? {
-            tool_name: toolName,
-            error: summary.summary,
-            duration_ms: 0,
-            tool_use_id: p?.tool_use_id,
-            ...(summary.truncated ? { truncated: true } : {}),
-          }
-        : {
-            tool_name: toolName,
-            output_summary: summary.summary,
-            exit_status: "ok" as const,
-            duration_ms: 0,
-            tool_use_id: p?.tool_use_id,
-            ...(summary.truncated ? { truncated: true } : {}),
-          };
-    }
+    case "tool.completed":
+      return { tool_name: p?.tool_name ?? "unknown" };
 
     case "context.compaction_started": {
       const metadata = objectRecord(p?.raw.compact_metadata);
@@ -1015,10 +972,8 @@ async function main(): Promise<number> {
   const data = buildEventData(norm.event_type, {
     coordRoot,
     payload,
-    raw,
     adapter,
     instanceId: owner.instance_id,
-    eventName,
   });
   const turnRitual =
     norm.event_type === "turn.completed"
@@ -1083,19 +1038,26 @@ async function main(): Promise<number> {
 
   // Client-delegated workers (ADR 0268): a child's start or a parent's
   // delegate tool result records one side of the link. Fails open.
-  try {
-    const { observeHookDelegationV3 } = await import("../agents/delegation-link-v3.ts");
-    observeHookDelegationV3({
-      coordRoot: run.coordRoot,
-      eventType: norm.event_type,
-      eventName,
-      generationId: run.recordedGenerationId,
-      adapter: run.adapter,
-      toolName: run.payload?.tool_name,
-      toolResponse: run.payload?.tool_response,
-    });
-  } catch (err) {
-    logError(run.coordRoot, err, { phase: "client-delegation-link" });
+  if (
+    norm.event_type === "session.started" ||
+    (norm.event_type === "tool.completed" &&
+      eventName === "post-tool-use" &&
+      delegationSurfaceForTool(run.payload?.tool_name))
+  ) {
+    try {
+      const { observeHookDelegationV3 } = await import("../agents/delegation-link-v3.ts");
+      observeHookDelegationV3({
+        coordRoot: run.coordRoot,
+        eventType: norm.event_type,
+        eventName,
+        generationId: run.recordedGenerationId,
+        adapter: run.adapter,
+        toolName: run.payload?.tool_name,
+        toolResponse: run.payload?.tool_response,
+      });
+    } catch (err) {
+      logError(run.coordRoot, err, { phase: "client-delegation-link" });
+    }
   }
 
   // Schedule capture (ADR 0271): an agent's tool call that creates or deletes
@@ -1532,6 +1494,7 @@ async function handleSessionStarted(run: HookRun): Promise<void> {
   // previous run surfaces as one line in this session's context.
   let backupCue = "";
   try {
+    const { scheduleBackupSnapshot } = await import("./backup-schedule.ts");
     backupCue = scheduleBackupSnapshot(coordRoot).cue ?? "";
   } catch (err) {
     logError(coordRoot, err, { phase: "backup-schedule" });
@@ -2095,7 +2058,14 @@ async function handleToolRequested(run: HookRun): Promise<number | undefined> {
   // A subagent launch on a nearly spent account gets a one-line reminder of
   // the sibling account with room. Advisory only; the launch proceeds.
   if (isSubagentTool(payload?.tool_name) && coordEnv("WORKFLOW_CHILD") !== "1") {
-    const note = routeNoteFor(coordRoot, adapter, owner.instance_id, "PreToolUse");
+    const note = await routeNoteFor(
+      coordRoot,
+      adapter,
+      owner.instance_id,
+      "PreToolUse",
+      payload?.tool_name,
+      payload?.tool_input,
+    );
     if (note) {
       const { emitContext } = await import("./adapter/output.ts");
       if (emitContext(adapter, "PreToolUse", note)) return 0;
@@ -2105,14 +2075,24 @@ async function handleToolRequested(run: HookRun): Promise<number | undefined> {
 }
 
 /** The usage-routing line for a hook event; "" when none is due or on error. */
-function routeNoteFor(
+async function routeNoteFor(
   coordRoot: string,
   adapter: Adapter,
   instanceId: string,
   event: RouteNoteEvent,
-): string {
+  toolName?: string,
+  toolInput?: unknown,
+): Promise<string> {
   try {
-    return sessionRouteNote({ adapter, event, instanceId, bin: resolveBinName(coordRoot) });
+    const { sessionRouteNote } = await import("./usage-route-note.ts");
+    return sessionRouteNote({
+      adapter,
+      event,
+      instanceId,
+      bin: resolveBinName(coordRoot),
+      toolName,
+      toolInput,
+    });
   } catch (err) {
     logError(coordRoot, err, { phase: "usage-route-note" });
     return "";
@@ -2693,8 +2673,7 @@ async function runPreToolUseGuard(
   toolInput: unknown,
 ): Promise<boolean> {
   const toolName = (data.tool_name as string | undefined) ?? "";
-  // The adapter's parsed input, not data.tool_input: that copy is clamped for
-  // the ledger and stops parsing once a write passes its limit.
+  // Always claim from the full native input, including large writes.
   const rawTargets = writeToolTargets(toolName, toolInput);
   if (rawTargets.length === 0) return true;
 
@@ -2966,7 +2945,7 @@ async function emitUserPromptSubmitSystemMessage(
   if (autoUpdateCue) {
     additionalContext = [additionalContext, autoUpdateCue].filter(Boolean).join("\n\n");
   }
-  const routeNote = routeNoteFor(coordRoot, adapter, instanceId, "UserPromptSubmit");
+  const routeNote = await routeNoteFor(coordRoot, adapter, instanceId, "UserPromptSubmit");
   if (routeNote) {
     additionalContext = [additionalContext, routeNote].filter(Boolean).join("\n\n");
   }
@@ -3084,7 +3063,7 @@ async function emitSessionStartSystemMessage(
     const helperNote = sessionHelperLimitNote(coordRoot, adapter);
     if (helperNote)
       additionalContext = [additionalContext, helperNote].filter(Boolean).join("\n\n");
-    const routeNote = routeNoteFor(coordRoot, adapter, instanceId, "SessionStart");
+    const routeNote = await routeNoteFor(coordRoot, adapter, instanceId, "SessionStart");
     if (routeNote) additionalContext = [additionalContext, routeNote].filter(Boolean).join("\n\n");
   }
   if (!workflowChild && behavior.bridgeFor(emittedData.cwd)) {

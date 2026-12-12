@@ -7,16 +7,14 @@ const ESCAPE = /\u001B[ -/]*[@-Z\\-_]/g;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: C0/C1 controls are deliberately removed, except LF and TAB.
 const CONTROLS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 
-/** Terminal-cell widths are deterministic here; individual fonts may render differently. */
-const segmenter =
-  typeof Intl.Segmenter === "function"
-    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
-    : null;
+// Hooks recognize status text without rendering it. Initialize ICU only
+// when a caller actually needs to measure terminal cells.
+let segmenter: Intl.Segmenter | undefined;
 
 export function statusGraphemes(text: string, useSegmenter = true): string[] {
-  return useSegmenter && segmenter
-    ? Array.from(segmenter.segment(text), ({ segment }) => segment)
-    : Array.from(text);
+  if (!useSegmenter || typeof Intl.Segmenter !== "function") return Array.from(text);
+  segmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  return Array.from(segmenter.segment(text), ({ segment }) => segment);
 }
 
 function wide(code: number): boolean {

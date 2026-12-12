@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { routeSnapshotPath } from "../../lib/usage-route.ts";
-import { buildRouteNote, isSubagentTool, sessionRouteNote } from "./usage-route-note.ts";
+import { isSubagentTool } from "./subagent-tool.ts";
+import { buildRouteNote, sessionRouteNote } from "./usage-route-note.ts";
 
 const NOW = Date.parse("2026-12-04T11:00:00Z");
 const LATER = "2026-12-05T07:00:00Z";

@@ -10,6 +10,8 @@ describe("run-quality hook isolation", () => {
     );
     expect(source).not.toContain("evaluateRunQualityIfDue");
     expect(source).not.toContain('from "../guard');
-    expect(source).toContain('from "./events/input-hash.ts"');
+    // Only the V3 producer should fingerprint tool input.
+    expect(source).not.toContain('from "./events/input-hash.ts"');
+    expect(source).toContain("recordLiveHookSignalV3(");
   });
 });

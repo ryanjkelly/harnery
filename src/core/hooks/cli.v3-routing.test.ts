@@ -231,10 +231,9 @@ describe("agent-hook V3 hard cut", () => {
     expect(existsSync(probe)).toBeFalse();
   });
 
-  test("claims a written file whose input is larger than the ledger's clamped copy", () => {
-    // The ledger stores tool_input clamped to 8000 characters. The guard once
-    // parsed that copy, so a large Write claimed nothing and skipped the
-    // peer-conflict check.
+  test("claims and fingerprints the full input of a large write", () => {
+    // The guard once parsed a truncated 8,000-character copy, so a large
+    // Write claimed nothing and skipped the peer-conflict check.
     const root = candidateRoot();
     const owner = "large-write-claim";
     expect(
@@ -264,6 +263,13 @@ describe("agent-hook V3 hard cut", () => {
     expect(large.status).toBe(0);
     expect(large.stdout).not.toContain('"permissionDecision":"deny"');
     expect(readLiveCoordinationRow(root, owner)?.files_touched).toEqual(["large.ts", "small.ts"]);
+    const request = readLedgerV3(root)
+      .events.map(({ event }) => event)
+      .find((event) => event.event_type === "tool.requested" && event.payload.input.bytes > 20_000);
+    if (request?.event_type !== "tool.requested") throw new Error("large write missing");
+    expect(request.payload.exact_input.digest).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(request.payload.targets[0]?.display).toBe("large.ts");
+    expect(JSON.stringify(request)).not.toContain("x".repeat(500));
   });
 
   test("session start publishes V3 presence and starts the configured relay daemon", async () => {
