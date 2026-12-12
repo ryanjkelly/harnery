@@ -1,5 +1,15 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
+import { createPrivateWindowsPath } from "../windows-private-file.ts";
 
 /**
  * sessionStorage carried between separate browse runs, keyed by origin.
@@ -45,9 +55,23 @@ export function writeSessionStorageOrigin(
 ): void {
   const state = readSessionStorageFile(path);
   state[origin] = { ...entries };
+  const contents = `${JSON.stringify(state, null, 2)}\n`;
+  if (process.platform === "win32") {
+    const parent = dirname(path);
+    if (!existsSync(parent)) createPrivateWindowsPath(parent);
+    const temp = `${path}.${randomUUID()}.tmp`;
+    createPrivateWindowsPath(temp, Buffer.from(contents));
+    try {
+      renameSync(temp, path);
+    } catch (error) {
+      rmSync(temp, { force: true });
+      throw error;
+    }
+    return;
+  }
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(temp, contents, { mode: 0o600 });
   chmodSync(temp, 0o600);
   renameSync(temp, path);
 }

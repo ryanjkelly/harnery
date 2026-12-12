@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { expectPathPermissions } from "../../../tests/helpers/private-path.ts";
+import { expectPathPermissions, makeFixtureParent } from "../../../tests/helpers/private-path.ts";
 import { restoreProcessEnv } from "../../../tests/helpers/restore-env.ts";
 import {
   accountLaunchEnv,
@@ -75,7 +75,13 @@ describe("accountLaunchEnv", () => {
       const base = join(env.XDG_RUNTIME_DIR, "harnery-agy");
       expect(dirname(home as string)).toBe(base);
       const copy = join(home as string, ".gemini", "antigravity-cli", "antigravity-oauth-token");
-      expectPathPermissions([base, 0o700], [home as string, 0o700], [copy, 0o600]);
+      expectPathPermissions(
+        [base, 0o700],
+        [home as string, 0o700],
+        [dirname(dirname(copy)), 0o700],
+        [dirname(copy), 0o700],
+        [copy, 0o600],
+      );
       expect(readFileSync(copy, "utf8")).toBe(TOKEN);
 
       launch.cleanup();
@@ -144,15 +150,23 @@ describe("accountLaunchEnv", () => {
 });
 
 describe("copySignInToken", () => {
-  test("preserves file permissions and refuses an existing destination", () => {
-    const dir = tempDir("agy-copy-");
-    const src = join(dir, "src");
-    const dst = join(dir, "dst");
-    writeFileSync(src, TOKEN);
-    copySignInToken(src, dst);
-    expectPathPermissions([dst, 0o600]);
-    expect(() => copySignInToken(src, dst)).toThrow(/EEXIST/);
-  });
+  for (const shared of [false, true]) {
+    const kind = shared ? "shared" : "private";
+    test(`copies exclusively with owner-only access under a ${kind} parent`, () => {
+      const dir = tempDir("agy-copy-");
+      const src = join(dir, "src");
+      const parent = join(dir, kind);
+      makeFixtureParent(parent, shared);
+      const dst = join(parent, "dst");
+      const bytes = Buffer.from([0, 10, 13, 128, 255]);
+      writeFileSync(src, bytes);
+      copySignInToken(src, dst);
+      expectPathPermissions([dst, 0o600]);
+      writeFileSync(src, "replacement");
+      expect(() => copySignInToken(src, dst)).toThrow(/EEXIST/);
+      expect(readFileSync(dst)).toEqual(bytes);
+    }, 20_000);
+  }
 });
 
 describe("sweepStaleAgentHomes", () => {
@@ -178,6 +192,22 @@ describe("sweepStaleAgentHomes", () => {
 });
 
 describe("agentHomeBase", () => {
+  test.if(process.platform === "win32")(
+    "refuses an existing shared base before sweeping it",
+    () => {
+      const env = runtimeEnv();
+      const base = agentHomeBase(env);
+      makeFixtureParent(base, true);
+      const other = join(base, "run-existing");
+      mkdirSync(other);
+      const acct = { home: account("t3") };
+      expect(() =>
+        accountLaunchEnv("antigravity", acct, { readOnly: true, env, maxAgeMs: -1 }),
+      ).toThrow(/new private folder owned by the current user/);
+      expect(existsSync(other)).toBe(true);
+    },
+  );
+
   test("falls back to the temporary folder when XDG_RUNTIME_DIR is unset or unusable", () => {
     const fallback = join(tmpdir(), `harnery-agy-${process.getuid?.() ?? "user"}`);
     expect(agentHomeBase({})).toBe(fallback);

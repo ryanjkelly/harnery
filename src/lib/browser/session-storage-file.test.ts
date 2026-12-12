@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { chromium } from "playwright";
-import { expectPathPermissions } from "../../../tests/helpers/private-path.ts";
+import { expectPathPermissions, makeFixtureParent } from "../../../tests/helpers/private-path.ts";
+import { restoreProcessEnv } from "../../../tests/helpers/restore-env.ts";
 import {
   readSessionStorageFile,
   SESSION_STORAGE_SNAPSHOT_EXPRESSION,
@@ -44,6 +45,41 @@ test("writing one origin preserves other origins and file permissions", () => {
   });
   expectPathPermissions([file, 0o600]);
 });
+
+for (const shared of [false, true]) {
+  const kind = shared ? "shared" : "private";
+  test(`browser state stays owner-only on creation and replacement in a ${kind} parent`, () => {
+    const parent = join(dirname(tempFile()), kind);
+    makeFixtureParent(parent, shared);
+    const file = join(parent, "state.json");
+    for (const value of ["first", "replacement 🌍"]) {
+      writeSessionStorageOrigin(file, "https://a.test", { value });
+      expectPathPermissions([file, 0o600]);
+      expect(readSessionStorageFile(file)["https://a.test"]).toEqual({ value });
+    }
+  }, 20_000);
+}
+
+test.if(process.platform === "win32")(
+  "a missing secure writer leaves existing browser state intact",
+  () => {
+    const file = join(dirname(tempFile()), "new", "state.json");
+    writeSessionStorageOrigin(file, "https://a.test", { value: "original" });
+    expectPathPermissions([dirname(file), 0o700], [file, 0o600]);
+    const before = readFileSync(file);
+    const saved = { ...process.env };
+    try {
+      delete process.env.SystemRoot;
+      expect(() => writeSessionStorageOrigin(file, "https://b.test", { value: "new" })).toThrow(
+        /Windows system root unavailable/,
+      );
+    } finally {
+      restoreProcessEnv(saved);
+    }
+    expect(readFileSync(file)).toEqual(before);
+    expect(readdirSync(dirname(file))).toEqual(["state.json"]);
+  },
+);
 
 test("the init script restores only the matching origin and never overwrites a held key", async () => {
   const browser = await chromium.launch();

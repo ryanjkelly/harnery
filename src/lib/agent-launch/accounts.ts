@@ -40,6 +40,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createPrivateWindowsPath } from "../windows-private-file.ts";
 import type { AgentCli } from "./types.ts";
 
 type EnvSource = Readonly<Record<string, string | undefined>>;
@@ -85,6 +86,10 @@ export function agentHomeBase(env: EnvSource = process.env): string {
 
 /** Create the base folder `0700`, refusing one that is a symlink or someone else's. */
 function ensureBase(base: string): void {
+  if (process.platform === "win32") {
+    createPrivateWindowsPath(base);
+    return;
+  }
   mkdirSync(base, { recursive: true, mode: 0o700 });
   const st = lstatSync(base);
   const uid = process.getuid?.();
@@ -101,7 +106,12 @@ function ensureBase(base: string): void {
  * Throws when `dst` already exists, so a copy is never written over another file.
  */
 export function copySignInToken(src: string, dst: string): void {
-  writeFileSync(dst, readFileSync(src), { mode: 0o600, flag: "wx" });
+  const bytes = readFileSync(src);
+  if (process.platform === "win32") {
+    createPrivateWindowsPath(dst, bytes);
+    return;
+  }
+  writeFileSync(dst, bytes, { mode: 0o600, flag: "wx" });
 }
 
 /** The account's token: a T3 Code profile (`<home>/antigravity-acp`) or a standalone `agy` home. */
@@ -176,9 +186,9 @@ export function accountLaunchEnv(
     );
   }
   const src = antigravityTokenSource(account.home);
-  sweepStaleAgentHomes({ maxAgeMs: opts.maxAgeMs, env: opts.env });
   const base = agentHomeBase(opts.env);
   ensureBase(base);
+  sweepStaleAgentHomes({ maxAgeMs: opts.maxAgeMs, env: opts.env });
   const home = mkdtempSync(join(base, "run-"));
   const remove = () => {
     try {
