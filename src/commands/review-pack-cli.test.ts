@@ -20,6 +20,7 @@ import {
   PAGE_REVIEW_VERDICT_SCHEMA,
   type PageReviewCritiqueRecord,
   readPackInspectionPlan,
+  readPackManifest,
   readPackTiles,
   writePackContext,
 } from "../lib/browser/page-review-pack.ts";
@@ -463,6 +464,71 @@ describe("review-pack disposition", () => {
 });
 
 describe("review-pack verdict", () => {
+  test.each([
+    "sampled",
+    "unmarked",
+    "omitted",
+    "missing",
+    "corrupt",
+    "provider-error",
+  ] as const)("verdict on a capped pack with %s coverage never publishes decisions", async (mode) => {
+    const dir = seedPack();
+    const manifest = readPackManifest(dir);
+    const record = manifest.contexts[0]!;
+    const row = manifest.critique![0]!;
+    const coverage = { ...record.coverage, bands_total: 170, reviewed_height_px: 64, capped: true };
+    record.coverage = coverage;
+    record.allocation_coverage = {
+      ...coverage,
+      selected_rectangles: [],
+      reviewed_intervals: [
+        { start: 0, end: 32 },
+        { start: 96, end: 128 },
+      ],
+      uncovered_intervals: [{ start: 32, end: 96 }],
+      omitted_gate_hits: mode === "omitted" ? ["overflow"] : [],
+      omitted_scopes: [],
+    };
+    if (mode === "missing") delete record.allocation_coverage;
+    if (mode === "provider-error") row.findings[0]!.category = "provider-error";
+    row.coverage = coverage;
+    if (mode !== "unmarked") row.coverage_mode = "sampled";
+    finalizePageReviewPack({ ...manifest, packDir: dir, createdAt: manifest.created_at });
+    const primary = readPackInspectionPlan(dir).contexts.flatMap((c) =>
+      c.primary_tiles.map((t) => `${c.context_id}/${t.id}`),
+    );
+    await run([
+      "reviews",
+      "add",
+      dir,
+      "--reviewer",
+      "reviewer",
+      "--model",
+      "GPT-5.6 Luna",
+      ...primary.flatMap((id) => ["--assigned", id, "--completed", id]),
+    ]);
+    await run(["verdict", dir, "--json"]);
+    expect(exitCode()).toBe(2);
+    resetExitCode();
+    await run(["disposition", dir, `${CTX}/T002#0`, "artifact", "--note", "seam"]);
+    await run(["disposition", dir, `${CTX}/T003#1`, "not-a-defect"]);
+    if (mode === "corrupt") writeFileSync(join(dir, record.tiles[0]!.file), "invalid");
+    const result = await run(["verdict", dir, "--json"]);
+    expect(existsSync(join(dir, "test-store"))).toBe(false);
+    if (mode === "provider-error") {
+      expect(exitCode()).toBe(2);
+      expect(result.data[0]).toMatchObject({ reviewed_outcome: "fail" });
+    } else if (mode === "corrupt" || mode === "omitted" || mode === "missing") {
+      expect(exitCode()).toBe(1);
+      expect(result.errors[0]?.code).toBe("review_pack_decisions_not_saved");
+    } else {
+      expect(exitCode()).toBe(mode === "sampled" ? 0 : 4);
+      expect(readJson(join(dir, "evidence", "verdict.json")).reviewed_outcome).toBe(
+        mode === "sampled" ? "pass" : "incomplete",
+      );
+    }
+  });
+
   test("persistence failure is a command failure and does not write a saved verdict", async () => {
     const dir = seedPack();
     const primary = readPackInspectionPlan(dir).contexts.flatMap((c) =>

@@ -1513,7 +1513,9 @@ export async function runQaMatrix(options: QaRunMatrixOptions): Promise<QaRunRes
           ? "capped"
           : "full"
         : undefined;
-      if (job.mode === "signoff" && row.coverage.capped && contextOutcome !== "failed") {
+      // Coverage is independent of findings. A rejudge or reviewer may
+      // resolve a high finding without changing the captured bands.
+      if (job.mode === "signoff" && row.coverage.capped) {
         // Without the allocation record nothing proves the required regions
         // were selected, so a sampled signoff is refused.
         const allocated = row.record.allocation_coverage;
@@ -1526,7 +1528,7 @@ export async function runQaMatrix(options: QaRunMatrixOptions): Promise<QaRunRes
         if (fullCoverageTiles > PAGE_REVIEW_MAX_TILE_BUDGET && requiredOmitted.length === 0) {
           coverageMode = "sampled";
           sampledContexts.add(row.context_id);
-        } else {
+        } else if (contextOutcome !== "failed") {
           contextOutcome = "unknown";
           blockers.push({
             stage: "critique",

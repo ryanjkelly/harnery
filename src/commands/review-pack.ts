@@ -1381,8 +1381,11 @@ export function registerReviewPackCommand(
         reviewed_at: new Date().toISOString(),
       };
       try {
-        // Incomplete submissions may report their outcome, but cannot publish decisions.
+        // A capped pack cannot publish decisions. It can report a negative
+        // outcome directly, but a pass still needs the native binding checks.
         if (
+          (verdict.reviewed_outcome === "pass" ||
+            !manifest.contexts.some((c) => c.coverage.capped)) &&
           verdict.uncovered_primary_tiles.length === 0 &&
           verdict.machine_outcome !== "skipped" &&
           verdict.machine_outcome !== "incomplete"

@@ -326,7 +326,8 @@ export function applyPackReviewDecisions(input: {
   return { findings, applied };
 }
 
-/** Validate the complete submission and all native bindings before writing any slot. */
+/** Validate all native bindings. A sampled review validates its local verdict
+ * but publishes zero decision slots, including for any full sibling contexts. */
 export function persistPackReviewDecisions(
   packDir: string,
   store: QaSnapshotStoreOptions = {},
@@ -345,6 +346,11 @@ export function persistPackReviewDecisions(
   // Recompute required coverage from machine evidence, rather than trusting an edited plan.
   const plan = buildInspectionPlan(manifest.contexts, manifest.critique, manifest.gates);
   const verdict = resolvePackVerdict(manifest, plan, doc);
+  const sampled = new Set(
+    manifest.critique
+      ?.filter((row) => row.coverage_mode === "sampled")
+      .map((row) => row.context_id),
+  );
   if (
     !manifest.critique?.length ||
     verdict.uncovered_primary_tiles.length ||
@@ -355,10 +361,12 @@ export function persistPackReviewDecisions(
     manifest.contexts.some(
       (c) =>
         c.capture_incomplete ||
-        c.coverage.capped ||
-        c.coverage.reviewed_height_px < c.coverage.page_height_px ||
         c.allocation_coverage?.omitted_scopes.length ||
-        c.allocation_coverage?.uncovered_intervals.length,
+        c.allocation_coverage?.omitted_gate_hits.length ||
+        (c.coverage.capped
+          ? !sampled.has(c.id) || !c.allocation_coverage
+          : c.coverage.reviewed_height_px < c.coverage.page_height_px ||
+            c.allocation_coverage?.uncovered_intervals.length),
     ) ||
     manifest.critique.some(
       (c) =>
@@ -460,6 +468,7 @@ export function persistPackReviewDecisions(
       decisions: [...decisions.values()],
     };
   });
+  if (sampled.size > 0) return 0;
   for (const slot of slots) saveReviewDecisions(manifest.target, slot.context, slot, store);
   return slots.length;
 }

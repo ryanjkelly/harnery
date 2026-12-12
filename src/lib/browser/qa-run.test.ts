@@ -1049,14 +1049,17 @@ describe("runQaMatrix", () => {
     expect(result.critique_pool?.usage?.cost_usd).toBeCloseTo(0.01 * tiles, 6);
   });
 
-  test("signoff on a page above the tile ceiling accepts a sampled critique", async () => {
+  test.each([
+    "pass",
+    "fail",
+  ] as const)("signoff above the tile ceiling records sampled coverage on %s", async (outcome) => {
     const contexts = [{ viewport: "mobile", theme: "light" as const, state: "default" }];
     const fake = makeFakeExec({
       planManifest: manifest({
         contexts,
         checks: { deterministic: [], interaction: [], visual: "full-page" },
       }),
-      critique: { outcome: "pass" },
+      critique: { outcome },
       captureTiles: PAGE_REVIEW_MAX_TILE_BUDGET + 10,
       snapshotSaved: true,
     });
@@ -1072,9 +1075,9 @@ describe("runQaMatrix", () => {
     expect(fake.providerCalls).toHaveLength(96);
     expect(result.critique[0]?.coverage?.capped).toBe(true);
     expect(result.critique[0]?.coverage_mode).toBe("sampled");
-    expect(result.critique[0]?.outcome).toBe("passed");
+    expect(result.critique[0]?.outcome).toBe(outcome === "pass" ? "passed" : "failed");
     expect(result.blockers.filter((b) => b.stage === "critique")).toEqual([]);
-    expect(result.verdict).toBe("passed");
+    expect(result.verdict).toBe(outcome === "pass" ? "passed" : "failed");
     const pack = JSON.parse(
       readFileSync(join(result.review_pack?.dir ?? "", "manifest.json"), "utf8"),
     );
