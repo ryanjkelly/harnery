@@ -11,6 +11,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { expectPathPermissions } from "../../../tests/helpers/private-path.ts";
+import { restoreProcessEnv } from "../../../tests/helpers/restore-env.ts";
 import {
   accountLaunchEnv,
   agentHomeBase,
@@ -48,8 +50,6 @@ function runtimeEnv(): Record<string, string> {
   return { XDG_RUNTIME_DIR: tempDir("xdg-runtime-") };
 }
 
-const mode = (p: string) => statSync(p).mode & 0o777;
-
 describe("accountLaunchEnv", () => {
   test("Claude Code and Codex get their locator variable; Cursor and OpenCode get nothing", () => {
     expect(accountLaunchEnv("claude-code", { home: "/acct/claude" }).env).toEqual({
@@ -63,7 +63,7 @@ describe("accountLaunchEnv", () => {
   });
 
   for (const layout of ["t3", "standalone"] as const) {
-    test(`Antigravity (${layout}) gets a private HOME with a 0600 token copy under XDG_RUNTIME_DIR`, () => {
+    test(`Antigravity (${layout}) gets an isolated HOME and token copy under XDG_RUNTIME_DIR`, () => {
       const env = runtimeEnv();
       const launch = accountLaunchEnv(
         "antigravity",
@@ -74,10 +74,8 @@ describe("accountLaunchEnv", () => {
       expect(home).toBeDefined();
       const base = join(env.XDG_RUNTIME_DIR, "harnery-agy");
       expect(dirname(home as string)).toBe(base);
-      expect(mode(base)).toBe(0o700);
-      expect(mode(home as string)).toBe(0o700);
       const copy = join(home as string, ".gemini", "antigravity-cli", "antigravity-oauth-token");
-      expect(mode(copy)).toBe(0o600);
+      expectPathPermissions([base, 0o700], [home as string, 0o700], [copy, 0o600]);
       expect(readFileSync(copy, "utf8")).toBe(TOKEN);
 
       launch.cleanup();
@@ -146,13 +144,13 @@ describe("accountLaunchEnv", () => {
 });
 
 describe("copySignInToken", () => {
-  test("writes 0600 and refuses an existing destination", () => {
+  test("preserves file permissions and refuses an existing destination", () => {
     const dir = tempDir("agy-copy-");
     const src = join(dir, "src");
     const dst = join(dir, "dst");
     writeFileSync(src, TOKEN);
     copySignInToken(src, dst);
-    expect(mode(dst)).toBe(0o600);
+    expectPathPermissions([dst, 0o600]);
     expect(() => copySignInToken(src, dst)).toThrow(/EEXIST/);
   });
 });
@@ -186,16 +184,24 @@ describe("agentHomeBase", () => {
     expect(agentHomeBase({ XDG_RUNTIME_DIR: join(tmpdir(), "does-not-exist") })).toBe(fallback);
   });
 
-  test("an Antigravity launch without XDG_RUNTIME_DIR uses the 0700 fallback folder", () => {
-    const launch = accountLaunchEnv(
-      "antigravity",
-      { home: account("t3") },
-      { readOnly: true, env: {} },
-    );
-    const base = join(tmpdir(), `harnery-agy-${process.getuid?.() ?? "user"}`);
-    made.push(base);
-    expect(dirname(launch.env.HOME as string)).toBe(base);
-    expect(mode(base)).toBe(0o700);
-    launch.cleanup();
+  test("an Antigravity launch without XDG_RUNTIME_DIR uses an isolated fallback folder", () => {
+    // Never sweep or delete the real user's shared fallback directory.
+    const root = tempDir("agy-fallback-");
+    const saved = { ...process.env };
+    try {
+      Object.assign(process.env, { TEMP: root, TMP: root, TMPDIR: root });
+      const base = join(root, `harnery-agy-${process.getuid?.() ?? "user"}`);
+      expect(agentHomeBase({})).toBe(base);
+      const launch = accountLaunchEnv(
+        "antigravity",
+        { home: account("t3") },
+        { readOnly: true, env: {} },
+      );
+      expect(dirname(launch.env.HOME as string)).toBe(base);
+      expectPathPermissions([base, 0o700]);
+      launch.cleanup();
+    } finally {
+      restoreProcessEnv(saved);
+    }
   });
 });

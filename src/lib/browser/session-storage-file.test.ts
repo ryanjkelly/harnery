@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
+import { expectPathPermissions } from "../../../tests/helpers/private-path.ts";
 import {
   readSessionStorageFile,
   SESSION_STORAGE_SNAPSHOT_EXPRESSION,
@@ -32,7 +33,7 @@ test("a missing or malformed state file reads as empty", () => {
   expect(readSessionStorageFile(file)).toEqual({ "https://b.test": { ok: "2" } });
 });
 
-test("writing one origin keeps the others and leaves the file owner-only", () => {
+test("writing one origin preserves other origins and file permissions", () => {
   const file = tempFile();
   writeSessionStorageOrigin(file, "https://a.test", { k: "1" });
   writeSessionStorageOrigin(file, "https://b.test", { k: "2" });
@@ -41,7 +42,7 @@ test("writing one origin keeps the others and leaves the file owner-only", () =>
     "https://a.test": { k: "3" },
     "https://b.test": { k: "2" },
   });
-  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expectPathPermissions([file, 0o600]);
 });
 
 test("the init script restores only the matching origin and never overwrites a held key", async () => {
