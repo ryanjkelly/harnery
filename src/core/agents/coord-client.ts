@@ -15,9 +15,10 @@ import {
   listHookProducerStateRecordsV3,
   readHookProducerStateV3,
 } from "../events/v3/producers/recorder.ts";
+import { readNativeParentReference } from "../hooks/adapter/native-parent.ts";
 
-// NOTE: kept dependency-free (node builtins only); this file is vendored verbatim into
-// a downstream consumer, so it cannot import the coordEnv helper.
+// A downstream consumer vendors this file with its producer and native
+// transcript readers. Keep new imports within that dependency set.
 
 const MAX_INSTANCE_ID_LENGTH = 128;
 
@@ -651,8 +652,7 @@ export function resolveOwnerByPidmap(root: string): {
  * shell). A coord CLI invoked as such a tool can therefore recover its own
  * identity from the env even when the ppid walk misses.
  *
- * Kept inline (no shared-helper import) so this file stays node-builtins-only
- * for the vendored downstream consumer.
+ * Kept inline to avoid a separate environment helper in the vendored client.
  */
 const SESSION_ID_ENV_VARS = [
   "HARNERY_AGENT_COORD_SESSION_ID", // explicit override, wins if set
@@ -682,16 +682,39 @@ export function sessionIdentityFromEnv(): string | null {
   return sessionIdsFromEnv()[0] ?? null;
 }
 
-function sessionIdsFromEnv(): string[] {
+function sessionIdsFromEnv(root?: string): string[] {
   for (const key of SESSION_ID_ENV_VARS) {
     const v = process.env[key]?.trim();
     if (!v) continue;
+    if (root && key === "CODEX_SESSION_ID") {
+      const child = verifiedCodexChildThread(root, v);
+      if (child) return [child];
+    }
     if (key === "CURSOR_CONVERSATION_ID" && v.startsWith("bc-") && v.length > 3) {
       return [v.slice(3), v];
     }
     return [v];
   }
   return [];
+}
+
+// A native Codex child can inherit its parent's CODEX_SESSION_ID while the
+// shell carries its own CODEX_THREAD_ID. Only disambiguate those two hints
+// for a live child whose recorded rollout confirms the exact parent. The
+// parent can end or restart independently. This never groups their claims.
+function verifiedCodexChildThread(root: string, session: string): string | null {
+  const thread = process.env.CODEX_THREAD_ID?.trim();
+  if (!thread || thread === session || process.env.HARNERY_AGENT_COORD_BRIDGE?.trim()) return null;
+  if (!adapterCandidatesFromEnv().includes("codex")) return null;
+  const child = readHookProducerStateV3(root, "codex", thread);
+  const transcript = child?.runtime_transcript_path;
+  if (!child || child.terminal || !transcript) return null;
+  // A shell lookup must not scan the user's transcript directories.
+  const parent = readNativeParentReference(
+    { adapter: "codex", native_session_id: thread },
+    { discoverTranscript: () => transcript },
+  );
+  return parent.state === "observed" && parent.parent_session_id === session ? thread : null;
 }
 
 /** Read the first non-empty adapter session-id env var, or null. */
@@ -741,7 +764,7 @@ export function resolveOwnerBySessionEnv(root: string): string | null {
 export function resolveOwnerBySessionEnvDetailed(
   root: string,
 ): { owner: string; adapters: string[] } | null {
-  const sessionIds = sessionIdsFromEnv();
+  const sessionIds = sessionIdsFromEnv(root);
   if (sessionIds.length === 0) return null;
   const adapters = adapterCandidatesFromEnv();
   const matches = new Map<string, Set<string>>();

@@ -15,6 +15,7 @@ import {
   resolveSingleActiveOwner,
   sessionIdentityFromEnv,
 } from "../../src/core/agents/coord-client.ts";
+import { evaluateCommit } from "../../src/core/agents/rules/commit-conflict.ts";
 import { ensureLiveCoordinationHeartbeat } from "../../src/core/agents/state/live-coordination-writer.ts";
 import { writePidmapRow } from "../../src/core/agents/state/pidmap.ts";
 import { processStartToken } from "../../src/core/agents/state/proc-start.ts";
@@ -280,6 +281,7 @@ describe("resolveOwnerBySessionEnv (adapter session id → live V3 producer)", (
   const savedPlatform = process.env.HARNERY_AGENT_COORD_PLATFORM;
   const savedRootOverride = process.env.HARNERY_COORD_ROOT_OVERRIDE;
   const savedBridge = process.env.HARNERY_AGENT_COORD_BRIDGE;
+  const savedOwner = process.env.HARNERY_AGENT_COORD_OWNER;
 
   beforeEach(() => {
     root = mkdtempSync(path.join(os.tmpdir(), "harn-session-env-"));
@@ -287,6 +289,7 @@ describe("resolveOwnerBySessionEnv (adapter session id → live V3 producer)", (
     for (const k of SESSION_ID_ENV_KEYS) delete process.env[k];
     delete process.env.HARNERY_AGENT_COORD_BRIDGE;
     delete process.env.HARNERY_AGENT_COORD_PLATFORM;
+    delete process.env.HARNERY_AGENT_COORD_OWNER;
   });
 
   afterEach(() => {
@@ -303,6 +306,8 @@ describe("resolveOwnerBySessionEnv (adapter session id → live V3 producer)", (
     else process.env.HARNERY_COORD_ROOT_OVERRIDE = savedRootOverride;
     if (savedBridge === undefined) delete process.env.HARNERY_AGENT_COORD_BRIDGE;
     else process.env.HARNERY_AGENT_COORD_BRIDGE = savedBridge;
+    if (savedOwner === undefined) delete process.env.HARNERY_AGENT_COORD_OWNER;
+    else process.env.HARNERY_AGENT_COORD_OWNER = savedOwner;
   });
 
   test("no session-id env var → null", () => {
@@ -355,6 +360,84 @@ describe("resolveOwnerBySessionEnv (adapter session id → live V3 producer)", (
     process.env.CODEX_THREAD_ID = "thread-cdx";
     expect(resolveOwnerBySessionEnv(root)).toBe("agent-cdx-thread");
   });
+
+  function nativeChild() {
+    const parent = crypto.randomUUID();
+    const child = crypto.randomUUID();
+    const sibling = crypto.randomUUID();
+    seedV3Session(root, parent, { claims: ["parent.md"] });
+    seedV3Session(root, child, { claims: ["child.md"] });
+    seedV3Session(root, sibling, { claims: ["sibling.md"] });
+    const route = resolveLiveEventLedgerRouteV3(root);
+    if (route.state !== "v3") throw new Error("expected V3 route");
+    const transcript = path.join(root, `rollout-${child}.jsonl`);
+    function writeHeader(parentId: string) {
+      const source = { subagent: { thread_spawn: { parent_thread_id: parentId } } };
+      const header = JSON.stringify({ type: "session_meta", payload: { id: child, source } });
+      writeFileSync(transcript, `${header}\n`);
+    }
+    writeHeader(parent);
+    const record = (id: string, eventName: "user-prompt-submit" | "stop" | "session-end") => {
+      const signal = recordLiveHookSignalV3({
+        coordRoot: root,
+        route,
+        eventName,
+        payload: { session_id: id, turn_id: "turn", transcript_path: transcript, raw: {} },
+        adapter: "codex",
+        instanceId: id,
+      });
+      expect(signal.state).toBe("recorded");
+    };
+    record(child, "user-prompt-submit");
+    record(child, "stop");
+    process.env.HARNERY_COORD_ROOT_OVERRIDE = root;
+    process.env.CODEX_SESSION_ID = parent;
+    process.env.CODEX_THREAD_ID = child;
+    writePidmapRow(root, process.pid, sibling, "codex");
+    return { parent, child, sibling, writeHeader, end: (id: string) => record(id, "session-end") };
+  }
+
+  test("a verified Codex child keeps its claims across parent termination and restart", () => {
+    const { child, parent, end } = nativeChild();
+    function checkChild() {
+      expect(resolveOwnerBySessionEnv(root)).toBe(child);
+      expect(resolveOwnerWithSource()).toEqual({ owner: child, source: "session_env" });
+      expect(resolveHookOwner({ payload: null, coordRoot: root })?.instance_id).toBe(child);
+      expect(evaluateCommit(root, { staged_paths: ["child.md"] })).toMatchObject({
+        instance_id: child,
+        allow: true,
+        rule: "commit.pass",
+      });
+    }
+    checkChild();
+    end(parent);
+    checkChild();
+    seedV3Session(root, parent, { claims: ["parent.md"] });
+    checkChild();
+    for (const staged of ["sibling.md", "parent.md"]) {
+      expect(evaluateCommit(root, { staged_paths: [staged] })).toMatchObject({
+        instance_id: child,
+        allow: false,
+        rule: "commit.conflict",
+      });
+    }
+  }, 30_000);
+
+  test("Codex child selection needs a live producer, exact lineage and no explicit override", () => {
+    const { child, parent, sibling, writeHeader, end } = nativeChild();
+    writeHeader(sibling);
+    expect(resolveOwnerBySessionEnv(root)).toBe(parent);
+    writeHeader(parent);
+    process.env.HARNERY_AGENT_COORD_SESSION_ID = sibling;
+    expect(resolveOwnerBySessionEnv(root)).toBe(sibling);
+    delete process.env.HARNERY_AGENT_COORD_SESSION_ID;
+    expect(resolveOwnerBySessionEnv(root)).toBe(child);
+    process.env.HARNERY_AGENT_COORD_OWNER = sibling;
+    expect(resolveOwnerWithSource()).toEqual({ owner: sibling, source: "env" });
+    delete process.env.HARNERY_AGENT_COORD_OWNER;
+    end(child);
+    expect(resolveOwnerBySessionEnv(root)).toBe(parent);
+  }, 30_000);
 
   test("Cursor conversation id env resolves and strips the Glass bc- prefix", () => {
     seedV3Session(root, "agent-cur", { sessionId: "sess-cur", adapter: "cursor" });
