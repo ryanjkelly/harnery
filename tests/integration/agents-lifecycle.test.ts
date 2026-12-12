@@ -388,6 +388,7 @@ describe("harn agents lifecycle on the V3 ledger", () => {
       harn(root, ["agents", "set-task", "Recovered focus", "--session-id", OWNER], {
         T3CODE_THREAD_ID: thread,
         HOME: home,
+        USERPROFILE: home,
       });
 
     const kept = "Agent Mavis - Earlier provider's work";

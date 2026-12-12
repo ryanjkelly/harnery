@@ -447,7 +447,7 @@ describe("admission jobs", () => {
     const { emit } = captureEmit();
     process.exitCode = undefined;
     await buildProgram(emit).parseAsync(
-      ["admission", "run", "--resource", "build", "--", "/bin/sh", "-c", "true\n# second line"],
+      ["admission", "run", "--resource", "build", "--", "node", "-e", "true\n// second line"],
       { from: "user" },
     );
     expect(process.exitCode ?? 0).toBe(0);
@@ -455,7 +455,7 @@ describe("admission jobs", () => {
     const hist = captureEmit();
     await buildProgram(hist.emit).parseAsync(["admission", "history", "--json"], { from: "user" });
     const payload = hist.data[0] as { groups: Array<{ label: string }> };
-    expect(payload.groups[0]?.label).toBe("/bin/sh -c true # second line");
+    expect(payload.groups[0]?.label).toBe("node -e true // second line");
     expect(payload.groups[0]?.label).not.toContain("\n");
   });
 });

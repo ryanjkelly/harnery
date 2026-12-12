@@ -198,7 +198,7 @@ function referenceOrder(root: string): {
         ? readdirSync(segments)
             .filter((name) => name.endsWith(".ndjson"))
             .sort()
-            .map((name) => `segments/${name}`)
+            .map((name) => join("segments", name))
         : []),
       ...(existsSync(join(epoch.dir, "active.ndjson")) ? ["active.ndjson"] : []),
     ];
@@ -253,7 +253,7 @@ describe("queryEventHistoryV3", () => {
     const root = historyRoot();
     const reference = referenceOrder(root);
     const scan = scanEventHistoryV3(root);
-    expect(reference.files[1]).toEqual(["segments/0001.ndjson", "active.ndjson"]);
+    expect(reference.files[1]).toEqual([join("segments", "0001.ndjson"), "active.ndjson"]);
     expect(scan.epochs.map((epoch) => epoch.files)).toEqual(reference.files);
     // Event type tells apart the rows that share a timestamp and id, so file order is checked too.
     expect(scan.rows.map((row) => `${row.event_id}|${row.event_type}`)).toEqual(reference.keys);
