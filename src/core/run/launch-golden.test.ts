@@ -17,17 +17,11 @@
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
+import { plantFakeCli } from "../../../tests/helpers/fake-cli.ts";
+import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import type { ScheduleLaunchRequest } from "../schedule/job-types.ts";
 import { launchScheduledJob } from "../schedule/launch.ts";
 import { createSemanticAdapters } from "../semantic/adapters.ts";
@@ -56,7 +50,10 @@ let savedEnv: Record<string, string | undefined>;
 function fakeEnv(): Record<string, string> {
   return {
     HOME: "/home/tester",
-    PATH: `${binDir}:/usr/bin:/bin`,
+    PATH: binDir,
+    // Windows tmpdir() falls back to %SystemRoot% when TMP and TEMP are absent.
+    // The fixture deliberately clears all three, so give it its own scratch space.
+    ...(process.platform === "win32" ? { TMP: root } : {}),
     CLAUDE_CODE_ENTRYPOINT: "cli",
     CLAUDECODE: "1",
     CLAUDE_CONFIG_DIR: "/home/tester/.claude-second",
@@ -87,20 +84,26 @@ function restoreEnv(): void {
   for (const [k, v] of Object.entries(savedEnv)) if (v !== undefined) process.env[k] = v;
 }
 
-/** A shell script that records argv (NUL-separated) and env, then prints a minimal valid reply. */
-function fakeBinScript(): string {
-  return `#!/bin/sh
-f="${captureDir}/$$.\${0##*/}"
-: > "$f.argv"
-for a in "$@"; do printf '%s\\0' "$a" >> "$f.argv"; done
-env -0 > "$f.env"
-case "\${0##*/}" in
-  claude) printf '%s' '{"type":"result","is_error":false,"result":"[]"}' ;;
-  codex) prev=""; for a in "$@"; do if [ "$prev" = "--output-last-message" ]; then printf '[]' > "$a"; fi; prev="$a"; done ;;
-  cursor-agent) printf '[]' ;;
-  agy) printf '%s' '{"status":"SUCCESS","response":"[]"}' ;;
-  opencode) printf '%s\\n' '{"type":"text","part":{"text":"[]"}}' ;;
-esac
+/** Record the actual child argv and environment before replying as the selected CLI. */
+function fakeBinScript(name: (typeof FAKE_BINS)[number]): string {
+  return `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const name = ${JSON.stringify(name)};
+const args = process.argv.slice(2);
+const file = join(${JSON.stringify(captureDir)}, process.pid + "." + name + ".json");
+writeFileSync(file, JSON.stringify({ argv: [name, ...args], env: process.env }));
+switch (name) {
+  case "claude": console.log('{"type":"result","is_error":false,"result":"[]"}'); break;
+  case "codex": {
+    const index = args.indexOf("--output-last-message");
+    if (index >= 0) writeFileSync(args[index + 1], "[]");
+    break;
+  }
+  case "cursor-agent": console.log("[]"); break;
+  case "agy": console.log('{"status":"SUCCESS","response":"[]"}'); break;
+  case "opencode": console.log('{"type":"text","part":{"text":"[]"}}'); break;
+}
 `;
 }
 
@@ -111,19 +114,15 @@ beforeAll(() => {
   captureDir = join(root, "capture");
   workDir = join(root, "work");
   for (const d of [binDir, captureDir, workDir]) mkdirSync(d, { recursive: true });
-  const script = fakeBinScript();
-  for (const name of FAKE_BINS) {
-    writeFileSync(join(binDir, name), script);
-    chmodSync(join(binDir, name), 0o755);
-  }
+  for (const name of FAKE_BINS) plantFakeCli(binDir, name, fakeBinScript(name));
 });
 
 afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
+  removeDir(root);
 });
 
 beforeEach(() => {
-  rmSync(captureDir, { recursive: true, force: true });
+  removeDir(captureDir);
   mkdirSync(captureDir, { recursive: true });
   installEnv();
 });
@@ -143,19 +142,15 @@ const SECRET = /(?:^|_)(?:API_?KEY|TOKEN|SECRET|PASSWORD|COOKIE|CREDENTIALS?)(?:
 const SHELL_ADDED = new Set(["PWD", "OLDPWD", "SHLVL", "_"]);
 
 function normalizeText(s: string): string {
+  const tempPrefix = escapeRe(tmpdir() + sep);
   return s
     .split(binDir)
     .join("<bin>")
     .split(workDir)
     .join("<work>")
-    .replace(
-      new RegExp(`${escapeRe(tmpdir())}/(harnery-codex)-\\d+-[0-9a-f]{8}\\.txt`, "g"),
-      "<tmp:$1>.txt",
-    )
-    .replace(
-      new RegExp(`${escapeRe(tmpdir())}/([a-z]+(?:-[a-z]+)*)-[A-Za-z0-9]{6}`, "g"),
-      "<tmp:$1>",
-    );
+    .replace(new RegExp(`${tempPrefix}(harnery-codex)-\\d+-[0-9a-f]{8}\\.txt`, "g"), "<tmp:$1>.txt")
+    .replace(new RegExp(`${tempPrefix}([a-z]+(?:-[a-z]+)*)-[A-Za-z0-9]{6}`, "g"), "<tmp:$1>")
+    .replace(/^<tmp:([^>]+)>\\/, "<tmp:$1>/");
 }
 
 function escapeRe(s: string): string {
@@ -190,22 +185,18 @@ interface Launch {
 
 /** Read every launch the fake binaries recorded since the last reset. */
 function captured(): Launch[] {
-  const argvFiles = readdirSync(captureDir)
-    .filter((f) => f.endsWith(".argv"))
-    .sort();
-  return argvFiles.map((f) => {
-    const base = f.slice(0, -".argv".length);
-    const bin = base.slice(base.indexOf(".") + 1);
-    const args = readFileSync(join(captureDir, f), "utf8").split("\0").slice(0, -1);
-    const env: Record<string, string> = {};
-    for (const entry of readFileSync(join(captureDir, `${base}.env`), "utf8").split("\0")) {
-      const eq = entry.indexOf("=");
-      if (eq <= 0) continue;
-      const k = entry.slice(0, eq);
-      if (!SHELL_ADDED.has(k)) env[k] = entry.slice(eq + 1);
-    }
-    return { argv: normalizeArgv([bin, ...args]), env: envShape(env) };
-  });
+  return readdirSync(captureDir)
+    .filter((file) => file.endsWith(".json"))
+    .sort()
+    .map((file) => {
+      const { argv, env }: { argv: string[]; env: Record<string, string> } = JSON.parse(
+        readFileSync(join(captureDir, file), "utf8"),
+      );
+      for (const key of SHELL_ADDED) delete env[key];
+      // Only the Windows harness's injected scratch path is outside the shared snapshot.
+      if (process.platform === "win32" && env.TMP === root) delete env.TMP;
+      return { argv: normalizeArgv(argv), env: envShape(env) };
+    });
 }
 
 function onlyLaunch(): Launch {
