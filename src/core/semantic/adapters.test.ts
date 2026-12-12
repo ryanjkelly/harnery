@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { plantFakeCli } from "../../../tests/helpers/fake-cli.ts";
+import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import type { CliReply, RawRun } from "../../lib/agent-launch/index.ts";
 import {
   createSemanticAdapters,
@@ -176,35 +178,47 @@ describe("semantic reader process", () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "semantic-adapter-"));
     savedPath = process.env.PATH;
-    process.env.PATH = `${dir}:/usr/bin:/bin`;
+    // Only the POSIX watchdog needs sh and sleep on PATH.
+    process.env.PATH = process.platform === "win32" ? dir : `${dir}:/usr/bin:/bin`;
   });
 
   afterEach(() => {
-    process.env.PATH = savedPath;
-    rmSync(dir, { recursive: true, force: true });
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    removeDir(dir);
   });
-
-  function fakeBin(name: string, body: string): void {
-    writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
-    chmodSync(join(dir, name), 0o755);
-  }
 
   test("a timeout stops the reader and everything it started", async () => {
     const marker = join(dir, "grandchild-ran");
-    fakeBin("claude", `(sleep 2; touch "${marker}") &\nsleep 30`);
+    const ready = join(dir, "grandchild-started");
+    const grandchild = `
+      import { writeFileSync } from "node:fs";
+      writeFileSync(${JSON.stringify(ready)}, "started");
+      await Bun.sleep(2_000);
+      writeFileSync(${JSON.stringify(marker)}, "survived");
+    `;
+    plantFakeCli(
+      dir,
+      "claude",
+      `Bun.spawn([${JSON.stringify(process.execPath)}, "-e", ${JSON.stringify(grandchild)}]);
+       await Bun.sleep(30_000);`,
+    );
     const started = Date.now();
-    const result = await createSemanticAdapters()["claude-code"].invoke("p", 300);
+    const result = await createSemanticAdapters()["claude-code"].invoke("p", 1_000);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason_code).toBe("model_unavailable");
     expect(Date.now() - started).toBeLessThan(10_000);
+    expect(existsSync(ready)).toBe(true);
     await Bun.sleep(2_500);
-    expect(() => readFileSync(marker)).toThrow();
+    expect(existsSync(marker)).toBe(false);
   }, 20_000);
 
   test("Antigravity answers after a notice line on stdout", async () => {
-    fakeBin(
+    plantFakeCli(
+      dir,
       "agy",
-      `echo "error: a notice ahead of the envelope"\necho '{"status":"SUCCESS","structured_output":{"schema_version":2}}'`,
+      `console.log("error: a notice ahead of the envelope");
+       console.log(JSON.stringify({ status: "SUCCESS", structured_output: { schema_version: 2 } }));`,
     );
     const result = await createSemanticAdapters().antigravity.invoke("p", 5_000);
     expect(result.ok).toBe(true);
@@ -212,7 +226,11 @@ describe("semantic reader process", () => {
   });
 
   test("a reader that reports a sign-in failure is authentication_unavailable", async () => {
-    fakeBin("claude", `echo "Not logged in: please run /login" >&2\nexit 1`);
+    plantFakeCli(
+      dir,
+      "claude",
+      `console.error("Not logged in: please run /login"); process.exit(1);`,
+    );
     const result = await createSemanticAdapters()["claude-code"].invoke("p", 5_000);
     expect(result).toMatchObject({ ok: false, reason_code: "authentication_unavailable" });
   });
