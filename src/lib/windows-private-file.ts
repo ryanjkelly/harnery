@@ -68,18 +68,20 @@ Write-Output "private"
 export function createPrivateWindowsPath(path: string, bytes?: Buffer): void {
   const root = process.env.SystemRoot;
   if (process.platform !== "win32" || !root) throw new Error("Windows system root unavailable");
+  const env: Record<string, string> = {
+    SystemRoot: root,
+    PRIVATE_PATH: resolve(path),
+    PRIVATE_KIND: bytes ? "file" : "directory",
+    PRIVATE_LENGTH: String(bytes?.length ?? 0),
+  };
   const result = spawnSync(
     join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoProfile", "-NonInteractive", "-Command", CREATE_PRIVATE],
     {
       windowsHide: true,
       timeout: 15_000,
-      env: {
-        SystemRoot: root,
-        PRIVATE_PATH: resolve(path),
-        PRIVATE_KIND: bytes ? "file" : "directory",
-        PRIVATE_LENGTH: String(bytes?.length ?? 0),
-      },
+      // Host apps may require extra ProcessEnv fields that this child must not inherit.
+      env: env as NodeJS.ProcessEnv,
       input: bytes ?? Buffer.alloc(0),
     },
   );
