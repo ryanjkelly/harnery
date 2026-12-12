@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initializeV3Fixture, seedV3Session } from "../../../../tests/helpers/event-v3-runtime.ts";
 import { removeDir } from "../../../../tests/helpers/remove-dir.ts";
-import { checkWiring, renderSessionContext } from "./session-context.ts";
 import { renderPromptContext } from "./prompt-context.ts";
+import { checkWiring, renderSessionContext } from "./session-context.ts";
 
 let root: string;
 

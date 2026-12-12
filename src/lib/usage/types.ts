@@ -10,7 +10,6 @@
  * them and every launcher honours the same hit.
  */
 
-
 /**
  * The tools whose usage Harnery reads. `devtools-accounts.ts` re-exports this
  * as `DevtoolName`; it lives here so the usage record has no import that pulls

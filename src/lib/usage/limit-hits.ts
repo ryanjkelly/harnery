@@ -19,9 +19,8 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { UsageTool as DevtoolName } from "./types.ts";
 import { isLimitPool, limitPoolFor, poolBlockedBy } from "./pools.ts";
-import type { LimitHit, LimitPool } from "./types.ts";
+import type { UsageTool as DevtoolName, LimitHit, LimitPool } from "./types.ts";
 
 export { isUsageLimitText, parseLimitNotice, parseLimitResetAt } from "./notice.ts";
 
