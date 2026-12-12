@@ -26,7 +26,8 @@ export function expectPathPermissions(...entries: [path: string, mode: 0o600 | 0
         [IO.File]::GetAccessControl($path)
       }
       $rules = $acl.GetAccessRules($true, $true, $sid)
-      if ($acl.GetOwner($sid) -ne $me -or $rules.Count -ne 1 -or
+      if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid) -ne $me -or
+          $rules.Count -ne 1 -or $rules[0].IsInherited -or
           $rules[0].IdentityReference -ne $me -or $rules[0].AccessControlType -ne "Allow" -or
           $rules[0].FileSystemRights -ne "FullControl") {
         throw "Expected owner-only access at $path"

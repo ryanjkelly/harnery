@@ -24,6 +24,7 @@
  * without a shell. Toolkit tier: `node:*` only, never the coordination core.
  */
 
+import { randomUUID } from "node:crypto";
 import {
   accessSync,
   chmodSync,
@@ -40,7 +41,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createPrivateWindowsPath } from "../windows-private-file.ts";
+import { createPrivateWindowsPath, createPrivateWindowsTree } from "../windows-private-file.ts";
 import type { AgentCli } from "./types.ts";
 
 type EnvSource = Readonly<Record<string, string | undefined>>;
@@ -189,7 +190,13 @@ export function accountLaunchEnv(
   const base = agentHomeBase(opts.env);
   ensureBase(base);
   sweepStaleAgentHomes({ maxAgeMs: opts.maxAgeMs, env: opts.env });
-  const home = mkdtempSync(join(base, "run-"));
+  const folders = [".gemini", "antigravity-cli"];
+  const home =
+    process.platform === "win32"
+      ? join(base, `run-${randomUUID()}`)
+      : mkdtempSync(join(base, "run-"));
+  // Arm cleanup only after exclusive creation. A collision must never adopt another run.
+  if (process.platform === "win32") createPrivateWindowsTree(home, folders);
   const remove = () => {
     try {
       rmSync(home, { recursive: true, force: true });
@@ -198,8 +205,8 @@ export function accountLaunchEnv(
     }
   };
   try {
-    const dst = join(home, ".gemini", "antigravity-cli", TOKEN_FILE);
-    mkdirSync(dirname(dst), { recursive: true, mode: 0o700 });
+    const dst = join(home, ...folders, TOKEN_FILE);
+    if (process.platform !== "win32") mkdirSync(dirname(dst), { recursive: true, mode: 0o700 });
     copySignInToken(src, dst);
   } catch (err) {
     remove();

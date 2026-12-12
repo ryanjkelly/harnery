@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { join, resolve } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 // Node's mode and chmod cannot set a Windows DACL. The .NET Framework
 // constructors accept it at creation, so no file ever contains private bytes
@@ -28,16 +29,30 @@ function Assert-Private($acl) {
   $rules = $acl.GetAccessRules($true, $true, $sid)
   if (!$acl.AreAccessRulesProtected -or $acl.GetOwner($sid) -ne $me -or
       $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $me -or
-      $rules[0].AccessControlType -ne "Allow" -or
+      $rules[0].IsInherited -or $rules[0].AccessControlType -ne "Allow" -or
+      $rules[0].FileSystemRights -ne "FullControl" -or
       $rules[0].InheritanceFlags -ne $inherit -or $rules[0].PropagationFlags -ne "None") {
     throw "Could not establish owner-only access"
   }
 }
 
-if ($directory) {
+function New-PrivateDirectory($path) {
   $dir = [IO.Directory]::CreateDirectory($path, $security)
   if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing reparse point" }
   Assert-Private $dir.GetAccessControl()
+}
+
+if ($directory) {
+  New-PrivateDirectory $path
+  if ($env:PRIVATE_DESTINATION) {
+    $child = $path
+    foreach ($name in $env:PRIVATE_CHILDREN.Split([char]10)) {
+      $child = [IO.Path]::Combine($child, $name)
+      New-PrivateDirectory $child
+    }
+    # Move fails if the destination exists. CreateDirectory alone would adopt it.
+    [IO.Directory]::Move($path, $env:PRIVATE_DESTINATION)
+  }
 } else {
   # Check input length before reserving the name. Never delete a path on a failed create.
   $data = [IO.MemoryStream]::new()
@@ -68,6 +83,29 @@ if ($directory) {
 
 /** Without bytes, create or verify a private directory. Files are always new. */
 export function createPrivateWindowsPath(path: string, bytes?: Buffer): void {
+  createPrivatePath(path, bytes);
+}
+
+/** Install a fresh directory and its nested folders under a verified private parent. */
+export function createPrivateWindowsTree(path: string, children: string[]): void {
+  if (!children.length || children.some((name) => !/^[\w.-]+$/.test(name) || /^\.+$/.test(name))) {
+    throw new Error("Expected nested folder names");
+  }
+  // Only the empty staging container can inherit a group owner on elevated Windows.
+  // Create each real directory with an explicit owner before moving the tree into place.
+  const stage = mkdtempSync(join(dirname(path), ".create-"));
+  try {
+    createPrivatePath(join(stage, "root"), undefined, { destination: resolve(path), children });
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+function createPrivatePath(
+  path: string,
+  bytes?: Buffer,
+  tree?: { destination: string; children: string[] },
+): void {
   const root = process.env.SystemRoot;
   if (process.platform !== "win32" || !root) throw new Error("Windows system root unavailable");
   const env: Record<string, string> = {
@@ -76,6 +114,10 @@ export function createPrivateWindowsPath(path: string, bytes?: Buffer): void {
     PRIVATE_KIND: bytes ? "file" : "directory",
     PRIVATE_LENGTH: String(bytes?.length ?? 0),
   };
+  if (tree) {
+    env.PRIVATE_DESTINATION = tree.destination;
+    env.PRIVATE_CHILDREN = tree.children.join("\n");
+  }
   const result = spawnSync(
     join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
     ["-NoProfile", "-NonInteractive", "-Command", CREATE_PRIVATE],

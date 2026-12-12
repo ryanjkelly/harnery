@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -13,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expectPathPermissions, makeFixtureParent } from "../../../tests/helpers/private-path.ts";
 import { restoreProcessEnv } from "../../../tests/helpers/restore-env.ts";
+import { createPrivateWindowsTree } from "../windows-private-file.ts";
 import {
   accountLaunchEnv,
   agentHomeBase,
@@ -209,6 +211,23 @@ describe("sweepStaleAgentHomes", () => {
 });
 
 describe("agentHomeBase", () => {
+  test.if(process.platform === "win32")(
+    "a run folder collision never adopts or removes an existing private tree",
+    () => {
+      const base = agentHomeBase(runtimeEnv());
+      makeFixtureParent(base, false);
+      const home = join(base, "run-existing");
+      const folders = [".gemini", "antigravity-cli"];
+      createPrivateWindowsTree(home, folders);
+      const marker = join(home, ...folders, "marker");
+      writeFileSync(marker, "original");
+      expect(() => createPrivateWindowsTree(home, ["other"])).toThrow(/owner-only Windows access/);
+      expect(readFileSync(marker, "utf8")).toBe("original");
+      expect(readdirSync(home)).toEqual([".gemini"]);
+      expect(readdirSync(base)).toEqual(["run-existing"]);
+    },
+  );
+
   test.if(process.platform === "win32")(
     "refuses an existing shared base before sweeping it",
     () => {
