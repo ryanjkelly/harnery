@@ -4,18 +4,21 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
   parsePidmapRowPlatform,
   pidStartToken,
+  resolveOwnerAcrossRoots,
   resolveOwnerBySessionEnv,
   resolveOwnerWithSource,
   resolveSingleActiveOwner,
   sessionIdentityFromEnv,
 } from "../../src/core/agents/coord-client.ts";
 import { evaluateCommit } from "../../src/core/agents/rules/commit-conflict.ts";
+import { readLiveCoordinationRow } from "../../src/core/agents/state/live-coordination-view.ts";
 import { ensureLiveCoordinationHeartbeat } from "../../src/core/agents/state/live-coordination-writer.ts";
 import { writePidmapRow } from "../../src/core/agents/state/pidmap.ts";
 import { processStartToken } from "../../src/core/agents/state/proc-start.ts";
@@ -397,6 +400,16 @@ describe("resolveOwnerBySessionEnv (adapter session id → live V3 producer)", (
     process.env.CODEX_SESSION_ID = parent;
     process.env.CODEX_THREAD_ID = child;
     expect(resolveOwnerWithSource()).toEqual({ owner: child, source: "session_env" });
+    expect(
+      recordLiveDelegatedChildSessionV3({
+        coordRoot: root,
+        route,
+        parentEvent: start.event,
+        payload,
+        adapter,
+      }).state,
+    ).toBe("already_started");
+    expect(resolveOwnerWithSource()).toEqual({ owner: child, source: "session_env" });
     expect(evaluateCommit(root, { staged_paths: ["unrelated.md"] })).toMatchObject({
       instance_id: child,
       allow: false,
@@ -426,7 +439,7 @@ describe("resolveOwnerBySessionEnv (adapter session id → live V3 producer)", (
     const parent = crypto.randomUUID();
     const child = crypto.randomUUID();
     const sibling = crypto.randomUUID();
-    seedV3Session(root, parent, { claims: ["parent.md"] });
+    seedV3Session(root, parent, { task: "Parent focus", claims: ["parent.md"] });
     seedV3Session(root, child, { claims: ["child.md"] });
     seedV3Session(root, sibling, { claims: ["sibling.md"] });
     const route = resolveLiveEventLedgerRouteV3(root);
@@ -497,6 +510,43 @@ describe("resolveOwnerBySessionEnv (adapter session id → live V3 producer)", (
     expect(resolveOwnerWithSource()).toEqual({ owner: sibling, source: "env" });
     delete process.env.HARNERY_AGENT_COORD_OWNER;
     end(child);
+    expect(resolveOwnerBySessionEnv(root)).toBeNull();
+    writeHeader(sibling);
+    expect(resolveOwnerBySessionEnv(root)).toBe(parent);
+  }, 30_000);
+
+  test("a verified ended Codex child cannot register or write as its parent on follow-up", () => {
+    const { parent, child, sibling, end } = nativeChild();
+    end(child);
+    end(sibling);
+    writePidmapRow(root, process.pid, parent, "codex");
+    expect(resolveSingleActiveOwner(root)).toBe(parent);
+    const cli = path.resolve(import.meta.dir, "../../src/cli.ts");
+    for (const args of [
+      ["set-task", "Child follow-up"],
+      ["release-claim", "--all"],
+    ]) {
+      const result = spawnSync(process.execPath, [cli, "agents", ...args], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, HARNERY_COORD_ROOT_OVERRIDE: root },
+      });
+      expect(result.status).toBe(1);
+      expect(result.stdout + result.stderr).toContain("fresh delegation");
+    }
+    expect(resolveOwnerWithSource().owner).toBeNull();
+    expect(resolveOwnerAcrossRoots(root).owner).toBeNull();
+    expect(resolveHookOwner({ payload: null, coordRoot: root })).toBeNull();
+    expect(sessionIdentityFromEnv()).toBeNull();
+    expect(readLiveCoordinationRow(root, child)).toBeNull();
+    expect(readLiveCoordinationRow(root, parent)).toMatchObject({
+      task: "Parent focus",
+      files_touched: ["parent.md"],
+    });
+    // A nested Claude shell has its own verified process identity.
+    writePidmapRow(root, process.pid, "inner-agent", "claude-code");
+    expect(resolveOwnerWithSource()).toEqual({ owner: "inner-agent", source: "pidmap" });
+    process.env.CODEX_THREAD_ID = crypto.randomUUID();
     expect(resolveOwnerBySessionEnv(root)).toBe(parent);
   }, 30_000);
 

@@ -193,7 +193,8 @@ function ancestorCoordRoots(start: string): string[] {
  * report another agent's name and task as its own.
  */
 export function rootKnowsSession(root: string): boolean {
-  if (resolveOwnerBySessionEnv(root)) return true;
+  // A verified ended child must stay in the root that recorded it.
+  if (resolveOwnerBySessionEnvDetailed(root)) return true;
   return resolveOwnerByPidmap(root).owner !== null;
 }
 
@@ -543,11 +544,11 @@ export function resolveOwnerAcrossRoots(start: string = process.cwd()): {
   if (envOwner && !bridge) return { owner: envOwner, root: current, source: "env" };
   if (current) {
     const here = resolveOwnerInRoot(current, { singleton: false });
-    if (here.owner) return { ...here, root: current };
+    if (here.owner || here.source === "session_env") return { ...here, root: current };
   }
   for (const candidate of sessionHomeCandidates(current, start)) {
     const there = resolveOwnerInRoot(candidate, { singleton: false });
-    if (there.owner) return { ...there, root: candidate };
+    if (there.owner || there.source === "session_env") return { ...there, root: candidate };
   }
   if (current && existsSync(resolve(current, ".harnery", "pid-map"))) {
     const singleton = resolveSingleActiveOwner(current);
@@ -669,7 +670,6 @@ const SESSION_ID_ENV_VARS = [
   "ANTIGRAVITY_CONVERSATION_ID",
 ] as const;
 
-/** Read normalized candidates from the first non-empty adapter session-id env var. */
 /**
  * First adapter/bridge-stamped session id from the environment, WITHOUT the
  * live-heartbeat validation resolveOwnerBySessionEnv applies. A fresh session
@@ -679,16 +679,26 @@ const SESSION_ID_ENV_VARS = [
  * `--session-id` argument, because the adapter or connector stamped it.
  */
 export function sessionIdentityFromEnv(): string | null {
-  return sessionIdsFromEnv()[0] ?? null;
+  const first = sessionIdFromEnv();
+  // A registration fallback must never turn an ended child's inherited
+  // session id back into authority to change its parent's task or claims.
+  const thread = process.env.CODEX_THREAD_ID?.trim();
+  if (thread && first === process.env.CODEX_SESSION_ID?.trim() && first !== thread) {
+    const root = monorepoRoot();
+    if (root) return sessionIdsFromEnv(root)?.[0] ?? null;
+  }
+  return first;
 }
 
-function sessionIdsFromEnv(root?: string): string[] {
+// [] means no environment hint. null means a verified terminal child:
+// do not try PID, singleton, or raw session-id fallback.
+function sessionIdsFromEnv(root?: string): string[] | null {
   for (const key of SESSION_ID_ENV_VARS) {
     const v = process.env[key]?.trim();
     if (!v) continue;
     if (root && key === "CODEX_SESSION_ID") {
       const child = verifiedCodexChildThread(root, v);
-      if (child) return [child];
+      if (child) return child.terminal ? null : [child.thread];
     }
     if (key === "CURSOR_CONVERSATION_ID" && v.startsWith("bc-") && v.length > 3) {
       return [v.slice(3), v];
@@ -700,16 +710,20 @@ function sessionIdsFromEnv(root?: string): string[] {
 
 // A native Codex child can inherit its parent's CODEX_SESSION_ID while the
 // shell carries its own CODEX_THREAD_ID. Only disambiguate those two hints
-// for a live child with evidence of its exact parent. This never groups
-// their claims.
-function verifiedCodexChildThread(root: string, session: string): string | null {
+// with evidence of the exact parent. A completed child still identifies
+// whose session it inherited, but cannot authorize a new generation.
+function verifiedCodexChildThread(
+  root: string,
+  session: string,
+): { thread: string; terminal: boolean } | null {
   const thread = process.env.CODEX_THREAD_ID?.trim();
   if (!thread || thread === session || process.env.HARNERY_AGENT_COORD_BRIDGE?.trim()) return null;
   if (!adapterCandidatesFromEnv().includes("codex")) return null;
   const child = readHookProducerStateV3(root, "codex", thread);
   const transcript = child?.runtime_transcript_path;
-  if (!child || child.terminal || !child.started_event_id) return null;
+  if (!child?.started_event_id) return null;
   if (!transcript) {
+    if (child.terminal) return null;
     // The first shell runs before the post-tool hook caches the rollout.
     // The parent already committed a delegation for this exact generation.
     // A restarted child with the same native ID must not inherit that link.
@@ -718,7 +732,7 @@ function verifiedCodexChildThread(root: string, session: string): string | null 
     return parent.delegations.some(
       (link) => link.open_event_id && link.child_generation_id === child.generation_id,
     )
-      ? thread
+      ? { thread, terminal: false }
       : null;
   }
   // A shell lookup must not scan the user's transcript directories.
@@ -726,12 +740,14 @@ function verifiedCodexChildThread(root: string, session: string): string | null 
     { adapter: "codex", native_session_id: thread },
     { discoverTranscript: () => transcript },
   );
-  return parent.state === "observed" && parent.parent_session_id === session ? thread : null;
+  return parent.state === "observed" && parent.parent_session_id === session
+    ? { thread, terminal: child.terminal }
+    : null;
 }
 
 /** Read the first non-empty adapter session-id env var, or null. */
 function sessionIdFromEnv(): string | null {
-  return sessionIdsFromEnv()[0] ?? null;
+  return sessionIdsFromEnv()?.[0] ?? null;
 }
 
 /**
@@ -771,12 +787,14 @@ export function resolveOwnerBySessionEnv(root: string): string | null {
  * joined. The caller uses the adapter to tell a same-adapter conflict (the env
  * var is stamped fresh per tool call and outranks a possibly-lagging pid-map
  * row) from a cross-adapter one (the var is inherited context from an outer
- * session and the verified row wins).
+ * session and the verified row wins). An explicit null owner means the
+ * adapter is known but the delegated generation has ended.
  */
 export function resolveOwnerBySessionEnvDetailed(
   root: string,
-): { owner: string; adapters: string[] } | null {
+): { owner: string | null; adapters: string[] } | null {
   const sessionIds = sessionIdsFromEnv(root);
+  if (sessionIds === null) return { owner: null, adapters: ["codex"] };
   if (sessionIds.length === 0) return null;
   const adapters = adapterCandidatesFromEnv();
   const matches = new Map<string, Set<string>>();

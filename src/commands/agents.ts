@@ -63,6 +63,7 @@ import {
   resolveOwner,
   resolveOwnerAcrossRoots,
   resolveOwnerBySessionEnv,
+  resolveOwnerBySessionEnvDetailed,
   resolveOwnerWithSource,
   sessionIdentityFromEnv,
 } from "../core/agents/index.ts";
@@ -1863,6 +1864,13 @@ function sessionResolutionFailure(
   root: string,
   fallbackMessage: string,
 ): { code: string; message: string } {
+  if (resolveOwnerBySessionEnvDetailed(root)?.owner === null) {
+    return {
+      code: "ended_codex_child",
+      message:
+        "This Codex child has ended. Start a fresh delegation before changing its task or claims.",
+    };
+  }
   if (!sessionIdentityFromEnv()) return { code: "no_pidmap_entry", message: fallbackMessage };
   const control = readEventV3ControlState(root);
   if (control.state !== "candidate" && control.state !== "active") {
