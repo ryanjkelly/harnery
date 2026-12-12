@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { resolve } from "node:path";
 import {
   accountIdForStore,
   CURSOR_API_WINDOW,
@@ -115,10 +116,10 @@ describe("accountIdForStore", () => {
 
   test("falls back to the absolute folder, never a ~ form", () => {
     expect(accountIdForStore("claude-code", "~/.claude-c", accounts, home)).toBe(
-      "claude-code:dir:/home/tester/.claude-c",
+      `claude-code:dir:${resolve(home, ".claude-c")}`,
     );
     expect(accountIdForStore("codex", "~/.codex", accounts, home)).toBe(
-      "codex:dir:/home/tester/.codex",
+      `codex:dir:${resolve(home, ".codex")}`,
     );
   });
 });

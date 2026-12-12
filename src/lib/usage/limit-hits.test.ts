@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, normalize } from "node:path";
 import {
   activeLimitHits,
   blockingLimitHit,
@@ -43,7 +43,7 @@ function hit(over: Partial<LimitHit> = {}): LimitHit {
 
 describe("limit-hits record", () => {
   test("path sits under the devtools cache", () => {
-    expect(limitHitsPath("/h")).toBe("/h/.cache/harnery/devtools/limit-hits.jsonl");
+    expect(limitHitsPath("/h")).toBe(normalize("/h/.cache/harnery/devtools/limit-hits.jsonl"));
   });
 
   test("records and reads back, skipping bad lines", () => {

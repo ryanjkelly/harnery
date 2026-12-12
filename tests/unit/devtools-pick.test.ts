@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { normalize } from "node:path";
 import { Command } from "commander";
 import type { EmitContext } from "../../src/commander.ts";
 import {
@@ -180,7 +181,7 @@ describe("devtools pick", () => {
 
   test("sessionHomeFor only claims an account inside that family's agent", () => {
     expect(sessionHomeFor("claude", { CLAUDE_CONFIG_DIR: "/x" }, "/h")).toBe("/x");
-    expect(sessionHomeFor("claude", { CLAUDECODE: "1" }, "/h")).toBe("/h/.claude");
+    expect(sessionHomeFor("claude", { CLAUDECODE: "1" }, "/h")).toBe(normalize("/h/.claude"));
     expect(sessionHomeFor("claude", {}, "/h")).toBeNull();
     expect(sessionHomeFor("codex", { CODEX_HOME: "/c" }, "/h")).toBe("/c");
     expect(sessionHomeFor("gemini", {}, "/h")).toBeNull();
