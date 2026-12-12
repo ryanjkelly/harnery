@@ -82,6 +82,7 @@ export function scheduleCommandHeadline(command: ScheduleCommand): string {
 /** "codex agent (gpt-5, medium)"; adapter defaults are named as such. */
 export function describeScheduleAgent(agent: ScheduleAgent): string {
   const parts = [agent.model ?? "default model", agent.effort ?? "default effort"];
+  if (agent.project_docs === false) parts.push("project instructions skipped");
   return `${agent.adapter} agent (${parts.join(", ")})`;
 }
 

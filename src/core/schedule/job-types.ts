@@ -91,6 +91,8 @@ export interface ScheduleJobAgent {
   adapter: string;
   model?: string;
   effort?: string;
+  /** Set false for a self-contained Codex judge. Defaults to loading project instructions. */
+  project_docs?: boolean;
   prompt: string;
 }
 
@@ -320,10 +322,14 @@ function checkGather(c: ScheduleFieldChecker, value: unknown, path: string): voi
 function checkAgent(c: ScheduleFieldChecker, value: unknown, path: string): void {
   const a = c.object(value, path);
   if (!a) return;
-  c.onlyKeys(a, ["adapter", "model", "effort", "prompt"], path);
+  c.onlyKeys(a, ["adapter", "model", "effort", "project_docs", "prompt"], path);
   c.string(a.adapter, `${path}.adapter`);
   c.string(a.model, `${path}.model`, { optional: true });
   c.string(a.effort, `${path}.effort`, { optional: true });
+  c.boolean(a.project_docs, `${path}.project_docs`, { optional: true });
+  if (a.project_docs !== undefined && a.adapter !== "codex") {
+    c.fail(`${path}.project_docs`, "is supported only for the codex adapter");
+  }
   c.string(a.prompt, `${path}.prompt`);
 }
 
@@ -431,7 +437,13 @@ export interface ScheduleJobExecutionFields {
     env: string[];
     executable: string;
   }[];
-  agent: { adapter: string; model: string | null; effort: string | null; prompt: string } | null;
+  agent: {
+    adapter: string;
+    model: string | null;
+    effort: string | null;
+    project_docs?: boolean;
+    prompt: string;
+  } | null;
   trigger: ScheduleJobTrigger;
   zone: string;
   host: string;
@@ -469,6 +481,8 @@ export function scheduleJobExecutionFields(
           adapter: job.agent.adapter,
           model: job.agent.model ?? null,
           effort: job.agent.effort ?? null,
+          // Keep the original hash for every job using the default.
+          ...(job.agent.project_docs === false ? { project_docs: false } : {}),
           prompt: job.agent.prompt,
         }
       : null,

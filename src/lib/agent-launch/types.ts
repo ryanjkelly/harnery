@@ -98,6 +98,8 @@ export interface LaunchRequest {
   maxTurns?: number;
   /** `tool-restricted` or `os-sandbox` read-only, as the CLI supports. */
   readOnly?: boolean;
+  /** Skip Codex project instructions for a read-only judge. */
+  projectDocs?: false;
   /** No tools, no settings sources, no session persistence (critique, semantic). */
   lean?: boolean;
   /** Claude Code MCP servers; `"none"` unless asked. */

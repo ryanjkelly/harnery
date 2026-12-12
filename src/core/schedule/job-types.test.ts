@@ -204,6 +204,25 @@ describe("execution hash", () => {
     expect(hashScheduleJob(reordered, RESOLVED)).toBe(hashScheduleJob(job(), RESOLVED));
   });
 
+  test("only opting out of project instructions changes a Codex enrollment", () => {
+    const base = job();
+    const agent = base.agent!;
+    const pinned = scheduleJobExecutionFields(base, RESOLVED);
+    expect(pinned.agent).not.toHaveProperty("project_docs");
+    expect(
+      scheduleJobExecutionFields(job({ agent: { ...agent, project_docs: true } }), RESOLVED),
+    ).toEqual(pinned);
+    const skip = job({ agent: { ...agent, project_docs: false } });
+    expect(errorsOf(skip)).toEqual([]);
+    expect(hashScheduleJob(skip, RESOLVED)).not.toBe(hashScheduleJob(base, RESOLVED));
+    expect(errorsOf({ ...base, agent: { ...agent, project_docs: "false" } }).join()).toContain(
+      "project_docs",
+    );
+    expect(
+      errorsOf(job({ agent: { ...agent, adapter: "other", project_docs: false } })).join(),
+    ).toContain("only for the codex adapter");
+  });
+
   test("each execution field changes it", () => {
     const h = hashScheduleJob(job(), RESOLVED);
     const variants: ScheduleJob[] = [

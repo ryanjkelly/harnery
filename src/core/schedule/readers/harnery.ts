@@ -138,6 +138,7 @@ function jobRecord(ctx: ScheduleReadContext, job: ScheduleJob): ScheduleRecord {
           adapter: job.agent.adapter,
           model: job.agent.model ?? null,
           effort: job.agent.effort ?? null,
+          ...(job.agent.project_docs === false ? { project_docs: false } : {}),
           prompt: job.agent.prompt,
         }
       : null,

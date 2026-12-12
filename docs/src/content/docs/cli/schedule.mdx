@@ -193,6 +193,7 @@ it does not run until [`enroll`](#enroll).
 | `--adapter <id>` | The adapter of the judge agent. |
 | `--model <model>` | The judge's model. |
 | `--effort <level>` | The judge's reasoning effort. |
+| `--skip-project-docs` | Set `agent.project_docs` to `false` for a self-contained Codex judge. Omit this flag when the judge needs repository instructions. |
 | `--prompt <text>` | The judge's prompt. |
 | `--prompt-file <file>` | Read the judge's prompt from a file. Not with `--prompt`. |
 | `--timeout-minutes <n>` | One deadline for the whole job, 1 to 240. Default 30. |
@@ -217,6 +218,12 @@ harn schedule add repo-status --every 60 \
   --gather status='["git","status","--short"]'
 ```
 
+A Codex judge normally loads the project's instruction files. Use
+`--skip-project-docs` only when the job prompt and gathered evidence contain
+everything the judge needs. The judge keeps its read-only sandbox, checkout
+directory, and access to the saved output when evidence is too long to fit
+in the prompt. The flag changes the enrollment hash.
+
 ## `enroll`
 
 ```bash
@@ -229,7 +236,7 @@ checkout's real path and the enrollment time. The execution fields are:
 
 - each gather command's name, arguments, finding exit codes and variable names;
 - the resolved real path of each gather command's executable;
-- the agent's adapter, model, effort and prompt;
+- the agent's adapter, model, effort, project instruction setting and prompt;
 - the trigger, the time zone, the host, the timeout and the launches per day.
 
 The title, the owner, the `enabled` flag and comments are not part of the

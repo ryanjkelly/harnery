@@ -58,6 +58,12 @@ function buildCodexArgv(req: LaunchRequest): string[] {
       );
     }
   }
+  if (req.projectDocs === false) {
+    if (!req.readOnly || fullAccess.length) {
+      throw new Error("omitting project instructions requires a read-only Codex launch");
+    }
+    argv.push("-c", "project_doc_max_bytes=0");
+  }
   if (req.lean) argv.push("--ephemeral", "--ignore-user-config", "--ignore-rules");
   for (const image of req.images ?? []) argv.push("-i", image);
   if (req.model) argv.push("--model", req.model);

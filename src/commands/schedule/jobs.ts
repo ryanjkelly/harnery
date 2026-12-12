@@ -212,6 +212,7 @@ function jobSummary(job: ScheduleJob): Record<string, unknown> {
           adapter: job.agent.adapter,
           model: job.agent.model ?? null,
           effort: job.agent.effort ?? null,
+          ...(job.agent.project_docs === false ? { project_docs: false } : {}),
           prompt_chars: job.agent.prompt.length,
         }
       : null,
@@ -234,6 +235,7 @@ interface AddOptions {
   adapter?: string;
   model?: string;
   effort?: string;
+  skipProjectDocs?: boolean;
   prompt?: string;
   promptFile?: string;
   timeoutMinutes?: string;
@@ -332,6 +334,7 @@ const JOB_FIELD_OPTIONS: (keyof AddOptions)[] = [
   "adapter",
   "model",
   "effort",
+  "skipProjectDocs",
   "prompt",
   "promptFile",
   "timeoutMinutes",
@@ -401,6 +404,7 @@ function jobFromOptions(ctx: Ctx, id: string, opts: AddOptions): unknown {
     opts.adapter !== undefined ||
     opts.model !== undefined ||
     opts.effort !== undefined ||
+    opts.skipProjectDocs !== undefined ||
     prompt !== undefined;
   if (wantsAgent && opts.adapter === undefined) {
     throw new Refusal("schedule_bad_agent", "an agent needs --adapter");
@@ -427,6 +431,7 @@ function jobFromOptions(ctx: Ctx, id: string, opts: AddOptions): unknown {
             adapter: opts.adapter,
             ...(opts.model ? { model: opts.model } : {}),
             ...(opts.effort ? { effort: opts.effort } : {}),
+            ...(opts.skipProjectDocs ? { project_docs: false } : {}),
             prompt,
           },
         }
@@ -548,6 +553,7 @@ function pinnedLines(job: ScheduleJob, fields: ScheduleJobExecutionFields, hash:
     lines.push(
       `  agent: ${fields.agent.adapter}, model ${fields.agent.model ?? "default"}${fields.agent.effort ? `, effort ${fields.agent.effort}` : ""}`,
     );
+    if (fields.agent.project_docs === false) lines.push("    project instructions: skipped");
     lines.push(
       `    prompt: ${fields.agent.prompt.length} characters, first line "${promptFirstLine(fields.agent.prompt)}"`,
     );
@@ -577,6 +583,7 @@ function pinnedPayload(fields: ScheduleJobExecutionFields, hash: string): Record
           adapter: fields.agent.adapter,
           model: fields.agent.model,
           effort: fields.agent.effort,
+          ...(fields.agent.project_docs === false ? { project_docs: false } : {}),
           prompt_chars: fields.agent.prompt.length,
           prompt_first_line: promptFirstLine(fields.agent.prompt),
         }
@@ -1046,6 +1053,7 @@ export function registerScheduleJobsCommands(
     .option("--adapter <id>", "the agent adapter that judges the gathered output")
     .option("--model <model>", "the agent's model")
     .option("--effort <level>", "the agent's reasoning effort")
+    .option("--skip-project-docs", "omit repository instructions for a self-contained Codex judge")
     .option("--prompt <text>", "the agent's prompt")
     .option("--prompt-file <file>", "read the agent's prompt from a file")
     .option(

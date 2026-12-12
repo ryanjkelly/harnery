@@ -50,6 +50,7 @@ export function buildCodexInvocation(req: SpawnRequest, resultFile?: string): Ad
   const argv = codexProfile.buildArgv({
     ...launchRequestFromSpawn("codex", req, fullAccess),
     outputFile: resultFile,
+    ...(req.projectDocs === false ? { projectDocs: req.projectDocs } : {}),
     ...(projection?.nativeMode === "read-only" ? { readOnly: true } : {}),
     ...(projection && projection.writableRoots.length > 0
       ? { writableRoots: projection.writableRoots }

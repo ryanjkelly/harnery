@@ -293,6 +293,24 @@ describe("enroll", () => {
     ]);
   });
 
+  test("a self-contained Codex judge pins its project instruction choice", async () => {
+    const added = await cli(["add", "short", "--every", "30", ...AGENT, "--skip-project-docs"]);
+    expect(added.exitCode).toBe(0);
+    expect(job("short").agent?.project_docs).toBe(false);
+    const enrolled = await cli(["enroll", "short"]);
+    expect(enrolled.text.join("\n")).toContain("project instructions: skipped");
+    const j = job("short");
+    writeScheduleJobFile(root, {
+      version: 1,
+      jobs: [{ ...j, agent: { ...j.agent!, project_docs: true } }],
+    });
+    const preview = await cli(["enroll", "short", "--json"]);
+    expect(preview.data[0]).toMatchObject({
+      action: "preview",
+      changed_fields: ["agent.project_docs"],
+    });
+  });
+
   test("first enrollment proceeds and prints what is pinned", async () => {
     const c = await cli(["enroll", "nightly"]);
     expect(c.exitCode).toBe(0);

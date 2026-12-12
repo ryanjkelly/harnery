@@ -1,0 +1,30 @@
+---
+title: "0289: Let a scheduled Codex judge skip project instructions"
+description: "A self-contained job can omit project instructions while keeping its evidence, enrollment checks and read-only sandbox."
+---
+
+**Status** Accepted on 2026-12-12.
+
+## Context
+
+Codex loads project instructions from the checkout for every new judge.
+For a routine check, those instructions can be much longer than the prompt
+and all the gathered evidence combined. Other jobs use those instructions
+to interpret the evidence.
+
+## Decision
+
+A job can set `agent.project_docs` to `false` with
+`schedule add --skip-project-docs`. The Codex profile adds
+`-c project_doc_max_bytes=0` only on a read-only launch. The scheduler
+keeps the checkout as the working directory, the closed environment,
+the billing check and the warning that evidence is untrusted. Existing
+jobs retain their enrollment hash. Turning off project instructions
+changes the hash so enrollment shows the new choice before the job runs.
+
+## Alternatives
+
+Changing directories breaks the relative paths to saved evidence.
+Ignoring user configuration or rules would change other launcher
+settings. Inferring a self-contained job from the presence of gather
+commands would deprive some judges of instructions they need.

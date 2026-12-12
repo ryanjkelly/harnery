@@ -136,6 +136,13 @@ describe("harneryScheduleReader", () => {
     expect(JSON.stringify(result)).not.toContain("SECRET-REPORT-TEXT");
   });
 
+  test("the work record identifies a self-contained Codex judge", async () => {
+    writeJobs([job({ agent: { adapter: "codex", prompt: PROMPT, project_docs: false } })]);
+    const result = await harneryScheduleReader.read(ctx());
+    expect(validateScheduleReadResult(result).ok).toBe(true);
+    expect(result.records[0]?.work?.agent?.project_docs).toBe(false);
+  });
+
   test("a job's description is carried onto its record", async () => {
     writeJobs([job({ description: "Checks the nightly backups." })]);
     const result = await harneryScheduleReader.read(ctx());

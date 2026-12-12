@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import type { BillingProbe } from "../../lib/agent-launch/billing.ts";
 import { CLI_PROFILES, claudeProfile, codexProfile } from "../../lib/agent-launch/index.ts";
+import { buildCodexInvocation } from "../run/spawn-codex.ts";
 import type { SpawnRequest, SpawnResult } from "../run/types.ts";
 import type { runScheduleGather } from "./gather.ts";
 import {
@@ -249,6 +250,7 @@ describe("jobs with an agent", () => {
     expect(req.filesystemPolicy).toEqual({ mode: "read-only" });
     expect(req.subscriptionOnly).toBe(true);
     expect(req.cwd).toBe(root);
+    expect(buildCodexInvocation(req, "reply.txt").argv).not.toContain("project_doc_max_bytes=0");
     expect(req.model).toBe("gpt-x");
     expect(req.effort).toBe("high");
     expect(req.maxTurns).toBe(SCHEDULE_AGENT_MAX_TURNS);
@@ -261,6 +263,40 @@ describe("jobs with an agent", () => {
     expect(req.prompt).toContain(SCHEDULE_EVIDENCE_PREAMBLE);
     expect(req.prompt).toContain("disk 40%");
     expect(req.prompt).toContain("--- gather check");
+  });
+
+  test("a self-contained judge skips project documents but keeps its sandbox, evidence and verdict", async () => {
+    const d = deps(reply("STATUS: attention"));
+    const { record } = await launchScheduledJob(
+      request(
+        job({
+          gather: [{ name: "check", argv: ["true"] }],
+          agent: { ...agent, project_docs: false },
+        }),
+      ),
+      {
+        ...d,
+        runGather: fakeGather([
+          {
+            name: "check",
+            state: "ok",
+            output: "x".repeat(SCHEDULE_EVIDENCE_PER_OUTPUT_BYTES + 1),
+          },
+        ]),
+      },
+    );
+    const req = d.calls[0]!;
+    expect(req.cwd).toBe(root);
+    expect(req.subscriptionOnly).toBe(true);
+    expect(req.childEnv?.set).toEqual({ HARNERY_SCHEDULE_CHILD: "1" });
+    expect(req.prompt).toContain(SCHEDULE_EVIDENCE_PREAMBLE);
+    expect(req.prompt).toContain("gather/check.txt for the rest");
+    const { argv } = buildCodexInvocation(req, "reply.txt");
+    expect(argv[argv.indexOf("--sandbox") + 1]).toBe("read-only");
+    expect(argv[argv.indexOf("project_doc_max_bytes=0") - 1]).toBe("-c");
+    expect(argv).not.toContain("--ignore-rules");
+    expect(argv).not.toContain("--ignore-user-config");
+    expect(record.result).toBe("attention");
   });
 
   test("an agent-only job runs with no gather", async () => {

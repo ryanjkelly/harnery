@@ -271,6 +271,7 @@ async function runAgent(
       prompt,
       ...(agent.model ? { model: agent.model } : {}),
       ...(agent.effort ? { effort: agent.effort } : {}),
+      ...(agent.project_docs === false ? { projectDocs: false as const } : {}),
       timeoutMs,
       maxTurns: SCHEDULE_AGENT_MAX_TURNS,
       cwd: request.coordRoot,

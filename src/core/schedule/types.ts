@@ -119,6 +119,8 @@ export interface ScheduleAgent {
   model: string | null;
   /** Null when the source leaves the effort to a default. */
   effort: string | null;
+  /** False when a Codex judge skips project instructions. */
+  project_docs?: boolean;
   /** The prompt, after the secret redactor. */
   prompt: string;
 }
@@ -698,10 +700,11 @@ function checkWork(c: ScheduleFieldChecker, value: unknown, path: string): void 
   if (w.agent !== null) {
     const a = c.object(w.agent, `${path}.agent`);
     if (a) {
-      c.onlyKeys(a, ["adapter", "model", "effort", "prompt"], `${path}.agent`);
+      c.onlyKeys(a, ["adapter", "model", "effort", "project_docs", "prompt"], `${path}.agent`);
       c.string(a.adapter, `${path}.agent.adapter`);
       c.nullableString(a.model, `${path}.agent.model`);
       c.nullableString(a.effort, `${path}.agent.effort`);
+      c.boolean(a.project_docs, `${path}.agent.project_docs`, { optional: true });
       if (typeof a.prompt !== "string") c.fail(`${path}.agent.prompt`, "must be a string");
     }
   }

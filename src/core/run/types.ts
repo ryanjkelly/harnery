@@ -409,6 +409,8 @@ export interface SpawnRequest {
    * spawner's ordinary environment. Only the codex spawner honours it today;
    * the others ignore it. */
   childEnv?: ChildEnvAllowList;
+  /** Only self-contained, read-only Codex judges may omit project instructions. */
+  projectDocs?: false;
 }
 
 /**

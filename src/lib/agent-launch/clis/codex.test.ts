@@ -55,6 +55,20 @@ describe("codex profile", () => {
     ]);
   });
 
+  test("skipping project instructions is limited to read-only launches", () => {
+    expect(() => codexProfile.buildArgv({ ...base, projectDocs: false })).toThrow(/read-only/);
+    expect(() => codexProfile.buildArgv({ ...base, projectDocs: false, fullAccess: true })).toThrow(
+      /read-only/,
+    );
+    expect(codexProfile.buildArgv({ ...base, projectDocs: false, readOnly: true })).toEqual([
+      ...head,
+      "--sandbox",
+      "read-only",
+      "-c",
+      "project_doc_max_bytes=0",
+    ]);
+  });
+
   test("requires an output file", () => {
     expect(() => codexProfile.buildArgv({ ...base, outputFile: undefined })).toThrow(/result file/);
   });
