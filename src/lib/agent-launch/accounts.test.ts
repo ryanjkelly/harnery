@@ -150,6 +150,23 @@ describe("accountLaunchEnv", () => {
 });
 
 describe("copySignInToken", () => {
+  test.if(process.platform === "win32")(
+    "the module-free Windows writer handles empty input and input larger than a pipe buffer",
+    () => {
+      const dir = tempDir("agy-copy-");
+      const src = join(dir, "src");
+      for (const size of [0, 256 * 1024]) {
+        const bytes = Buffer.alloc(size, Buffer.from([0, 10, 13, 128, 255]));
+        const dst = join(dir, `copy-${size}`);
+        writeFileSync(src, bytes);
+        copySignInToken(src, dst);
+        expect(readFileSync(dst).equals(bytes)).toBe(true);
+        expectPathPermissions([dst, 0o600]);
+      }
+    },
+    20_000,
+  );
+
   for (const shared of [false, true]) {
     const kind = shared ? "shared" : "private";
     test(`copies exclusively with owner-only access under a ${kind} parent`, () => {

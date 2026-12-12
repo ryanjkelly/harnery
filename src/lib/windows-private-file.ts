@@ -5,6 +5,8 @@ import { join, resolve } from "node:path";
 // constructors accept it at creation, so no file ever contains private bytes
 // while inheriting a parent grant. Never change an existing object's ACL.
 const CREATE_PRIVATE = `
+# The child has a minimal environment. Even Write-Output can need module discovery.
+$PSModuleAutoLoadingPreference = "None"
 $ErrorActionPreference = "Stop"
 $path = $env:PRIVATE_PATH
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -61,7 +63,7 @@ if ($directory) {
     $stream.Dispose()
   }
 }
-Write-Output "private"
+[Console]::Out.WriteLine("private")
 `;
 
 /** Without bytes, create or verify a private directory. Files are always new. */

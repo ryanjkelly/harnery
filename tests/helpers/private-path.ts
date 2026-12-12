@@ -14,12 +14,17 @@ export function expectPathPermissions(...entries: [path: string, mode: 0o600 | 0
 
   // Pass paths as data, never as PowerShell source. Inspect all paths in one process.
   const script = `
+    $PSModuleAutoLoadingPreference = "None"
     $ErrorActionPreference = "Stop"
     $sid = [System.Security.Principal.SecurityIdentifier]
     $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
     $checked = 0
-    foreach ($path in (ConvertFrom-Json -InputObject $env:FIXTURE_PATHS)) {
-      $acl = Get-Acl -LiteralPath $path
+    foreach ($path in $env:FIXTURE_PATHS.Split([char]10)) {
+      $acl = if ([IO.Directory]::Exists($path)) {
+        [IO.Directory]::GetAccessControl($path)
+      } else {
+        [IO.File]::GetAccessControl($path)
+      }
       $rules = $acl.GetAccessRules($true, $true, $sid)
       if ($acl.GetOwner($sid) -ne $me -or $rules.Count -ne 1 -or
           $rules[0].IdentityReference -ne $me -or $rules[0].AccessControlType -ne "Allow" -or
@@ -28,13 +33,14 @@ export function expectPathPermissions(...entries: [path: string, mode: 0o600 | 0
       }
       $checked++
     }
-    Write-Output $checked
+    [Console]::Out.WriteLine($checked)
   `;
   const count = execFileSync(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-Command", script],
     {
-      env: { ...process.env, FIXTURE_PATHS: JSON.stringify(entries.map(([path]) => path)) },
+      // Windows filenames cannot contain line feeds. Avoid loading JSON or ACL cmdlets.
+      env: { ...process.env, FIXTURE_PATHS: entries.map(([path]) => path).join("\n") },
       windowsHide: true,
       encoding: "utf8",
       timeout: 10_000,
@@ -50,9 +56,10 @@ export function makeFixtureParent(path: string, shared: boolean): void {
     return;
   }
   const script = `
+    $PSModuleAutoLoadingPreference = "None"
     $ErrorActionPreference = "Stop"
     $path = $env:FIXTURE_DIR
-    if (Test-Path -LiteralPath $path) { throw "Fixture path already exists" }
+    if ([IO.Directory]::Exists($path) -or [IO.File]::Exists($path)) { throw "Fixture path already exists" }
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
     $acl = [Security.AccessControl.DirectorySecurity]::new()
     $acl.SetOwner($me)
@@ -65,7 +72,9 @@ export function makeFixtureParent(path: string, shared: boolean): void {
         $group, "ReadAndExecute", "ContainerInherit, ObjectInherit", "None", "Allow"))
     }
     $dir = [IO.Directory]::CreateDirectory($path, $acl)
-    if ($dir.GetAccessControl().Access.Count -ne $acl.Access.Count) { throw "Unexpected fixture ACL" }
+    $sid = [Security.Principal.SecurityIdentifier]
+    if ($dir.GetAccessControl().GetAccessRules($true, $true, $sid).Count -ne
+        $acl.GetAccessRules($true, $true, $sid).Count) { throw "Unexpected fixture ACL" }
   `;
   execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
     env: { ...process.env, FIXTURE_DIR: path, SHARED_FIXTURE: shared ? "yes" : "no" },
