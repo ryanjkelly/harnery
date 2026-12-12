@@ -105,9 +105,13 @@ files](/cli/ledger-v3/#waiting-rows-and-set-aside-files).
 
 ## Backup and recovery
 
-`harn backup snapshot` includes `ledgers/` by default along with durable
-coordination state. Disposable caches in `active/` and process attribution in
-`pid-map/` are rebuilt from live V3 observations and are not backup authority.
+By default, `harn backup snapshot` saves durable coordination state and
+excludes the active event ledger and archived epochs. To recover event
+history, you need a verified backup of the complete epoch. See
+[what a snapshot includes](/cli/backup/#default-selection).
+
+Harnery rebuilds the caches in `active/` and process information in `pid-map/`
+from live V3 observations. Neither can restore event history.
 
 If an active control pair is damaged, producers and authority-bearing commands
 stop rather than inventing state. The command error names the unavailable V3

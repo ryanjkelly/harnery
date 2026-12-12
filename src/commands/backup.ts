@@ -6,7 +6,7 @@
  * paths and are init'd on first `harn backup init`. Subcommands:
  *
  *   init      restic init the repo (one-time)
- *   snapshot  restic backup of the durable, privacy-safe V3 state
+ *   snapshot  restic backup of durable coordination state, excluding event ledgers by default
  *   list      restic snapshots
  *   restore   restic restore <id>
  *   prune     restic forget --keep-daily 7 --keep-weekly 4 --prune
@@ -353,7 +353,7 @@ export function registerBackupCommand(program: Command, emit: EmitContext): void
   backup
     .command("snapshot")
     .description(
-      "Take a restic snapshot of the durable, privacy-safe V3 ledger and coordination state.",
+      "Back up durable coordination state with restic. By default, snapshots exclude active and archived event ledgers.",
     )
     .option("--tag <tag>", "Restic tag (repeatable)", collect, [] as string[])
     .option("--repo <path>", "Repository path")
