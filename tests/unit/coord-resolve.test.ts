@@ -22,6 +22,7 @@ import { processStartToken } from "../../src/core/agents/state/proc-start.ts";
 import { initializeEventLedgerV3 } from "../../src/core/events/v3/bootstrap.ts";
 import { sha256V3 } from "../../src/core/events/v3/canonical.ts";
 import {
+  recordLiveDelegatedChildSessionV3,
   recordLiveHookSignalV3,
   resolveLiveEventLedgerRouteV3,
 } from "../../src/core/events/v3/live-routing.ts";
@@ -360,6 +361,66 @@ describe("resolveOwnerBySessionEnv (adapter session id → live V3 producer)", (
     process.env.CODEX_THREAD_ID = "thread-cdx";
     expect(resolveOwnerBySessionEnv(root)).toBe("agent-cdx-thread");
   });
+
+  test("the first Codex shell resolves only the current delegated child generation", () => {
+    const parent = crypto.randomUUID();
+    const child = crypto.randomUUID();
+    const unrelated = crypto.randomUUID();
+    seedV3Session(root, parent);
+    seedV3Session(root, unrelated, { claims: ["unrelated.md"] });
+    const route = resolveLiveEventLedgerRouteV3(root);
+    if (route.state !== "v3") throw new Error("expected V3 route");
+    const adapter = "codex";
+    const payload = { session_id: parent, agent_id: child, raw: { agent_type: "worker" } };
+    const start = recordLiveHookSignalV3({
+      coordRoot: root,
+      route,
+      eventName: "sub-agent-start",
+      payload,
+      adapter,
+      instanceId: parent,
+    });
+    if (start.state !== "recorded" || start.event.event_type !== "agent.started") {
+      throw new Error("expected a native delegation");
+    }
+    expect(
+      recordLiveDelegatedChildSessionV3({
+        coordRoot: root,
+        route,
+        parentEvent: start.event,
+        payload,
+        adapter,
+      }).state,
+    ).toBe("recorded");
+    // No completed tool has recorded a rollout path yet.
+    process.env.HARNERY_COORD_ROOT_OVERRIDE = root;
+    process.env.CODEX_SESSION_ID = parent;
+    process.env.CODEX_THREAD_ID = child;
+    expect(resolveOwnerWithSource()).toEqual({ owner: child, source: "session_env" });
+    expect(evaluateCommit(root, { staged_paths: ["unrelated.md"] })).toMatchObject({
+      instance_id: child,
+      allow: false,
+      rule: "commit.conflict",
+    });
+    process.env.CODEX_SESSION_ID = unrelated;
+    expect(resolveOwnerBySessionEnv(root)).toBe(unrelated);
+    process.env.CODEX_SESSION_ID = parent;
+    process.env.CODEX_THREAD_ID = unrelated;
+    expect(resolveOwnerBySessionEnv(root)).toBe(parent);
+    process.env.CODEX_THREAD_ID = child;
+    expect(
+      recordLiveHookSignalV3({
+        coordRoot: root,
+        route,
+        eventName: "session-end",
+        payload: { session_id: child, raw: {} },
+        adapter,
+        instanceId: child,
+      }).state,
+    ).toBe("recorded");
+    seedV3Session(root, child);
+    expect(resolveOwnerBySessionEnv(root)).toBe(parent);
+  }, 30_000);
 
   function nativeChild() {
     const parent = crypto.randomUUID();

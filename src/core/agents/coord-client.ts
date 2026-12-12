@@ -700,15 +700,27 @@ function sessionIdsFromEnv(root?: string): string[] {
 
 // A native Codex child can inherit its parent's CODEX_SESSION_ID while the
 // shell carries its own CODEX_THREAD_ID. Only disambiguate those two hints
-// for a live child whose recorded rollout confirms the exact parent. The
-// parent can end or restart independently. This never groups their claims.
+// for a live child with evidence of its exact parent. This never groups
+// their claims.
 function verifiedCodexChildThread(root: string, session: string): string | null {
   const thread = process.env.CODEX_THREAD_ID?.trim();
   if (!thread || thread === session || process.env.HARNERY_AGENT_COORD_BRIDGE?.trim()) return null;
   if (!adapterCandidatesFromEnv().includes("codex")) return null;
   const child = readHookProducerStateV3(root, "codex", thread);
   const transcript = child?.runtime_transcript_path;
-  if (!child || child.terminal || !transcript) return null;
+  if (!child || child.terminal || !child.started_event_id) return null;
+  if (!transcript) {
+    // The first shell runs before the post-tool hook caches the rollout.
+    // The parent already committed a delegation for this exact generation.
+    // A restarted child with the same native ID must not inherit that link.
+    const parent = readHookProducerStateV3(root, "codex", session);
+    if (!parent || parent.terminal) return null;
+    return parent.delegations.some(
+      (link) => link.open_event_id && link.child_generation_id === child.generation_id,
+    )
+      ? thread
+      : null;
+  }
   // A shell lookup must not scan the user's transcript directories.
   const parent = readNativeParentReference(
     { adapter: "codex", native_session_id: thread },
