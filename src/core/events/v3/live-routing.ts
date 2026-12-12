@@ -20,6 +20,7 @@ import {
   type ReconcilePendingRuntimeContextV3Result,
   type RecordHookSignalV3Result,
   reconcilePendingRuntimeContextV3,
+  recordDelegatedChildSessionV3,
   recordHookSignalV3,
 } from "./producers/recorder.ts";
 import { livePlatformV3 } from "./runtime-identity.ts";
@@ -217,73 +218,18 @@ export function recordLiveDelegatedChildSessionV3(input: {
   bridge?: "codex-wsl";
   monotonic_ns?: string;
 }): RecordHookSignalV3Result | { state: "ignored" } {
-  const nativeChild = input.payload.subagent_id ?? input.payload.agent_id;
-  if (!nativeChild) return { state: "ignored" };
-  const parentGeneration = (input.parentEvent.links as { parent_generation_id?: `gen_${string}` })
-    .parent_generation_id;
-  if (!parentGeneration) return { state: "ignored" };
-  const nativeParent = input.payload.session_id ?? input.payload.conversation_id;
-  const childPayload: ParsedPayload = {
-    session_id: nativeChild,
-    agent_id: nativeChild,
-    parent_session_id: nativeParent,
-    source: "startup",
-    model: input.payload.model,
-    cwd: input.payload.cwd,
-    raw: {
-      session_id: nativeChild,
-      agent_id: nativeChild,
-      ...(nativeParent ? { parent_session_id: nativeParent } : {}),
-      ...(input.payload.raw.agent_type ? { agent_type: input.payload.raw.agent_type } : {}),
+  return recordDelegatedChildSessionV3(
+    {
+      coordRoot: input.coordRoot,
+      mode: input.route.mode,
+      adapter: input.adapter,
+      payload: input.payload,
+      producer_id: LIVE_HOOK_V3_PRODUCER_ID,
+      build_id: input.route.build_id,
+      platform: livePlatformV3(),
+      bridge: input.bridge,
+      monotonic_ns: input.monotonic_ns,
     },
-  };
-  const started = recordHookSignalV3({
-    coordRoot: input.coordRoot,
-    mode: input.route.mode,
-    signal: "session-start",
-    payload: childPayload,
-    adapter: input.adapter,
-    instance_id: liveInstanceIdV3(nativeChild),
-    producer_id: LIVE_HOOK_V3_PRODUCER_ID,
-    build_id: input.route.build_id,
-    platform: livePlatformV3(),
-    ...(input.bridge ? { bridge: input.bridge } : {}),
-    monotonic_ns: input.monotonic_ns,
-    hook_name: "sub-agent-start-child-session",
-    delegated_child: {
-      generation_id: input.parentEvent.payload.child_generation_id as `gen_${string}`,
-      parent_generation_id: parentGeneration,
-      delegation_id: input.parentEvent.payload.delegation_id as `del_${string}`,
-      caused_by_event_id: input.parentEvent.event_id as `evt_${string}`,
-    },
-  });
-  if (started.state !== "recorded" && started.state !== "already_started") return started;
-  const childStartEventId = (
-    started.state === "recorded" ? started.event.event_id : started.event_id
-  ) as `evt_${string}`;
-  recordHookSignalV3({
-    coordRoot: input.coordRoot,
-    mode: input.route.mode,
-    signal: "user-prompt-submit",
-    payload: {
-      ...childPayload,
-      turn_id: `delegated:${nativeChild}`,
-      raw: { ...childPayload.raw, turn_id: `delegated:${nativeChild}` },
-    },
-    adapter: input.adapter,
-    instance_id: liveInstanceIdV3(nativeChild),
-    producer_id: LIVE_HOOK_V3_PRODUCER_ID,
-    build_id: input.route.build_id,
-    platform: livePlatformV3(),
-    ...(input.bridge ? { bridge: input.bridge } : {}),
-    monotonic_ns: input.monotonic_ns,
-    hook_name: "sub-agent-start-child-turn",
-    delegated_child: {
-      generation_id: input.parentEvent.payload.child_generation_id as `gen_${string}`,
-      parent_generation_id: parentGeneration,
-      delegation_id: input.parentEvent.payload.delegation_id as `del_${string}`,
-      caused_by_event_id: childStartEventId,
-    },
-  });
-  return started;
+    input.parentEvent,
+  );
 }

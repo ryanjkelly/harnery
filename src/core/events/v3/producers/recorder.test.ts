@@ -4601,6 +4601,38 @@ describe("event ledger V3 hook intake spool", () => {
     );
   });
 
+  test("a queued subagent start opens the exact delegated generation and turn once", () => {
+    const root = candidateRoot("codex");
+    const session_id = "parent";
+    const agent_id = "queued-child";
+    recordHookSignalV3(baseInput(root, "session-start", parsed({ session_id }), "codex"));
+    const lease = holdStateLease(root, statePathFor(root, "codex"));
+    try {
+      expect(
+        recordHookSignalV3(
+          baseInput(root, "sub-agent-start", parsed({ session_id, agent_id }), "codex"),
+        ),
+      ).toEqual({ state: "spooled" });
+    } finally {
+      lease.release();
+    }
+    expect(drainHookIntakeSpoolV3(root).groups_drained).toBe(1);
+    expect(drainHookIntakeSpoolV3(root).groups_with_records).toBe(0);
+    const parent = readHookProducerStateV3(root, "codex", session_id)!;
+    const child = readHookProducerStateV3(root, "codex", agent_id);
+    expect(child?.generation_id).toBe(parent.delegations[0]!.child_generation_id);
+    expect(child?.current_turn_id).toBeDefined();
+    const events = readLedgerV3(root).events.map(({ event }) => event);
+    const starts = events.filter((event) => event.event_type === "session.started");
+    expect(starts).toHaveLength(2);
+    expect(starts[1]?.links).toMatchObject({
+      parent_generation_id: parent.generation_id,
+      delegation_id: parent.delegations[0]!.delegation_id,
+      caused_by: [parent.delegations[0]!.open_event_id],
+    });
+    expect(events.filter((event) => event.event_type === "turn.started")).toHaveLength(1);
+  }, 30_000);
+
   test("memory-only delivery never writes raw hook payloads to the intake spool", () => {
     const root = candidateRoot("openclaw");
     const nativeSession = "memory-only-session";

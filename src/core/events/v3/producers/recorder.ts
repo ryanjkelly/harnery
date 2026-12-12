@@ -553,6 +553,82 @@ function inputForIntakeRecord(
   };
 }
 
+/** Open the exact child and turn minted by a committed native delegation. */
+export function recordDelegatedChildSessionV3(
+  input: Pick<
+    RecordHookSignalV3Input,
+    | "coordRoot"
+    | "mode"
+    | "adapter"
+    | "payload"
+    | "producer_id"
+    | "build_id"
+    | "platform"
+    | "bridge"
+    | "monotonic_ns"
+  >,
+  parentEvent: Extract<EventV3, { event_type: "agent.started" }>,
+): RecordHookSignalV3Result {
+  const child = input.payload.subagent_id ?? input.payload.agent_id;
+  const parent = input.payload.session_id ?? input.payload.conversation_id;
+  const parentGeneration = (parentEvent.links as { parent_generation_id?: `gen_${string}` })
+    .parent_generation_id;
+  if (!child || child === parent || !parentGeneration) return { state: "ignored" };
+  const payload: ParsedPayload = {
+    session_id: child,
+    agent_id: child,
+    parent_session_id: parent,
+    source: "startup",
+    model: input.payload.model,
+    cwd: input.payload.cwd,
+    raw: {
+      session_id: child,
+      agent_id: child,
+      ...(parent ? { parent_session_id: parent } : {}),
+      ...(input.payload.raw.agent_type ? { agent_type: input.payload.raw.agent_type } : {}),
+    },
+  };
+  const common = {
+    coordRoot: input.coordRoot,
+    mode: input.mode,
+    adapter: input.adapter,
+    instance_id: asLiveInstanceId(child),
+    producer_id: input.producer_id,
+    build_id: input.build_id,
+    platform: input.platform,
+    bridge: input.bridge,
+    monotonic_ns: input.monotonic_ns,
+  };
+  const delegation = {
+    generation_id: parentEvent.payload.child_generation_id as `gen_${string}`,
+    parent_generation_id: parentGeneration,
+    delegation_id: parentEvent.payload.delegation_id as `del_${string}`,
+  };
+  const started = recordHookSignalV3({
+    ...common,
+    signal: "session-start",
+    payload,
+    hook_name: "sub-agent-start-child-session",
+    delegated_child: { ...delegation, caused_by_event_id: parentEvent.event_id as `evt_${string}` },
+  });
+  if (started.state !== "recorded" && started.state !== "already_started") return started;
+  const childStartEventId = (
+    started.state === "recorded" ? started.event.event_id : started.event_id
+  ) as `evt_${string}`;
+  recordHookSignalV3({
+    ...common,
+    signal: "user-prompt-submit",
+    payload: {
+      ...payload,
+      turn_id: `delegated:${child}`,
+      raw: { ...payload.raw, turn_id: `delegated:${child}` },
+    },
+    hook_name: "sub-agent-start-child-turn",
+    delegated_child: { ...delegation, caused_by_event_id: childStartEventId },
+  });
+  return started;
+}
+
 interface OwnIntakeRecordV3 {
   path: string;
   input: RecordHookSignalV3Input;
@@ -593,6 +669,15 @@ function drainSessionIntakeLocked(
         const recordInput = isOwn ? own.input : inputForIntakeRecord(coordRoot, entry.record);
         try {
           result = processHookSignalLocked(control, recordInput, sessionHash, statePath);
+          // The originating hook can bridge only a result it receives directly.
+          // For another caller's queued start, this drainer owns that step.
+          if (
+            !isOwn &&
+            result.state === "recorded" &&
+            result.event.event_type === "agent.started"
+          ) {
+            recordDelegatedChildSessionV3(recordInput, result.event);
+          }
         } catch (error) {
           writeProducerDiagnosticV3(coordRoot, "intake_poison", {
             error: String(error),
