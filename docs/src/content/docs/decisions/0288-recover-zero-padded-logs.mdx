@@ -1,0 +1,22 @@
+---
+title: "ADR 0288: Recover zero-padded diagnostic logs"
+description: "A writer can remove trailing zero bytes after preserving the original and validating every complete log record."
+sidebar:
+  order: 288
+---
+
+**Accepted on December 12, 2026.** This extends the [shared log segments decision](/decisions/0130-shared-bounded-log-segments/).
+
+## Context
+
+After an interrupted write, an active log can end with zero bytes following a complete line. The next append rejects the partial line. Rotation also rejects it, so every later writer loses its diagnostic output.
+
+## Decision
+
+Before appending or sealing, the writer holds the family lease and checks the last byte. A zero byte triggers a bounded scan for best-effort operational and debug logs. The writer requires at least one complete record, valid UTF-8, the expected family and policy on every record, and only zeros after the last newline.
+
+The writer saves the entire original to a private sibling named `active.jsonl.quarantine-<uuid>`, flushes and verifies the copy, checks the active file's identity again, then removes the zeros and syncs the file. The metrics sidecar counts each repair under `failures.recovered_nul_tail`. Queries and routine segment pruning leave the quarantine copy alone.
+
+## Alternatives and limits
+
+Truncating any partial last line would discard ambiguous evidence. Requiring a manual repair for padding alone would leave diagnostics silent until someone noticed. A torn JSON object, malformed prefix, changed file or failed backup still stops recovery. Durable histories and event ledgers continue to use their own recovery procedures.

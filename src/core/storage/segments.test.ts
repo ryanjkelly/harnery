@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -310,6 +311,72 @@ for (;;) await withFamilyLease(${JSON.stringify(directory)}, policy, () => 0);
       }
     }
   }, 30_000);
+
+  for (const [id, partition, rotate] of [
+    ["agent-hook-debug-log", "agent-hook-debug", false],
+    ["supervisor-log", "supervisor", true],
+  ] as const) {
+    test(`two writers preserve the original and resume a NUL-padded ${id}`, async () => {
+      const root = fixture("harnery-segment-nul-");
+      const family = createStorageCatalog({ coord_root: root }).require(id);
+      const directory = join(root, ".harnery", "logs", partition);
+      mkdirSync(directory, { recursive: true });
+      const active = join(directory, "active.jsonl");
+      const first = record(family, 1, "first");
+      const original = Buffer.concat([first, Buffer.alloc(1_484)]);
+      writeFileSync(active, original);
+      const options = { directory, family, max_segment_bytes: rotate ? 1 : 10_000 };
+      const writes = await Promise.all([
+        new FileSegmentSink(options).append([record(family, 2, "second")]),
+        new FileSegmentSink(options).append([record(family, 3, "third")]),
+      ]);
+      expect(writes[0]?.rotated).toBe(rotate);
+      const backups = readdirSync(directory).filter((file) =>
+        file.startsWith("active.jsonl.quarantine-"),
+      );
+      expect(backups).toHaveLength(1);
+      const copy = join(directory, backups[0]!);
+      expect(readFileSync(copy)).toEqual(original);
+      if (process.platform !== "win32") expect(lstatSync(copy).mode & 0o077).toBe(0);
+      const metrics = JSON.parse(readFileSync(join(directory, "metrics.json"), "utf8"));
+      expect(metrics.failures.recovered_nul_tail).toBe(1);
+      expect(metrics.counters.appended).toBe(2);
+      const logs = await queryLogs([family], { max_records: 10, max_bytes: 100_000 });
+      expect(logs.records.map((item) => item.event)).toEqual(["first", "second", "third"]);
+    });
+  }
+
+  test("NUL recovery refuses ambiguous or untrusted input and non-log families", async () => {
+    const root = fixture("harnery-segment-nul-reject-");
+    const catalog = createStorageCatalog({ coord_root: root });
+    const family = catalog.require("agent-hook-debug-log");
+    const directory = join(root, ".harnery", "logs", "agent-hook-debug");
+    mkdirSync(directory, { recursive: true });
+    const valid = record(family, 1, "first");
+    const active = join(directory, "active.jsonl");
+    const padded = Buffer.concat([valid, Buffer.alloc(5)]);
+    for (const [original, selected] of [
+      [Buffer.alloc(8), family],
+      [Buffer.concat([valid, Buffer.from('{"torn":\0')]), family],
+      [Buffer.concat([valid, Buffer.from("bad\n\0")]), family],
+      [
+        Buffer.concat([record(catalog.require("supervisor-log"), 1, "foreign"), Buffer.alloc(1)]),
+        family,
+      ],
+      [padded, { ...family, durability: "crash-safe" }],
+      [padded, { ...family, storage_class: "durable-object-history" }],
+      [padded, { ...family, policy: { ...family.policy, failure_behavior: "fail-closed" } }],
+    ] as const) {
+      writeFileSync(active, original);
+      const sink = new FileSegmentSink({ directory, family: selected });
+      await expect(sink.append([valid])).rejects.toThrow();
+      expect(readFileSync(active)).toEqual(original);
+      expect(readdirSync(directory)).toEqual(["active.jsonl"]);
+    }
+    linkSync(active, join(root, "alias"));
+    await expect(new FileSegmentSink({ directory, family }).append([valid])).rejects.toThrow();
+    expect(readFileSync(active)).toEqual(padded);
+  });
 
   test("refuses partial and malformed active JSONL before sealing", async () => {
     for (const [name, content] of [

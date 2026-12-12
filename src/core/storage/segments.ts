@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -22,11 +23,13 @@ import {
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
 import { processMayBeAlive } from "../../lib/process-alive.ts";
+import { createPrivateWindowsPath } from "../../lib/windows-private-file.ts";
 import type { HarneryRegisteredStorageFamily } from "./contract.ts";
+import { fsyncDirectory } from "./durable-record.ts";
 import { parseLogRecord } from "./jsonl.ts";
 import type { HarneryLogMetricsDelta } from "./metrics.ts";
 import { mergeMetricsSidecar } from "./metrics.ts";
-import { stateDirMode, stateFileMode } from "./modes.ts";
+import { PERSONAL_FILE_MODE, stateDirMode, stateFileMode } from "./modes.ts";
 
 export interface HarneryLogSegmentV1 {
   sequence: number;
@@ -161,11 +164,8 @@ export class FileSegmentSink {
     return withFamilyLease(this.#options.directory, this.#options, async () => {
       const directory = ensurePrivateDirectory(this.#options.directory);
       const active = join(this.#options.directory, "active.jsonl");
-      let rotated = false;
-      if (existsSync(active) && shouldRotate(active, records, this.#options, requestedAt)) {
-        sealActive(active, this.#options, now ?? new Date());
-        rotated = true;
-      }
+      const rotated =
+        existsSync(active) && shouldRotate(active, records, this.#options, requestedAt);
       rejectExistingSymlink(active);
       const fd = openSync(
         active,
@@ -175,7 +175,11 @@ export class FileSegmentSink {
       let bytes = 0;
       try {
         assertOpenFileIdentity(active, fd, directory);
-        assertCompleteTail(fd, active);
+        ensureCompleteTail(fd, active, directory, this.#options);
+        if (rotated) {
+          sealActive(active, this.#options, now ?? new Date());
+          assertOpenFileIdentity(active, fd, directory);
+        }
         for (const record of records) {
           writeAllSync(fd, record, this.#options.write_sync);
           bytes += record.byteLength;
@@ -426,15 +430,18 @@ function shouldRotate(
   );
 }
 
+function maximumActiveBytes(options: ResolvedSegmentOptions): number {
+  return Math.max(
+    options.max_segment_bytes,
+    options.family.policy.records.max_record_bytes.limit ?? 1024 * 1024,
+  );
+}
+
 function sealActive(active: string, options: ResolvedSegmentOptions, now: Date): void {
   const family = options.family;
   const directory = dirname(active);
   const manifest = readSegmentManifest(directory, family);
-  const maximumActiveBytes = Math.max(
-    options.max_segment_bytes,
-    family.policy.records.max_record_bytes.limit ?? 1024 * 1024,
-  );
-  const content = readRegularFile(active, maximumActiveBytes);
+  const content = readRegularFile(active, maximumActiveBytes(options));
   if (content.byteLength === 0) return;
   const lines = validateCompleteLogJsonl(content, active, family);
   const sequence = manifest.next_sequence;
@@ -734,12 +741,12 @@ function readRegularFile(path: string, maximumBytes: number): Buffer {
   }
 }
 
-function writeNewFile(path: string, content: Buffer): void {
+function writeNewFile(path: string, content: Buffer, mode = stateFileMode()): void {
   const parent = captureDirectoryIdentity(dirname(path));
   const fd = openSync(
     path,
     fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(),
-    stateFileMode(),
+    mode,
   );
   try {
     assertOpenFileIdentity(path, fd, parent);
@@ -766,13 +773,65 @@ function truncateRegularFile(path: string): void {
   }
 }
 
-function assertCompleteTail(fd: number, path: string): void {
+/**
+ * A power loss can leave a zero-filled extent after the last persisted record.
+ * Only a known-good prefix followed exclusively by NULs is recoverable. Keep
+ * the original, including the padding, out of the query and retention streams.
+ * Called with the family lease held, before either rotation or append.
+ */
+function ensureCompleteTail(
+  fd: number,
+  path: string,
+  directory: DirectoryIdentity,
+  options: ResolvedSegmentOptions,
+): void {
   const stat = fstatSync(fd);
   if (stat.size === 0) return;
   const last = Buffer.allocUnsafe(1);
-  if (readSync(fd, last, 0, 1, stat.size - 1) !== 1 || last[0] !== 10) {
+  const read = readSync(fd, last, 0, 1, stat.size - 1);
+  if (read === 1 && last[0] === 10) return;
+  const { family } = options;
+  if (
+    read !== 1 ||
+    last[0] !== 0 ||
+    stat.nlink !== 1 ||
+    family.format !== "jsonl" ||
+    family.durability !== "best-effort" ||
+    family.policy.failure_behavior !== "best-effort" ||
+    (family.storage_class !== "debug-log" && family.storage_class !== "operational-log")
+  ) {
     throw new Error(`log storage has a partial JSONL record: ${path}`);
   }
+  const original = readRegularFile(path, maximumActiveBytes(options));
+  const end = original.indexOf(0);
+  if (end <= 0 || !isUtf8(original) || original.subarray(end).some((byte) => byte !== 0)) {
+    throw new Error(`log storage has a partial JSONL record: ${path}`);
+  }
+  validateCompleteLogJsonl(original.subarray(0, end), path, family);
+  const backup = `${path}.quarantine-${randomUUID()}`;
+  if (process.platform === "win32") {
+    // Windows needs an owner-only ACL at creation and a file flush. There is no
+    // directory fsync through node:fs on that platform.
+    createPrivateWindowsPath(backup, original);
+  } else {
+    writeNewFile(backup, original, PERSONAL_FILE_MODE);
+    fsyncDirectory(directory.path);
+  }
+  if (!readRegularFile(backup, original.length).equals(original)) {
+    throw new Error(`log quarantine failed verification: ${backup}`);
+  }
+  assertOpenFileIdentity(path, fd, directory);
+  const current = fstatSync(fd);
+  if (current.nlink !== 1 || current.size !== original.length || current.ctimeMs !== stat.ctimeMs) {
+    throw new Error(`log storage changed during recovery: ${path}`);
+  }
+  ftruncateSync(fd, end);
+  fdatasyncSync(fd);
+  mergeMetricsSidecar(
+    join(directory.path, "metrics.json"),
+    { failures: { recovered_nul_tail: 1 } },
+    new Date(),
+  );
 }
 
 function validateCompleteLogJsonl(
