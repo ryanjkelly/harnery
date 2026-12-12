@@ -11,6 +11,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { activeLimitHits } from "../../lib/usage/limit-hits.ts";
 import {
   adviseRoute,
   familyForAdapter,
@@ -39,10 +40,21 @@ const REPEAT_GAP_MS: Record<RouteNoteEvent, number> = {
 export type RouteNoteEvent = "SessionStart" | "UserPromptSubmit" | "PreToolUse";
 
 /** Subagent tools whose launch gets the reminder. */
-const SUBAGENT_TOOLS = new Set(["Agent", "Task"]);
+const NATIVE_TOOLS = new Set(["Agent", "Task", "spawn_agent", "collaborationspawn_agent"]);
+const DELEGATE_TOOLS = new Set([
+  "mcp__t3-code__delegate_task",
+  "mcp__t3_code__delegate_task",
+  "mcp__t3_code_direct__delegate_task",
+]);
+
+function fields(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
 
 export function isSubagentTool(toolName: string | undefined): boolean {
-  return toolName != null && SUBAGENT_TOOLS.has(toolName);
+  return toolName != null && (NATIVE_TOOLS.has(toolName) || DELEGATE_TOOLS.has(toolName));
 }
 
 /** Wording for a `switch` advice; "" for anything else. Pure. */
@@ -58,7 +70,7 @@ export function buildRouteNote(advice: RouteAdvice, event: RouteNoteEvent, bin: 
   if (event === "PreToolUse") {
     return (
       `Usage: this subagent will run on ${curName}, which is nearly spent. ${facts} ` +
-      `For a batch of helpers or a long one, use ${where} instead.`
+      `For later launches, consider ${where} if the chosen model and account are allowed.`
     );
   }
   return (
@@ -71,6 +83,8 @@ export function buildRouteNote(advice: RouteAdvice, event: RouteNoteEvent, bin: 
 
 export interface RouteNoteInput {
   adapter: string;
+  toolName?: string;
+  toolInput?: unknown;
   event: RouteNoteEvent;
   /** The session's instance id, for repeat throttling. */
   instanceId: string;
@@ -89,12 +103,35 @@ export function sessionRouteNote(input: RouteNoteInput): string {
     if (env.HARNERY_ROUTE_SKIP === "1") return "";
     // Only T3 Code can start a helper on another account.
     if (!env.T3CODE_THREAD_ID?.trim()) return "";
-    const family = familyForAdapter(input.adapter);
+    let family = familyForAdapter(input.adapter);
     if (!family) return "";
+    const args = fields(
+      typeof input.toolInput === "string" ? JSON.parse(input.toolInput) : input.toolInput,
+    );
+    const delegated = DELEGATE_TOOLS.has(input.toolName ?? "");
+    const target = delegated ? fields(args.target) : args;
+    const model = typeof target.model === "string" ? target.model : undefined;
+    const requested =
+      delegated && typeof target.providerInstanceId === "string"
+        ? target.providerInstanceId
+        : undefined;
+    // A remote target or a driver without a resolved instance cannot be
+    // attributed to a local account. Never fall back to the parent's quota.
+    if (
+      delegated &&
+      (target.environmentId || target.projectId || (target.driverKind && !requested))
+    )
+      return "";
     const home = input.home ?? homedir();
     const now = input.now ?? Date.now();
     // Nothing to route between with fewer than two instances of this family.
     const instances = readT3Instances(home);
+    if (requested) {
+      const instance = instances.find((i) => i.id === requested && i.enabled);
+      if (!instance) return "";
+      family = familyForAdapter(instance.tool);
+      if (!family) return "";
+    }
     if (familyInstances(instances, family).length < 2) return "";
     const snapshot = readRouteSnapshot({
       tool: toolForFamily(family),
@@ -110,7 +147,10 @@ export function sessionRouteNote(input: RouteNoteInput): string {
       family,
       accounts: snapshot.accounts,
       instances,
-      currentHome: sessionHome(input.adapter, env, home),
+      currentHome: requested ? null : sessionHome(input.adapter, env, home),
+      currentInstanceId: requested,
+      model,
+      limitHits: activeLimitHits({ home, now }),
       now,
     });
     const text = buildRouteNote(advice, input.event, input.bin);

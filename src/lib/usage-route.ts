@@ -310,6 +310,8 @@ export interface RouteAccount {
   loggedIn: boolean;
   stores: string[];
   quota: QuotaWindow[] | null;
+  /** Account reading time, independent of when a report was assembled. */
+  asOf?: string | null;
   /** The figures are older than a live read. */
   stale: boolean;
 }
@@ -348,6 +350,7 @@ function routeAccount(tool: DevtoolName, a: AccountUsage): RouteAccount {
     loggedIn: a.loggedIn,
     stores: a.stores.map((s) => s.path),
     quota: routeQuota(a),
+    asOf: a.asOf,
     stale: a.stale,
   };
 }
@@ -497,6 +500,7 @@ export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
       tool,
       accountId: acct.id,
       limitHits: input.limitHits,
+      quotaReadAt: acct.stale ? null : acct.asOf,
     });
   const accounts = input.accounts.filter((a) => a.tool === tool && a.loggedIn);
 

@@ -8,6 +8,7 @@ import {
   enrichFromApi,
   readDevtools,
 } from "../lib/devtools.ts";
+import { activeLimitHits } from "../lib/usage/limit-hits.ts";
 import {
   adviseRoute,
   ROUTE_FAMILIES,
@@ -38,6 +39,7 @@ const FAMILY_TOOL: Record<RouteFamily, DevtoolName> = {
 export interface PickCommandDeps {
   readReport?: (tool: DevtoolName, live: boolean) => Promise<DevtoolsReport>;
   instances?: () => RouteInstance[];
+  limitHits?: typeof activeLimitHits;
   saveSnapshot?: (report: DevtoolsReport) => void;
   env?: NodeJS.ProcessEnv;
   home?: string;
@@ -115,6 +117,7 @@ export function registerPickCommand(
       const report = await (deps.readReport ?? defaultReadReport)(FAMILY_TOOL[family], live);
       if (live) (deps.saveSnapshot ?? ((r) => writeRouteSnapshot(r, home)))(report);
       const accounts: RouteAccount[] = routeAccountsOf(report);
+      const now = (deps.now ?? Date.now)();
       const advice = adviseRoute({
         family,
         accounts,
@@ -122,7 +125,8 @@ export function registerPickCommand(
         model: opts.model,
         currentInstanceId: opts.instance ?? null,
         currentHome: opts.home ?? sessionHomeFor(family, deps.env ?? process.env, home),
-        now: (deps.now ?? Date.now)(),
+        now,
+        limitHits: (deps.limitHits ?? activeLimitHits)({ home, now }),
       });
       if (opts.format === "json") {
         emit.config({ format: "json" });

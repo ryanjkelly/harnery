@@ -122,6 +122,7 @@ async function run(args: string[], deps: Partial<PickCommandDeps> = {}) {
       return report(tool);
     },
     instances: () => INSTANCES,
+    limitHits: () => [],
     saveSnapshot: (r) => saved.push(r),
     env: { CLAUDE_CONFIG_DIR: "/h/.claude_personal" },
     home: "/h",
@@ -133,6 +134,30 @@ async function run(args: string[], deps: Partial<PickCommandDeps> = {}) {
 }
 
 describe("devtools pick", () => {
+  test("does not suggest a sibling that hit a limit after the account reading", async () => {
+    const deps: PickCommandDeps = {
+      limitHits: () => [
+        {
+          tool: "claude-code",
+          accountId: "work",
+          pool: "account",
+          hitAt: "2026-12-04T10:57:00Z",
+          resetsAt: LATER,
+          resetEstimated: false,
+          source: "test",
+        },
+      ],
+    };
+    const args = ["--family", "claude", "--format", "json"];
+    expect((await run(args, deps)).out.data[0]).toMatchObject({ action: "stay" });
+    const fresh = report("claude-code");
+    fresh.tools[0]!.accounts[1]!.asOf = "2026-12-04T10:58:00Z";
+    deps.readReport = async () => fresh;
+    expect((await run(args, deps)).out.data[0]).toMatchObject({ action: "switch" });
+    fresh.tools[0]!.accounts[1]!.stale = true;
+    expect((await run(args, deps)).out.data[0]).toMatchObject({ action: "stay" });
+  });
+
   test("suggests the sibling instance and saves the snapshot", async () => {
     const { out, saved, reads } = await run(["--family", "claude", "--format", "json"]);
     expect(reads).toEqual([["claude-code", true]]);

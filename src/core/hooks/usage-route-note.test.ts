@@ -204,3 +204,70 @@ describe("helpers", () => {
     ).toBe("");
   });
 });
+
+describe("launch targets", () => {
+  const launch = (
+    target: Record<string, unknown>,
+    toolName = "mcp__t3_code_direct__delegate_task",
+  ) =>
+    sessionRouteNote({
+      adapter: "codex",
+      event: "PreToolUse",
+      toolName,
+      toolInput: JSON.stringify({ target }),
+      instanceId: "t1",
+      bin: "harn",
+      home,
+      now: NOW,
+      env: { T3CODE_THREAD_ID: "t1" },
+      refresh: (family) => refreshed.push(family),
+    });
+
+  test("recognizes launches without treating wait or follow-up as a new target", () => {
+    for (const name of [
+      "collaborationspawn_agent",
+      "spawn_agent",
+      "mcp__t3-code__delegate_task",
+      "mcp__t3_code__delegate_task",
+      "mcp__t3_code_direct__delegate_task",
+    ]) {
+      expect(isSubagentTool(name)).toBe(true);
+    }
+    for (const name of [
+      "collaborationwait_agent",
+      "collaborationfollowup_task",
+      "TaskStop",
+      "other__delegate_task",
+    ]) {
+      expect(isSubagentTool(name)).toBe(false);
+    }
+  });
+
+  test("attributes a cross-provider launch to its actual target and ignores remote or unknown accounts", () => {
+    writeSnapshot("2026-12-04T10:55:00Z", 93);
+    expect(launch({ providerInstanceId: "missing" })).toBe("");
+    expect(launch({ providerInstanceId: "claudeAgent", environmentId: "elsewhere" })).toBe("");
+    expect(launch({ providerInstanceId: "claudeAgent_work" })).toBe("");
+    expect(launch({ providerInstanceId: "claudeAgent" })).toContain("claudeAgent_work");
+  });
+
+  test("honors newer limit hits only for the affected model, until reset", () => {
+    writeSnapshot("2026-12-04T10:55:00Z", 30);
+    const target = { providerInstanceId: "claudeAgent", model: "claude-fable-5-2" };
+    const hit = {
+      tool: "claude-code",
+      accountId: "personal",
+      pool: "fable",
+      hitAt: "2026-12-04T10:57:00Z",
+      resetsAt: LATER,
+      resetEstimated: false,
+      source: "fixture",
+    };
+    const path = join(home, ".cache", "harnery", "devtools", "limit-hits.jsonl");
+    writeFileSync(path, JSON.stringify({ ...hit, resetsAt: "2026-12-04T10:59:00Z" }));
+    expect(launch(target)).toBe("");
+    writeFileSync(path, JSON.stringify(hit));
+    expect(launch({ ...target, model: "opus" })).toBe("");
+    expect(launch(target)).toContain("claudeAgent_work");
+  });
+});
