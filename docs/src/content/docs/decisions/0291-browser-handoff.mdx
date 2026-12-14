@@ -1,0 +1,24 @@
+---
+title: "ADR 0291: Give one person temporary control of a page"
+description: "A private viewer hands a page to a phone and reports when the person finishes."
+sidebar:
+  order: 291
+---
+
+**Accepted on December 14, 2026.**
+
+## Context
+
+Opening the same URL on a phone can show a different page when a service depends on the network or browser session. An agent needs a way to pause while a person acts on the page the agent requested.
+
+## Decision
+
+[Browser handoff](/cli/browse/#hand-a-page-to-a-person) runs a separate browser with an empty profile. The viewer receives frames and sends a small set of input events. An IP allowlist and a session path limit access to the tunnel. The link carries a random secret in its fragment. The worker exchanges it for a new secret on each connection, so a tab can reload without making the original link reusable.
+
+The page stays on one HTTPS origin. The worker pins validated public IPv4 addresses for the session. A host can grant access through a fixed SSH destination and name additional resource origins. The person explicitly finishes the session. A caller can wait for the result or revoke access. All three exits, including expiry, close the browser and tunnel.
+
+## Alternatives and limits
+
+Sharing a desktop would expose unrelated windows. A browser debugging connection would grant access to storage and arbitrary scripts. Sharing the regular browser profile would give the viewer existing sessions. The isolated browser gives up those sessions and cannot handle workflows that require a signed-in profile.
+
+A page title can change while a task is still incomplete. The worker records who ended the session and leaves verification of the result to the caller. This keeps application-specific checks in the embedding project.

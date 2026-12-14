@@ -86,6 +86,10 @@ export type EnvSection = () => Promise<EnvCheck[]>;
 export type FetchHeaderDecision = { allow: true } | { allow: false; message: string };
 
 export interface HarneryProgramContext {
+  /** Trusted fixed destinations available to the human browser handoff. */
+  browserHandoffRoutes?: Readonly<
+    Record<string, import("./lib/browser/handoff-route.ts").HandoffRoute>
+  >;
   /** Project name (e.g., "my-monorepo"). Used in user-facing log lines + telemetry tags. */
   projectName?: string;
   /** Override the monorepo-root resolver. Default: walk up looking for `.harnery/`. */

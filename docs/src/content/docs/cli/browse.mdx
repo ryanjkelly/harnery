@@ -15,6 +15,28 @@ By default it writes a **trio of files** (`<prefix>.png`, `<prefix>.html`, `<pre
 
 The trio's `<prefix>.html` is a **standalone snapshot**, not a raw DOM dump. Stylesheets are fetched and inlined, fonts and images are embedded as `data:` URIs, and every remaining reference is rewritten to an absolute URL on the captured origin, so the file renders the same wherever it is opened later. Root-relative paths like `/_next/static/app.css` would otherwise resolve against whatever host serves the saved file and 404, which is what makes an unprocessed snapshot render as unstyled text. Scripts and preload hints are dropped, since neither can work in a saved page. The `.json` reports what happened under `htmlSnapshot`. Print mode (`--html`) is unaffected and still emits the raw serialization; a `--selector` capture is a DOM fragment rather than a document, so it stays raw too.
 
+## Hand a page to a person
+
+Use `browse handoff` when a person needs to interact with a page from a phone or another computer. It opens a fresh, sandboxed Chromium window in the background. The person can tap, scroll, type in ordinary text fields and press **Finish**. The agent can wait for that signal while the person has control.
+
+```sh
+harn browse handoff https://example.org/ --minutes 15
+harn browse handoff status <id> --wait
+harn browse handoff stop <id>
+```
+
+The first command prints JSON with an `id`, a `link` and an `expiresAt` timestamp in milliseconds. Give the intended person the complete link privately. The first tab to claim it gets control. A refresh in that tab can reconnect. Opening the original link again in a second tab cannot take over. The default lifetime is 15 minutes, with a range of 1 to 60.
+
+Run `status` without `--wait` for an immediate answer. The live states are `waiting`, `connected` and `disconnected`. On `finished`, `stopped`, `expired` or `failed`, the worker closes the browser and tunnel. A person pressing **Finish** tells the agent to continue. Verify the result independently before reporting that an action succeeded. The session leaves no reusable browser profile or cookies.
+
+### What the viewer can reach
+
+The viewer requires Bun, sandboxed Playwright Chromium, and a [Cloudflare tunnel](/cli/tunnel/) with the phone’s public IP on the allowlist. The launch checks the tunnel hostname through Cloudflare DNS and verifies the HTTPS endpoint. A gate rejection from the launching computer can be normal when only the phone is on the list.
+
+Use a public HTTPS DNS name on port 443 with public IPv4 records. The browser stays on the starting origin. Popups, downloads, service workers and page WebSockets are disabled. Pages that depend on other sites may look incomplete. An embedding host can set `browserHandoffRoutes` in the program context and select an entry with `--via <name>`. Each entry fixes the SSH alias and HTTPS origin and can name extra resource origins. Only the main origin goes through SSH. Resources on other approved origins load directly.
+
+This is a page review tool. Keep passwords, verification codes and private links out of it. Use [plain login](#options) for account sign-in. See [ADR 0291](/decisions/0291-browser-handoff/).
+
 ## Options
 
 Driven Chromium keeps the selected desktop UA, client-hint headers and

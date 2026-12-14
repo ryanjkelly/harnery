@@ -188,6 +188,7 @@ import {
 } from "../lib/browser/windows-login-sync.ts";
 import { applyExtraCookies, type Cookie, CookieJar, mergeCookies } from "../lib/cookies/index.ts";
 import { commandPaceGate } from "../lib/pace/index.ts";
+import { registerBrowseHandoff } from "./browse-handoff.ts";
 
 /**
  * `harn browse <url>`: Playwright-backed page navigation with shared
@@ -426,7 +427,7 @@ export function registerBrowseCommand(
   // detached sign-in runs Harnery's entry on a host's behalf and must still
   // print the host's command name.
   browseBinName = process.env.HARNERY_BIN?.trim() || binName;
-  program
+  const browse = program
     .command("browse <url>")
     .description(
       "Headless Chromium with persistent profile + cookie jar. Default writes a trio of files (last.png, last.html, last.json) for the LLM iteration loop; --snapshot/--html/--json switch to stdout-print mode.",
@@ -1115,6 +1116,7 @@ export function registerBrowseCommand(
         process.exit(1);
       }
     });
+  registerBrowseHandoff(browse, emitParam, context);
 }
 
 async function runBrowse(
