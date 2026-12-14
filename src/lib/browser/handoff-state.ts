@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { writePrivateJsonAtomic } from "../../core/storage/atomic-json.ts";
 import { processAlive } from "../process-alive.ts";
 import { tunnelDir } from "../tunnel/state.ts";
 import type { HandoffRoute } from "./handoff-route.ts";
@@ -35,11 +36,7 @@ export function handoffFiles(id: string, root = process.cwd()) {
 }
 
 export function saveHandoff(status: HandoffStatus) {
-  const files = handoffFiles(status.id);
-  mkdirSync(files.dir, { recursive: true, mode: 0o700 });
-  const tmp = `${files.status}.tmp`;
-  writeFileSync(tmp, JSON.stringify(status), { mode: 0o600, flag: "wx" });
-  renameSync(tmp, files.status);
+  writePrivateJsonAtomic(handoffFiles(status.id).status, status);
 }
 
 export function active(status: HandoffStatus) {

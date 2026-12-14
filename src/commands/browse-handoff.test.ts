@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { restoreProcessEnv } from "../../tests/helpers/restore-env.ts";
 import { createHarneryProgram, defaultEmit } from "../commander.ts";
-import { handoffFiles } from "../lib/browser/handoff-state.ts";
+import { resetStorageSharing } from "../core/storage/modes.ts";
+import { handoffFiles, saveHandoff } from "../lib/browser/handoff-state.ts";
 import { handoffStatus } from "./browse-handoff.ts";
 
 test("browse handoff validates options before launching, including parent flags", async () => {
@@ -43,27 +45,37 @@ test("browse handoff validates options before launching, including parent flags"
   }
 });
 
-test("status returns terminal states and reports a lost worker without guessing completion", async () => {
-  const root = mkdtempSync(join(tmpdir(), "handoff-state-"));
-  const id = randomBytes(12).toString("hex");
-  try {
-    const files = handoffFiles(id, root);
-    await expect(handoffStatus("../escape", root)).rejects.toThrow("Invalid");
-    await expect(handoffStatus(id, root)).rejects.toThrow("Unknown");
-    const write = (state: string, pid: number) =>
-      Bun.write(files.status, JSON.stringify({ id, state, pid, expiresAt: Date.now() + 5000 }));
-    await write("waiting", -1);
-    expect((await handoffStatus(id, root)).state).toBe("failed");
-    await write("connected", process.pid);
-    const stopping = handoffStatus(id, root, true, true);
-    expect(await Bun.file(files.stop).exists()).toBe(true);
-    writeFileSync(
-      files.status,
-      JSON.stringify({ id, state: "stopped", pid: process.pid, expiresAt: Date.now() }),
-    );
-    expect((await stopping).state).toBe("stopped");
-    expect((await handoffStatus(id, root)).state).toBe("stopped");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+for (const sharing of ["private", "group"] as const) {
+  test(`handoff status and stop respect ${sharing} sharing, including worker failure`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "handoff-state-"));
+    const id = randomBytes(12).toString("hex");
+    const previous = { ...process.env };
+    const mask = process.umask();
+    try {
+      process.env.HARNERY_TUNNEL_DIR = root;
+      process.env.HARNERY_STORAGE_SHARING = sharing;
+      resetStorageSharing();
+      const files = handoffFiles(id, root);
+      await expect(handoffStatus("../escape", root)).rejects.toThrow("Invalid");
+      await expect(handoffStatus(id, root)).rejects.toThrow("Unknown");
+      const expiresAt = Date.now() + 5000;
+      saveHandoff({ id, state: "waiting", pid: -1, expiresAt });
+      expect((await handoffStatus(id, root)).state).toBe("failed");
+      saveHandoff({ id, state: "connected", pid: process.pid, expiresAt });
+      const stopping = handoffStatus(id, root, true, true);
+      if (process.platform !== "win32") {
+        const mode = sharing === "private" ? 0o600 : 0o660;
+        expect(statSync(files.status).mode & 0o777).toBe(mode);
+        expect(statSync(files.stop).mode & 0o777).toBe(mode);
+      }
+      saveHandoff({ id, state: "stopped", pid: process.pid, expiresAt });
+      expect((await stopping).state).toBe("stopped");
+      expect((await handoffStatus(id, root)).state).toBe("stopped");
+    } finally {
+      process.umask(mask);
+      restoreProcessEnv(previous);
+      resetStorageSharing();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}

@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Command } from "commander";
 import type { EmitContext, HarneryProgramContext } from "../commander.ts";
+import { stateFileMode } from "../core/storage/modes.ts";
 import { validateHandoffTarget } from "../lib/browser/handoff-route.ts";
 import {
   active,
@@ -20,7 +21,7 @@ export async function handoffStatus(id: string, root: string, wait = false, stop
   let status = readHandoff(id, root);
   if (!status) throw new Error("Unknown handoff ID in this workspace.");
   if (stop && active(status) && !existsSync(files.stop))
-    writeFileSync(files.stop, "", { mode: 0o600, flag: "wx" });
+    writeFileSync(files.stop, "", { mode: stateFileMode(), flag: "wx" });
   const deadline = Math.min(status.expiresAt + 20000, Date.now() + (stop ? 20000 : 3620000));
   while ((wait || stop) && active(status)) {
     if (Date.now() > deadline)
