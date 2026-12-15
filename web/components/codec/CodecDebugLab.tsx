@@ -139,7 +139,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
     );
     target
       ?.querySelector("[data-codec-portrait-surface]")
-      ?.scrollIntoView({ behavior: "instant", block: "nearest", inline: "nearest" });
+      ?.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
   };
 
   // A selection change should never trigger an effect. Store only explicit
