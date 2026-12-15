@@ -26,7 +26,7 @@ export default async function CodecPage({
     <main className={styles.codecPage}>
       <div className={styles.pageGrid} aria-hidden />
       <div className={styles.codecStage}>
-        <CodecView initialScene={scene} initialTheater={params.view === "theater"} />
+        <CodecView initialScene={scene} initialTheater={params.view !== "cards"} />
       </div>
     </main>
   );

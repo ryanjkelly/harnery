@@ -117,6 +117,7 @@ import {
   SessionInspector,
   selectRoster,
 } from "./CodecRoster";
+import { CodecRuntimeBadge } from "./CodecRuntimeBadge";
 import { CodecRuntimeStrip } from "./CodecRuntimeStrip";
 import { CodecStatusArt, signalStyle } from "./CodecStatusArt";
 import styles from "./codec.module.css";
@@ -172,8 +173,8 @@ function SessionDurations({ panel }: { panel: CodecPanelScene }) {
 
 export function CodecView({
   initialScene,
-  initialTheater = false,
   mode = "live",
+  initialTheater = mode === "live",
   replayPhases = [],
   effectPreview,
   viewportOverride,
@@ -184,8 +185,8 @@ export function CodecView({
     setTheater(!theater);
     if (mode === "live") {
       const url = new URL(window.location.href);
-      if (theater) url.searchParams.delete("view");
-      else url.searchParams.set("view", "theater");
+      if (theater) url.searchParams.set("view", "cards");
+      else url.searchParams.delete("view");
       window.history.replaceState(null, "", url);
     }
   };
@@ -437,7 +438,8 @@ export function CodecView({
     () => new Map(scene.panels.map((panel) => [panel.instance_id, panel.identity.display_name])),
     [scene.panels],
   );
-  const remotePanelOpen = !theater && showRemotePanel && scene.remote_machines.length > 0;
+  const showFleet = !theater || scene.panels.length === 0;
+  const remotePanelOpen = showFleet && showRemotePanel && scene.remote_machines.length > 0;
   const teamPanelOpen = !theater && showTeamPanel && panels.length > 0;
 
   useEffect(() => {
@@ -730,7 +732,7 @@ export function CodecView({
               )}
             </SessionInspector>
           )}
-          {!theater &&
+          {showFleet &&
             scene.remote_machines.length > 0 &&
             (mobileLayout ? (
               <details className={styles.mobileFleet}>
@@ -1583,6 +1585,7 @@ function Poster({
     <div data-codec-portrait-surface className={styles.posterSurface}>
       <Portrait panel={panel} />
       <div aria-hidden className={styles.vignette} />
+      <CodecRuntimeBadge panel={panel} />
       {effect ? (
         <EffectEndpointCue effect={effect} />
       ) : (

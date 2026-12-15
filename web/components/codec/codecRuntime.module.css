@@ -53,3 +53,101 @@
   margin-top: 0.45rem;
   color: rgb(161 161 170);
 }
+
+.badgePosition {
+  position: absolute;
+  top: 0.55rem;
+  right: 0.6rem;
+  z-index: 7;
+}
+.badge {
+  display: block;
+  width: var(--badge-size);
+  aspect-ratio: 1;
+  color: var(--badge-ink);
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-weight: 800;
+  cursor: help;
+  border-radius: 0.65rem;
+  background:
+    linear-gradient(130deg, color-mix(in srgb, currentColor 18%, transparent), transparent 68%),
+    #050916f5;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, currentColor 68%, transparent),
+    0 3px 12px #0008;
+}
+.badge svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.badge:hover,
+.badge:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  box-shadow: 0 0 16px color-mix(in srgb, currentColor 58%, transparent);
+}
+.badgePopup[role="tooltip"] {
+  padding: 0;
+  border-radius: 0.8rem;
+  border: 1px solid #415169;
+  background: #090f1c;
+  color: #f5f8ff;
+  max-width: min(20rem, calc(100vw - 10px));
+  box-shadow: 0 10px 35px #0009;
+}
+.legend {
+  width: min(18.75rem, calc(100vw - 14px));
+  font-size: 0.82rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.legend strong {
+  display: block;
+  color: var(--badge-ink);
+  padding: 0.65rem 0.8rem;
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, currentColor 14%, transparent),
+    transparent
+  );
+  border-radius: 0.8rem 0.8rem 0 0;
+}
+.legend dl > div {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  padding: 0.47rem 0.8rem;
+  border-top: 1px solid #ffffff17;
+  align-items: center;
+}
+.legend dt {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  color: #c1ccdb;
+}
+.legend dt span {
+  display: grid;
+  place-items: center;
+  width: 2.15rem;
+  color: var(--badge-ink);
+  font:
+    750 0.69rem / 1 var(--font-geist-mono),
+    monospace;
+}
+.legend svg {
+  width: 1rem;
+  height: 1rem;
+}
+.legend svg[viewBox="0 -4 37 14"] {
+  width: 2rem;
+}
+.legend dd {
+  font-weight: 600;
+}
+.legend small {
+  display: block;
+  font-size: 0.74rem;
+  color: #b3c3db;
+  font-weight: 400;
+}

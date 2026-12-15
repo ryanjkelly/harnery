@@ -4,25 +4,16 @@ import { Info } from "lucide-react";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { CodecPanelScene, CodecRuntimeValue } from "@/lib/codec/contracts";
 
+import { FIELDS, modelLabel, type RuntimeField, reportedRuntime } from "@/lib/codec/runtime-labels";
 import styles from "./codecRuntime.module.css";
-
-const FIELDS = ["harness", "model", "effort", "speed"] as const;
-type RuntimeField = (typeof FIELDS)[number];
-
-function modelLabel(model: string, effort: string | null | undefined): string {
-  const suffix = effort?.trim().toLowerCase();
-  if (!suffix || suffix === "unknown-effort" || !model.toLowerCase().endsWith(`-${suffix}`)) {
-    return model;
-  }
-  return model.slice(0, -suffix.length - 1) || model;
-}
 
 /** Keep each reported value readable even when the harness omits other fields. */
 export function CodecRuntimeStrip({ panel }: { panel: CodecPanelScene }) {
   const runtime = panel.runtime?.value;
+  const values = reportedRuntime(runtime);
   const reported = FIELDS.flatMap((field) => {
-    const value = runtime?.[field]?.trim();
-    return value && value !== `unknown-${field}` ? [{ field, value }] : [];
+    const value = values[field];
+    return value ? [{ field, value }] : [];
   });
   if (!reported.length) {
     return (
@@ -36,7 +27,7 @@ export function CodecRuntimeStrip({ panel }: { panel: CodecPanelScene }) {
   return (
     <ul data-codec-runtime className={styles.strip} aria-label="Agent runtime configuration">
       {reported.map(({ field, value }, index) => {
-        const label = field === "model" ? modelLabel(value, runtime?.effort) : value;
+        const label = field === "model" ? modelLabel(value, values.effort) : value;
         const explain = index === 0 && missing.some((key) => key !== "speed");
         return (
           <li key={field} className={styles.item}>

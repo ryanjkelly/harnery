@@ -115,7 +115,11 @@ test("tablet users reach the first cards before opening the optional side panels
     <AppRouterContext.Provider
       value={{} as NonNullable<React.ContextType<typeof AppRouterContext>>}
     >
-      <CodecView initialScene={scene} viewportOverride={{ width: 900, height: 1000 }} />
+      <CodecView
+        initialScene={scene}
+        initialTheater={false}
+        viewportOverride={{ width: 900, height: 1000 }}
+      />
     </AppRouterContext.Provider>,
   );
   expect(html).toContain('data-codec-layout="tablet"');

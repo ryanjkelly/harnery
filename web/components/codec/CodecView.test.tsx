@@ -184,7 +184,11 @@ function sampleCard() {
       <AppRouterContext.Provider
         value={{} as NonNullable<React.ContextType<typeof AppRouterContext>>}
       >
-        <CodecView initialScene={scene} viewportOverride={{ width, height: 900 }} />
+        <CodecView
+          initialScene={scene}
+          initialTheater={false}
+          viewportOverride={{ width, height: 900 }}
+        />
       </AppRouterContext.Provider>,
     );
   return { panel, render };
@@ -228,13 +232,13 @@ for (const width of [390, 1600]) {
   });
 }
 
-test("Theater renders all live anchors, inspectors and a way back without replaying snapshots", () => {
+test("Theater is the default and renders all live anchors, inspectors and a way back without replaying snapshots", () => {
   const scene = createCodecReplayPhases()[0]!.scene;
   const html = renderToStaticMarkup(
     <AppRouterContext.Provider
       value={{} as NonNullable<React.ContextType<typeof AppRouterContext>>}
     >
-      <CodecView initialScene={scene} initialTheater />
+      <CodecView initialScene={scene} />
     </AppRouterContext.Provider>,
   );
   expect(html).toContain("data-codec-theater=");

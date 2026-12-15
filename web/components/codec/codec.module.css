@@ -2600,6 +2600,7 @@
   border-radius: 0;
 }
 .posterSurface {
+  --badge-size: clamp(2.6rem, 16cqi, 3.15rem);
   container-type: inline-size;
   position: absolute;
   inset: 0;
@@ -2625,7 +2626,12 @@
 }
 .poster .pingEndpointCue {
   inset: 0.55rem auto auto 0.6rem;
-  max-width: calc(100% - 1.2rem);
+  max-width: calc(100% - var(--badge-size) - 1.7rem);
+  flex-wrap: wrap;
+}
+.poster .pingEndpointCue > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .channel {
   position: absolute;

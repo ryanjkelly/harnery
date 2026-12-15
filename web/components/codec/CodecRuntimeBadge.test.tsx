@@ -1,0 +1,73 @@
+import { expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { CodecPanelScene, CodecRuntimeValue } from "@/lib/codec/contracts";
+import { badgeModel, EFFORT_LEVELS, reportedRuntime } from "@/lib/codec/runtime-labels";
+import { CodecRuntimeBadge } from "./CodecRuntimeBadge";
+
+function badge(runtime?: Partial<CodecRuntimeValue>) {
+  const panel = {
+    identity: { display_name: "Aster" },
+    runtime: runtime && { value: runtime },
+  } as CodecPanelScene;
+  const component = CodecRuntimeBadge({ panel });
+  return {
+    icon: renderToStaticMarkup(component),
+    tip: renderToStaticMarkup(component.props.content),
+  };
+}
+
+test("one square badge and four labeled details even when no telemetry arrives", () => {
+  for (const { icon, tip } of [
+    badge(),
+    badge({ model: "unknown-model", harness: " ", speed: "unknown-speed" }),
+  ]) {
+    expect(icon).toContain('viewBox="0 0 48 48"');
+    expect(icon).toContain('tabindex="0"');
+    expect(tip.match(/Not reported/g)).toHaveLength(4);
+    expect(tip).not.toContain("unknown-model");
+  }
+});
+
+test("the tooltip pairs the actual glyphs with all four settings and preserves extra metadata", () => {
+  const { icon, tip } = badge({
+    harness: "antigravity",
+    harness_version: "1.2",
+    model: "gemini-4-neon-high",
+    effort: "high",
+    model_provider: "Google",
+    speed: "fast",
+  });
+  expect(icon).toContain(">N4</text>");
+  expect(icon).toContain("Harness Antigravity, Model gemini-4-neon, Effort high, Speed fast");
+  for (const value of ["Antigravity", "1.2", "Google", "gemini-4-neon", "high", "fast"])
+    expect(tip).toContain(value);
+  expect(tip).not.toContain("gemini-4-neon-high");
+  expect(badge({ model: "gemini-4-neon-high" }).tip).toContain("gemini-4-neon-high");
+  expect(badge({ model: "custom-model-high-fast", effort: "high", speed: "fast" }).tip).toContain(
+    ">custom-model</dd>",
+  );
+});
+
+test("harness, model, effort and speed change their own SVG marks independently", () => {
+  const base = { harness: "codex", model: "gpt-6.3-astra", effort: "high", speed: "fast" };
+  const dimensions = {
+    harness: ["codex", "claude-code", "opencode", "cursor", "antigravity", "future-shell", null],
+    model: [
+      "gpt-6.3-astra",
+      "gpt-5.6-sol",
+      "claude-opus-5-5",
+      "claude-sonnet-4-6",
+      "gemini-4-neon",
+      "new-reasoner",
+      null,
+    ],
+    effort: [...EFFORT_LEVELS, "auto", null],
+    speed: ["standard", "fast", "turbo", null],
+  };
+  for (const [field, values] of Object.entries(dimensions)) {
+    const icons = values.map((v) => badge({ ...base, [field]: v }).icon.split("<svg")[1]);
+    expect(new Set(icons).size).toBe(values.length);
+  }
+  expect(badgeModel(reportedRuntime(base))).toEqual({ base: "gpt-6.3-astra", code: "A6.3" });
+  expect(badgeModel(reportedRuntime({ ...base, model: "claude-opus-5-5" }))?.code).toBe("O5.5");
+});
