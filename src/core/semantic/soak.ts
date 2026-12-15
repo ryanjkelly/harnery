@@ -36,7 +36,11 @@ import {
 export const SEMANTIC_SOAK_SCHEMA_VERSION = 1 as const;
 export const SEMANTIC_SOAK_DEFAULT_MINUTES = 60;
 export const SEMANTIC_SOAK_REVERSAL_WINDOW_MS = 10 * 60_000;
-const MAX_LOG_BYTES = 512 * 1024;
+// A full rolling hour at 240 attempts can exceed the legacy half-MiB log.
+// Reserve space for a complete 10 MiB rotation too, since gzip has no tail seek.
+const ACTIVE_TAIL_BYTES = 2 * 1024 * 1024;
+const LEGACY_TAIL_BYTES = 512 * 1024;
+const MAX_LOG_BYTES = ACTIVE_TAIL_BYTES + LEGACY_TAIL_BYTES + 10 * 1024 * 1024;
 const MAX_LOG_RECORDS = 10_000;
 const SUBJECT_DIGEST_LENGTH = 16;
 
@@ -253,7 +257,9 @@ export function readSemanticSoakReport(
           ]
         : []),
       ...(coverage.truncated
-        ? ["Older records exceeded the log scan limit of 512 KiB or 10,000 records."]
+        ? [
+            "Older records reached a file, byte or record limit. Check window_complete for the requested period.",
+          ]
         : []),
       ...(coverage.malformed_records || coverage.unreadable_sources || coverage.partial_tail
         ? ["The scan skipped unreadable log data. Valid fields from damaged records still count."]
@@ -452,7 +458,7 @@ function readSemanticServiceLog(coordRoot: string, requestedStart: string) {
     if (manifest) {
       for (let index = manifest.segments.length - 1; index >= 0; index--) {
         const oldest = shared.at(-1);
-        if (oldest && oldest.ts <= requestedStart) break;
+        if (scan.gap || (oldest && oldest.ts < requestedStart)) break;
         const segment = manifest.segments[index]!;
         // Deflate has no random access. Do not inflate a large archive to
         // retrieve its tail or skip across the gap to older observations.
@@ -519,7 +525,12 @@ function readLogSource(
       scan.gap = true;
       return;
     }
-    const { body, truncated } = readBoundedLogSource(path, scan, segment);
+    const { body, truncated } = readBoundedLogSource(
+      path,
+      scan,
+      format === "legacy" ? LEGACY_TAIL_BYTES : ACTIVE_TAIL_BYTES,
+      segment,
+    );
     const first = entries.length;
     const lines = body.split("\n");
     if (lines.pop()) coverage.partial_tail = true;
@@ -535,7 +546,11 @@ function readLogSource(
       }
       scan.recordsLeft--;
       try {
-        entries.push(parseServiceEntry(line, format, coverage));
+        const entry = parseServiceEntry(line, format, coverage, requestedStart);
+        entries.push(entry);
+        // Each stream is append-only. Keep the preceding timestamp as
+        // coverage evidence, without auditing old payloads on every query.
+        if (entry.ts < requestedStart) break;
       } catch {
         coverage.malformed_records++;
       }
@@ -553,6 +568,7 @@ function parseServiceEntry(
   line: string,
   format: "legacy" | "shared",
   coverage: LogCoverage,
+  requestedStart: string,
 ): SemanticServiceLogEntry {
   const record = format === "shared" ? parseLogRecord(line) : undefined;
   if (record && record.family_id !== "semantic-service-log")
@@ -562,6 +578,8 @@ function parseServiceEntry(
   const event = record ? record.event : fields?.event;
   if (!fields || !validTimestamp(ts) || typeof event !== "string")
     throw new Error("Invalid service record");
+  const timestamp = new Date(ts).toISOString();
+  if (timestamp < requestedStart) return { ts: timestamp, event };
   const usage = parseJsonField(fields.usage);
   const quality = parseJsonField(fields.quality);
   const readings = parseJsonField(fields.semantic_readings);
@@ -569,7 +587,7 @@ function parseServiceEntry(
     ? readings.filter(isSemanticSoakReading)
     : undefined;
   const entry: SemanticServiceLogEntry = {
-    ts: new Date(ts).toISOString(),
+    ts: timestamp,
     event,
     model_calls: nonNegativeInteger(fields.model_calls),
     cache_hits: nonNegativeInteger(fields.cache_hits),
@@ -629,13 +647,14 @@ function logEntryIdentity(entry: SemanticServiceLogEntry): string {
 function readBoundedLogSource(
   path: string,
   scan: LogScan,
+  tailBytes: number,
   segment?: HarneryLogSegmentV1,
 ): { body: string; truncated: boolean } {
   const descriptor = openSync(path, "r");
   try {
     const stat = fstatSync(descriptor);
     if (!stat.isFile()) throw new Error("Expected a log file");
-    const size = Math.min(stat.size, scan.bytesLeft);
+    const size = Math.min(stat.size, scan.bytesLeft, segment ? stat.size : tailBytes);
     if (segment && stat.size > size) throw new Error("Compressed segment exceeds the scan budget");
     // Charge both compressed input and inflation against the same upper
     // bound, including on short reads, corrupt gzip or a digest mismatch.

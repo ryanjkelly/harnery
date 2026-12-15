@@ -190,7 +190,10 @@ describe("semantic soak", () => {
       2,
       pass("2026-08-24T10:05:00.000Z", "verifying", "accepted", 3),
     );
-    writeFileSync(join(directory, "active.jsonl"), old.toString().repeat(1200) + recent);
+    writeFileSync(
+      join(directory, "active.jsonl"),
+      old.toString().repeat(Math.ceil((2 * 1024 * 1024) / old.byteLength) + 1) + recent,
+    );
 
     const report = readSemanticSoakReport(root, interval);
     expect(report.window).toMatchObject({
@@ -204,6 +207,45 @@ describe("semantic soak", () => {
     expect(report.coverage.pass_count).toBe(1);
   });
 
+  test("keeps a busy hour above the legacy half-MiB limit across a rotation", async () => {
+    delete process.env.HARNERY_SHARED_LOGS;
+    const root = fixture();
+    const family = createStorageCatalog({ coord_root: root }).require("semantic-service-log");
+    const directory = join(root, ".harnery", "logs", "semantic-service");
+    const boundary = sharedPassRecord(
+      family,
+      1,
+      pass("2026-08-24T09:59:59.000Z", "planning", "accepted", 1),
+    );
+    const rows = Array.from({ length: 240 }, (_, i) =>
+      sharedPassRecord(
+        family,
+        i + 2,
+        pass(
+          new Date(Date.parse("2026-08-24T10:00:00.000Z") + i * 15000).toISOString(),
+          "verifying",
+          "accepted",
+          10,
+        ),
+        undefined,
+        "x".repeat(1600),
+      ),
+    );
+    const sink = new FileSegmentSink({ directory, family });
+    await sink.append([boundary, ...rows.slice(0, 20)]);
+    const rotate = new FileSegmentSink({ directory, family, max_segment_bytes: 1 });
+    await rotate.append([rows[20]!]);
+    const body = Buffer.concat(rows.slice(20));
+    expect(body.byteLength).toBeGreaterThan(512 * 1024);
+    writeFileSync(join(directory, "active.jsonl"), body);
+    const report = readSemanticSoakReport(root, {
+      minutes: 60,
+      now: new Date("2026-08-24T11:00:00.000Z"),
+    });
+    expect(report.window.window_complete).toBe(true);
+    expect(report.coverage.pass_count).toBe(240);
+  });
+
   test("keeps active and newest sealed passes when an older archive exceeds the inflation budget", async () => {
     delete process.env.HARNERY_SHARED_LOGS;
     const root = fixture();
@@ -214,7 +256,7 @@ describe("semantic soak", () => {
       1,
       pass("2026-08-24T09:55:00.000Z", "verifying", "accepted", 100),
     );
-    const records = Math.ceil((512 * 1024 + 1) / old.byteLength);
+    const records = Math.ceil((12.5 * 1024 * 1024 + 1) / old.byteLength);
     const sink = new FileSegmentSink({
       directory,
       family,
@@ -397,6 +439,24 @@ describe("semantic soak", () => {
     });
   });
 
+  test("bad payloads older than the requested interval cannot invalidate a complete hour", () => {
+    const root = fixture();
+    const path = semanticPaths(root).log;
+    mkdirSync(dirname(path), { recursive: true });
+    const old = { ts: "2026-08-24T09:59:59.000Z", event: "pass", usage: "malformed" };
+    const recent = legacyPass("2026-08-24T10:00:00.000Z");
+    writeFileSync(
+      path,
+      `old-invalid-line
+${JSON.stringify(old)}
+${JSON.stringify(recent)}
+`,
+    );
+    const report = readSemanticSoakReport(root, interval);
+    expect(report.window).toMatchObject({ window_complete: true, malformed_records: 0 });
+    expect(report.coverage.pass_count).toBe(1);
+  });
+
   test("skips partial and malformed lines without exposing arbitrary rejection details", () => {
     const root = fixture();
     const path = semanticPaths(root).log;
@@ -529,6 +589,7 @@ function sharedPassRecord(
   sequence: number,
   row: ReturnType<typeof pass>,
   quality?: unknown,
+  metrics?: string,
 ): Buffer {
   const record: HarneryLogRecordV1 = {
     schema: "harnery.log-record/v1",
@@ -544,6 +605,7 @@ function sharedPassRecord(
     context: {},
     fields: {
       ...legacyLogFields({ quality }),
+      ...(metrics ? { harness_metrics: metrics } : {}),
       usage: JSON.stringify(row.usage),
       semantic_readings: JSON.stringify(row.semantic_readings),
     },
