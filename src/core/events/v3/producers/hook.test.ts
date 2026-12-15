@@ -189,8 +189,9 @@ describe("event ledger V3 hook producer", () => {
       return event.payload.error;
     };
     const miss = { class: "search_no_match", code: "exit_1" };
-    const unknown = { class: "adapter_tool_failure" };
-    const exitOne = { ...unknown, code: "exit_1" };
+    const unknown = { class: "diagnostic_unrecognized" };
+    const exitOne = { class: "exit_status_only", code: "exit_1" };
+    const details = { ...unknown, code: "exit_1" };
     for (const command of [
       "rg private-token",
       "# intent: find\ngrep -q private-token",
@@ -210,9 +211,9 @@ describe("event ledger V3 hook producer", () => {
     ]) {
       expect(failure(command, "Exit code 1")).toEqual(exitOne);
     }
-    expect(failure("rg x", "Exit code 1\nprivate-token")).toEqual(exitOne);
-    expect(failure("rg x", "Exit code 2")).toEqual({ ...unknown, code: "exit_2" });
-    expect(failure("run", "Exit code 144")).toEqual({ ...unknown, code: "exit_144" });
+    expect(failure("rg x", "Exit code 1\nprivate-token")).toEqual(details);
+    expect(failure("rg x", "Exit code 2")).toEqual({ ...exitOne, code: "exit_2" });
+    expect(failure("run", "Exit code 144")).toEqual({ ...exitOne, code: "exit_144" });
     for (const value of ["0", "256", "1private-token", "private-token", "-1", "01"]) {
       expect(failure("run", `Exit code ${value}`)).toEqual(unknown);
     }
@@ -224,16 +225,35 @@ describe("event ledger V3 hook producer", () => {
       class: "python_key_error",
       code: "exit_1",
     });
-    expect(failure("cat log", trace)).toEqual(exitOne);
-    expect(failure("python script.py", `${trace}\ndifferent failure`)).toEqual(exitOne);
-    expect(failure("python script.py", "Exit code 1\nKeyError: private-token")).toEqual(exitOne);
+    expect(failure("producer | python3 script.py", trace)).toEqual({
+      class: "python_key_error",
+      code: "exit_1",
+    });
+    expect(failure("producer | python3 script.py", trace, { raw: { exit_code: 2 } })).toEqual(
+      unknown,
+    );
+    expect(failure("cat log", trace)).toEqual(details);
+    expect(failure("python script.py", `${trace}\ndifferent failure`)).toEqual(details);
+    expect(failure("python script.py", "Exit code 1\nKeyError: private-token")).toEqual(details);
     expect(failure("rg x", undefined, { raw: { exit_code: 1 } })).toEqual(miss);
+    expect(
+      failure("rg x", "Exit code 1", {
+        raw: {
+          hook_event_name: "PostToolUseFailure",
+          session_id: "private-token",
+          tool_input: { message: "permission denied" },
+          status: "failed",
+          is_interrupt: false,
+          duration_ms: 24,
+        },
+      }),
+    ).toEqual(miss);
     expect(failure("rg x", undefined, { raw: { exitCode: 1, stderr: "private-token" } })).toEqual(
-      exitOne,
+      details,
     );
     expect(failure("rg x", "Exit code 1", { raw: { exit_code: 2 } })).toEqual(unknown);
     expect(failure("rg x", "Exit code 1", { tool_response: { stderr: "private-token" } })).toEqual(
-      exitOne,
+      details,
     );
     expect(failure("rg x", "Exit code 1", { tool_name: "Read" })).toEqual(unknown);
     expect(failure("rg x", { code: "private-token" })).toEqual(unknown);
@@ -251,7 +271,99 @@ describe("event ledger V3 hook producer", () => {
       failure("private-token", "Exit code 127\nbash: private-token: command not found"),
     ).toEqual({
       class: "command_not_found",
+      code: "exit_127",
     });
+    expect(failure("run", undefined)).toEqual({ class: "diagnostic_absent" });
+    expect(failure("rg x", "Exit code 1", { raw: { failure_type: "timeout" } })).toEqual({
+      class: "request_timeout",
+      code: "exit_1",
+    });
+    expect(
+      failure("rg x", "Exit code 1", {
+        tool_response: { exitCode: 2, stderr: "private-token" },
+      }),
+    ).toEqual(unknown);
+    expect(
+      failure("rg x", undefined, {
+        tool_response: { exit_code: 1, stderr: "permission denied" },
+      }),
+    ).toEqual({ class: "permission_denied", code: "exit_1" });
+    expect(
+      failure("echo private-token", "Exit code 1", {
+        raw: { stdout: "ENOENT: no such file or directory" },
+        tool_response: { output: "permission denied" },
+      }),
+    ).toEqual(details);
+    expect(failure("rg x", "Exit code 1", { tool_response: "permission denied" })).toEqual(details);
+    expect(failure("rg x", "Exit code 1", { raw: { error_code: "private-token" } })).toEqual(
+      details,
+    );
+    expect(failure("rg x", undefined, { tool_response: { exit_code: 1 } })).toEqual(exitOne);
+  });
+
+  test("classifies explicit failure channels across adapters without lifting arguments or normal output", () => {
+    const failure = (
+      extra: Partial<ParsedPayload>,
+      adapter: HookProducerContextV3["adapter"] = "claude-code",
+    ) => {
+      const spanId = spanIdV3();
+      const event = normalizeHookEventV3(
+        "post-tool-use-failure",
+        parsed({
+          tool_name: "Read",
+          tool_use_id: "native-tool-call",
+          tool_input: { message: "permission denied", path: "private-token" },
+          ...extra,
+        }),
+        { ...producerContext(), adapter, span_id: spanId, terminal_span: terminalSpan(spanId) },
+      );
+      if (event?.event_type !== "tool.completed") throw new Error("Missing tool completion");
+      expect(JSON.stringify(event)).not.toContain("private-token");
+      return event.payload.error;
+    };
+    expect(failure({ raw: { error: "file does not exist" } })).toEqual({ class: "file_not_found" });
+    expect(failure({ raw: { errorMessage: "permission denied" } })).toEqual({
+      class: "permission_denied",
+    });
+    expect(
+      failure({ raw: { error_message: "ENOENT: no such file or directory, private-token" } }),
+    ).toEqual({ class: "file_not_found" });
+    expect(
+      failure({ tool_response: { error: { cause: { code: "ENOSPC", path: "private-token" } } } }),
+    ).toEqual({ class: "storage_full" });
+    expect(failure({ tool_response: { statusCode: 429, message: "private-token" } })).toEqual({
+      class: "rate_limited",
+    });
+    expect(failure({ tool_name: "Shell", tool_response: "permission denied" }, "opencode")).toEqual(
+      { class: "permission_denied" },
+    );
+    expect(
+      failure(
+        {
+          tool_name: "exec_command",
+          tool_input: { cmd: "run private-token" },
+          tool_response: { exit_code: 3, stderr: "HTTP 503 Service Unavailable" },
+        },
+        "codex",
+      ),
+    ).toEqual({ class: "http_server_error", code: "exit_3" });
+    const content = [{ type: "text", text: "permission denied: private-token" }];
+    expect(failure({ tool_response: { isError: true, content } })).toEqual({
+      class: "permission_denied",
+    });
+    expect(failure({ tool_response: { content } })).toEqual({ class: "diagnostic_absent" });
+    expect(failure({ tool_response: { ok: true, error: { code: "ENOENT" } } })).toEqual({
+      class: "diagnostic_unrecognized",
+    });
+    expect(
+      failure({ raw: { details: "file does not exist", response: "permission denied" } }),
+    ).toEqual({ class: "diagnostic_absent" });
+    expect(
+      failure({ tool_response: { stdout: "permission denied", output: "file does not exist" } }),
+    ).toEqual({ class: "diagnostic_unrecognized" });
+    expect(
+      failure({ raw: { tool_input: { code: "ENOENT" }, prompt: "permission denied" } }),
+    ).toEqual({ class: "diagnostic_absent" });
   });
 
   test("records unavailable session-name evidence without claiming observed absence", () => {

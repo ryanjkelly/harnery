@@ -4,6 +4,7 @@ import {
   isBenignCommandMiss,
   isCommandErrorClass,
 } from "../events/v3/live-observation.ts";
+import { hasSpecificIncidentLabel } from "./incident-explanation.ts";
 
 interface Reference {
   event_id: string;
@@ -124,6 +125,7 @@ const BLOCKERS = new Set([
   "browser_token_missing",
   "browser_script_unverified",
   "browser_action_refused",
+  "desktop_in_use",
   "firewall_blocked",
   "rate_limited",
   "page_access_denied",
@@ -292,7 +294,7 @@ export function projectIncidentEvidence(events: Iterable<IncidentEvidence>): Inc
         child.exit_code === undefined ||
         incident.exit_code === child.exit_code) &&
       ((incident.error_class && incident.error_class === child.error_class) ||
-        incident.reason === "Tool failed")
+        !hasSpecificIncidentLabel(incident.reason))
     ) {
       result.duplicate_event_ids.push(event.event_id);
       continue;

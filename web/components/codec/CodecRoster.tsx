@@ -4,8 +4,9 @@ import { CheckCircle2, Expand, ExternalLink, Search, TriangleAlert, X } from "lu
 import { createContext, type ReactNode, useContext, useEffect, useRef } from "react";
 import { AgentChip } from "@/components/AgentChip";
 import type { CodecPanelScene, CodecScene } from "@/lib/codec/contracts";
-import { incidentExplanation, latestIncident } from "@/lib/codec/incident-summary";
+import { incidentCitation, primaryIncident } from "@/lib/codec/incident-summary";
 import { summaryIssue } from "@/lib/codec/semantic-brief";
+import { COMMAND_ERROR_LABELS } from "../../../src/core/events/v3/live-observation";
 import styles from "./codecRosterControls.module.css";
 
 export const InspectAgent = createContext<(id: string) => void>(() => {});
@@ -159,14 +160,13 @@ export function IncidentNotice({
   detail?: boolean;
   stale?: boolean;
 }) {
-  const latest = latestIncident(panel);
-  if (!latest) return null;
-  const earlier = latest === panel.last_failure ? panel.last_recovery : panel.last_failure;
-  return [latest, detail && earlier].map((item) => {
+  const primary = primaryIncident(panel);
+  if (!primary) return null;
+  return [primary, detail && panel.last_failure && panel.last_recovery].map((item) => {
     if (!item) return null;
     const { reason, action, exit_code, count } = item.value;
     const recovered = "failed_at" in item.value;
-    const explanation = stale ? undefined : incidentExplanation(item, panel.semantic);
+    const explanation = stale ? undefined : incidentCitation(item, panel.semantic)?.explanation;
     return (
       <div
         key={recovered ? "retry" : "failure"}
@@ -199,6 +199,9 @@ export function IncidentNotice({
         {(reason === "Command failed" || reason === "Tool failed") && (
           <p>No specific cause was recorded.</p>
         )}
+        {detail && reason === COMMAND_ERROR_LABELS.diagnostic_unrecognized && (
+          <p>Codec could not identify the cause. The raw error text stays private.</p>
+        )}
         {explanation && <p>AI · {explanation}</p>}
       </div>
     );
@@ -222,7 +225,7 @@ function InspectorSummary({ panel }: { panel: CodecPanelScene }) {
     panel.lifecycle.value !== "done" &&
     panel.lifecycle.value !== "blocked";
   const shown = [panel.last_failure, panel.last_recovery].map(
-    (item) => item && incidentExplanation(item, semantic),
+    (item) => item && incidentCitation(item, semantic)?.text,
   );
   const current = working ? (semantic.summary?.value ?? semantic.headline?.value) : undefined;
   const summary = shown.includes(current) ? undefined : current;

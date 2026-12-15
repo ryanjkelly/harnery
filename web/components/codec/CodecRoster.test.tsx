@@ -160,6 +160,12 @@ test("the inspector keeps the failed step separate from the current one and expl
   panel.semantic!.summary!.value = "Command failed (exit 1) during the check.";
   panel.semantic!.summary!.evidence_event_ids = ["failed"];
   expect(render()).toContain("No specific cause was recorded.");
+  expect(render()).not.toContain(panel.semantic!.summary!.value);
+  panel.last_failure.value.reason = "Error details were not recognized";
+  panel.semantic!.summary!.value = "Error details were not recognized (exit 1) during the check.";
+  const unknown = render();
+  expect(unknown).toContain("The raw error text stays private.");
+  expect(unknown).not.toContain(panel.semantic!.summary!.value);
   panel.last_failure.value.reason = "Unknown option";
   panel.semantic!.summary!.value = summary;
   panel.semantic!.state = "deferred";
@@ -168,10 +174,12 @@ test("the inspector keeps the failed step separate from the current one and expl
   expect(render()).not.toContain(summary);
   panel.last_recovery = {
     ...panel.last_failure,
+    observed_at: new Date(Date.parse(panel.last_failure.observed_at) + 1000).toISOString(),
     value: { reason: "Timed out", action: "Verify original request", failed_at: panel.updated_at },
     evidence_event_ids: ["older-timeout", "retry"],
   };
   expect(render()).toContain("Retry succeeded");
+  expect(render().indexOf("Last error")).toBeLessThan(render().indexOf("Retry succeeded"));
   expect(render()).toContain("Verify original request");
   expect(render()).toContain("Read package info");
   expect(selectRoster([panel], "All", "unknown option").visible).toEqual([panel]);

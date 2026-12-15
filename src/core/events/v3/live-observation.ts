@@ -77,6 +77,7 @@ export const COMMAND_ERROR_LABELS = Object.freeze({
   name_error: "Undefined name",
   assertion_failed: "An assertion failed",
   browser_token_missing: "Browser extension connection token missing",
+  browser_server_stopped: "Browser driver server is not running",
   browser_binding_stale: "Browser window or process changed",
   desktop_in_use: "Desktop in use by a person",
   computer_check_failed: "Computer health check failed",

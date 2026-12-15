@@ -128,6 +128,21 @@ describe("semantic incident projection", () => {
     ).toBe(events[2]!.event_id);
   });
 
+  test("a generic shell status cannot obscure a child diagnosis or create a second incident", () => {
+    const command = start(2);
+    fixtureObject(command.links).parent_span_id = "parent";
+    const failure = end(2, "failed", { error_class: "dns_error", exit_code: 1 });
+    for (const reason of ["diagnostic_unrecognized", "diagnostic_absent", "exit_status_only"]) {
+      const wrapper = event("tool.completed", 4, "parent", {
+        outcome: "failed",
+        error: { class: reason, code: "exit_1" },
+      });
+      const result = projectIncidents([command, failure, wrapper]);
+      expect(result.unresolved?.event_id).toBe(failure.event_id);
+      expect(result.duplicate_event_ids).toEqual([wrapper.event_id]);
+    }
+  });
+
   test("only a verified no-match is neutral, even if a parent tool also reports a failure", () => {
     const command = start(2);
     fixtureObject(command.links).parent_span_id = "parent";

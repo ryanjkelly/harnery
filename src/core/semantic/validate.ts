@@ -16,7 +16,7 @@ import {
   SemanticModelReplyV2Schema,
   SemanticReaderReplySchema,
 } from "./contract.ts";
-import { citedIncidentExplanation } from "./incident-explanation.ts";
+import { citedIncidentExplanation, hasSpecificIncidentLabel } from "./incident-explanation.ts";
 
 export interface SemanticValidationSuccess<T> {
   ok: true;
@@ -94,7 +94,7 @@ export function hasSpecificIncidentReason(
   state?: IncidentState,
 ): boolean {
   const label = semanticIncident(evidence, state)?.failure.label;
-  return Boolean(label && !/^(?:Command|Tool) failed(?: \(exit -?\d+\))?$/i.test(label));
+  return hasSpecificIncidentLabel(label);
 }
 
 export function hasCitedIncidentExplanation(
@@ -279,14 +279,15 @@ export function validateSemanticModelReply(
       ) {
         issues.push(`${name}:unsupported_error_language`);
       }
-      if (RECOVERY_LANGUAGE.test(text) && !citesRetry) {
-        issues.push(`${name}:unsupported_recovery_language`);
-      }
-      // A quoted diagnostic can describe a blocked page check, not blocked work.
+      // A DNS name that could not be resolved tells us nothing about recovery.
+      // Likewise, a blocked request alone cannot establish a blocked session.
       const prose = failures.reduce(
-        (value, label) => (label ? value.replace(label, "") : value),
+        (value, label) => (label ? value.replaceAll(label, "") : value),
         text,
       );
+      if (RECOVERY_LANGUAGE.test(prose) && !citesRetry) {
+        issues.push(`${name}:unsupported_recovery_language`);
+      }
       if (
         /\bblocked\b/i.test(prose) &&
         (name !== "attention" || !field.evidence_event_ids.some((id) => blockers.has(id)))

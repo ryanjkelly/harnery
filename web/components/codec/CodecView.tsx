@@ -85,7 +85,7 @@ import type {
 } from "@/lib/codec/effects/contracts";
 import { deriveCodecEffects, effectForPreview } from "@/lib/codec/effects/derive";
 import { CODEC_FEED_STALE_AFTER_MS, codecFeedHealth } from "@/lib/codec/feed-health";
-import { incidentExplanation, latestIncident } from "@/lib/codec/incident-summary";
+import { incidentCitation, primaryIncident } from "@/lib/codec/incident-summary";
 import { type CodecLayout, type CodecViewMode, deriveCodecLayout } from "@/lib/codec/layout";
 import { stableCodecPanelOrder } from "@/lib/codec/panel-order";
 import {
@@ -1683,9 +1683,9 @@ function Poster({
   const caption = theaterCaption(panel);
   const active = hasLiveMotion(panel);
   const state = activityLabel(panel);
-  const incident = latestIncident(panel);
+  const incident = primaryIncident(panel);
   const recovered = incident && "failed_at" in incident.value;
-  const explanation = incident && incidentExplanation(incident, panel.semantic);
+  const citation = incident && incidentCitation(incident, panel.semantic);
   const action = incident?.value.action !== caption ? incident?.value.action : undefined;
   const issue =
     incident &&
@@ -1736,7 +1736,7 @@ function Poster({
             {active && panel.operation && <span> / {panel.operation.value.category}</span>}
           </span>
           <strong className={styles.posterName}>{panel.identity.display_name}</strong>
-          <PosterCaption panel={panel} explanation={explanation} compact={Boolean(issue)} />
+          <PosterCaption panel={panel} explanation={citation?.text} compact={Boolean(issue)} />
           {issue && (
             <span
               className={cn(styles.posterCaption, styles.posterFailure)}
@@ -1745,7 +1745,7 @@ function Poster({
               data-incident-history={(!recovered && panel.attention.value === "none") || undefined}
             >
               {issue}
-              {explanation && ` · AI · ${explanation}`}
+              {citation?.explanation && ` · AI · ${citation.explanation}`}
             </span>
           )}
         </span>
@@ -1927,8 +1927,16 @@ function CardActivity({ panel, parentName }: { panel: CodecPanelScene; parentNam
   const working = isWorking(panel);
   // The projector discards closed spans and retains explicit waits while idle.
   const operation = panel.presence.value === "online" ? panel.operation : undefined;
+  const incident = primaryIncident(panel);
   const focus =
-    working && !operation && panel.focus_bubble?.value.text !== panel.identity.task?.value
+    working &&
+    !operation &&
+    panel.focus_bubble?.value.text !== panel.identity.task?.value &&
+    !(
+      incident &&
+      panel.focus_bubble?.value.basis === "inferred" &&
+      panel.focus_bubble.value.text === incidentCitation(incident, panel.semantic)?.text
+    )
       ? panel.focus_bubble
       : undefined;
   const latest = panel.intent_history?.[0];
@@ -2089,19 +2097,20 @@ function SemanticRead({ panel, current }: { panel: CodecPanelScene; current?: st
   const semantic = codecSemantic(panel);
   if (!semantic) return null;
   if (semantic.state !== "current") {
-    return latestIncident(panel) ? <small>AI summary · {summaryIssue(semantic)}</small> : null;
+    return primaryIncident(panel) ? <small>AI summary · {summaryIssue(semantic)}</small> : null;
   }
   const working = isWorking(panel);
-  const incident = latestIncident(panel);
-  const explanation = incident && incidentExplanation(incident, semantic);
+  const incident = primaryIncident(panel);
+  const citation = incident && incidentCitation(incident, semantic)?.text;
   const briefLines = codecSemanticBriefLines(semantic).filter(
     (line) =>
       !line.missing &&
-      line.text !== explanation &&
+      line.text !== citation &&
       (line.kind === "result" ||
         (working && line.text !== current && line.text !== panel.identity.task?.value)),
   );
-  if (!briefLines.length && !(working && (semantic.purpose || semantic.attention))) return null;
+  const attention = semantic.attention?.value !== citation ? semantic.attention : undefined;
+  if (!briefLines.length && !(working && (semantic.purpose || attention))) return null;
   const readerLabel = semantic.reader.resolved_model_id ?? semantic.reader.configured_model;
 
   return (
@@ -2154,7 +2163,7 @@ function SemanticRead({ panel, current }: { panel: CodecPanelScene; current?: st
       <div className={styles.semanticBody}>
         {working && (
           <>
-            {semantic.headline && semantic.summary && (
+            {semantic.headline && semantic.summary && semantic.summary.value !== citation && (
               <p className={styles.semanticDetail}>
                 <span>Summary</span> {semantic.summary.value}
               </p>
@@ -2164,9 +2173,9 @@ function SemanticRead({ panel, current }: { panel: CodecPanelScene; current?: st
                 <span>Purpose</span> {semantic.purpose.value}
               </p>
             )}
-            {semantic.attention && (
+            {attention && (
               <p className={styles.semanticDetail}>
-                <span>Attention</span> {semantic.attention.value}
+                <span>Attention</span> {attention.value}
               </p>
             )}
             {semantic.tags && semantic.tags.value.length > 0 && (
@@ -2265,15 +2274,17 @@ function SemanticServiceUsage({ status }: { status: CodecSemanticServiceStatus }
                     {quality.at_capacity ? " tracked (limit reached)" : ""} ·{" "}
                     {quality.failures_recovered} recovered
                   </p>
-                  <p title="A summary must cite the failed event and state the recorded reason.">
+                  <p>
+                    Cause recorded for {quality.failures_observed - quality.missing_reason} of{" "}
+                    {quality.failures_observed}
+                    {quality.missing_reason > 0 && ` · ${quality.missing_reason} unknown`}
+                  </p>
+                  <p>
                     AI cited the cause for {quality.failures_explained} of{" "}
                     {quality.failures_observed}
                     {quality.median_ms !== undefined &&
                       ` · median ${Math.round(quality.median_ms / 1000)}s`}
                   </p>
-                  {quality.missing_reason > 0 && (
-                    <p>No specific cause recorded for {quality.missing_reason}</p>
-                  )}
                 </>
               ) : (
                 <p>No failures recorded in the past hour</p>

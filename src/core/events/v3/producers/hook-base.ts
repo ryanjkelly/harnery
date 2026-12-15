@@ -9,6 +9,7 @@ import {
   adapterTurnWaitCountSupportV3,
   type CursorExecutionModeV3,
 } from "../capabilities.ts";
+import { classifyFailure, DIAGNOSTIC_FIELDS } from "../failure-diagnostic.ts";
 import { eventIdV3 } from "../ids.ts";
 import type { CommandErrorClass } from "../live-observation.ts";
 import {
@@ -358,7 +359,9 @@ export function normalizeHookEventV3Base(
               typeof payload.tool_response === "string" ? "text/plain" : "application/json",
             bytes: byteLengthOfUnknown(payload.tool_response ?? null),
           },
-          ...(signal === "post-tool-use-failure" ? { error: toolFailure(payload) } : {}),
+          ...(signal === "post-tool-use-failure"
+            ? { error: toolFailure(payload, context.adapter) }
+            : {}),
         },
       }) as EventV3Base;
     }
@@ -682,93 +685,138 @@ function safeToolName(value: string): string {
   return safeToken(value, "unknown-tool");
 }
 
-const TOOL_ERROR_CODES = new Map<string, CommandErrorClass>([
-  ["EACCES", "permission_denied"],
-  ["EPERM", "permission_denied"],
-  ["ENOENT", "file_not_found"],
-  ["ETIMEDOUT", "request_timeout"],
-  ["ECONNREFUSED", "connection_refused"],
-]);
-
-function shellStatus(raw: ParsedPayload["raw"], error: string): number | undefined {
-  const header = /^Exit code ([1-9]\d{0,2})(?:\r?\n|$)/.exec(error);
-  const statuses = [raw.exit_code, raw.exitCode, header ? Number(header[1]) : undefined].filter(
-    (value) => value !== undefined,
-  );
-  const status = statuses[0];
-  if (
-    typeof status === "number" &&
-    Number.isInteger(status) &&
-    status >= 1 &&
-    status <= 255 &&
-    statuses.every((value) => value === status)
-  )
-    return status;
-  return undefined;
+function hasContent(value: unknown): boolean {
+  return typeof value === "string" ? !!value.trim() : value != null && value !== false;
 }
 
 /** Only fixed classes and validated shell statuses can leave the hook. */
-export function toolFailure(payload: ParsedPayload): {
-  class: CommandErrorClass | "adapter_tool_failure";
+export function toolFailure(
+  payload: ParsedPayload,
+  adapter?: EventAdapterIdV3,
+): {
+  class: CommandErrorClass;
   code?: string;
 } {
-  const response = payload.tool_response as { error?: unknown; code?: unknown } | undefined;
-  for (const error of [payload.raw.error, response?.error, response]) {
-    if (error && typeof error === "object" && "code" in error && typeof error.code === "string") {
-      const reason = TOOL_ERROR_CODES.get(error.code);
-      if (reason) return { class: reason };
-    }
-  }
-  // A pipeline, redirect, or another command can change the status or hide a
-  // failure, so require a single simple search and no other diagnostic.
-  if (payload.tool_name === "Bash" || payload.tool_name === "Shell") {
-    const input = payload.tool_input as { command?: unknown } | undefined;
-    const command = typeof input?.command === "string" ? input.command.trim() : "";
-    const error = typeof payload.raw.error === "string" ? payload.raw.error.trim() : "";
-    if (
-      isBareExitOne(payload) &&
-      /^(?:# intent:[^\n]*\n\s*)?(?:rg|grep|git[ \t]+grep)[ \t]+[^\r\n;&|<>$\x60()]+$/.test(command)
-    ) {
-      return { class: "search_no_match", code: "exit_1" };
-    }
-    const status = shellStatus(payload.raw, error);
-    if (status === 127 && /^Exit code 127\r?\n[^\r\n]*: command not found$/.test(error)) {
-      return { class: "command_not_found" };
-    }
-    // A final Python traceback can follow a large amount of unrelated output.
-    // Match its shape without retaining any path, key, or preceding output.
-    if (
-      status === 1 &&
-      /(?:^|\n)[ \t]*python(?:3(?:\.\d+)?)?[ \t]/.test(command) &&
-      /(?:^|\n)Traceback \(most recent call last\):\r?\n {2}File "[^"\r\n]+", line \d+\b[\s\S]*\nKeyError: [^\r\n]+$/.test(
-        error.slice(-4096),
-      )
-    ) {
-      return { class: "python_key_error", code: "exit_1" };
-    }
-    if (status !== undefined) return { class: "adapter_tool_failure", code: `exit_${status}` };
-  }
-  return { class: "adapter_tool_failure" };
-}
+  const { raw, tool_name, tool_response } = payload;
+  const shell = ["bash", "shell", "exec_command", "shell_command"].includes(
+    tool_name?.toLowerCase() ?? "",
+  );
+  const input = payload.tool_input as { command?: unknown; cmd?: unknown } | undefined;
+  const invoked = input?.command ?? input?.cmd;
+  const command = shell && typeof invoked === "string" ? invoked.trim() : "";
+  const statuses: unknown[] = [];
+  let reason: CommandErrorClass | undefined;
+  let details = false;
 
-function isBareExitOne({ raw, tool_response }: ParsedPayload): boolean {
+  // Restrict the classifier to error channels. The same hook also contains
+  // tool input and output, which can quote unrelated errors.
+  function inspect(fields: Record<string, unknown>) {
+    if (
+      fields.ok === true ||
+      fields.success === true ||
+      fields.isError === false ||
+      fields.outcome === "succeeded"
+    ) {
+      details = true;
+      return;
+    }
+    const diagnostic: Record<string, unknown> = {};
+    statuses.push(fields.exit_code, fields.exitCode);
+    for (const key of DIAGNOSTIC_FIELDS) {
+      const value = Object.getOwnPropertyDescriptor(fields, key)?.value;
+      if (!hasContent(value)) continue;
+      // A generic completion marker adds no evidence beyond the hook itself.
+      if (key === "status" && (value === "failed" || value === "error")) continue;
+      if ((key === "response" || key === "details") && typeof value !== "object") continue;
+      if (shell && key === "error" && typeof value === "string") {
+        const header = /^Exit code ([1-9]\d{0,2})(?:\r?\n|$)/.exec(value.trim());
+        if (header) {
+          statuses.push(Number(header[1]));
+          if (header[0] === value.trim()) continue;
+        }
+        // A failing shell can include an unrelated traceback from a log file.
+        if (
+          value.slice(-4096).includes("Traceback (most recent call last):") &&
+          !/(?:^|\n|[|;&])[ \t]*python(?:3(?:\.\d+)?)?[ \t]/.test(command)
+        ) {
+          details = true;
+          continue;
+        }
+      }
+      diagnostic[key] = value;
+      details = true;
+    }
+    // Ordinary output can disqualify a bare exit without supplying a cause.
+    if (
+      hasContent(fields.stdout) ||
+      hasContent(fields.output) ||
+      fields.signal ||
+      fields.is_interrupt
+    )
+      details = true;
+    reason ??= classifyFailure(diagnostic);
+    // MCP calls can carry the failure in text blocks. Unmarked content is
+    // ordinary tool output, even when it happens to contain an error message.
+    if (fields.isError === true && Array.isArray(fields.content)) {
+      for (const block of fields.content.slice(0, 4)) {
+        if (block?.type !== "text" || typeof block.text !== "string" || !block.text.trim())
+          continue;
+        details = true;
+        reason ??= classifyFailure(block.text);
+      }
+    }
+  }
+
+  inspect(raw);
+  if (tool_response && typeof tool_response === "object") {
+    inspect(tool_response as Record<string, unknown>);
+  } else if (typeof tool_response === "string" && tool_response.trim()) {
+    // OpenCode and OpenClaw put the error itself in the response on failure.
+    if (!shell || adapter === "opencode" || adapter === "openclaw")
+      inspect({ error: tool_response });
+    else details = true;
+  }
+
+  const exits = statuses.filter((value) => value !== undefined);
+  const exit = exits[0];
+  const status =
+    shell &&
+    typeof exit === "number" &&
+    Number.isInteger(exit) &&
+    exit >= 1 &&
+    exit <= 255 &&
+    exits.every((value) => value === exit)
+      ? exit
+      : undefined;
   if (
-    tool_response ||
-    raw.stderr ||
-    raw.error_message ||
-    raw.errorMessage ||
-    raw.message ||
-    raw.output ||
-    raw.signal ||
-    raw.is_interrupt
+    shell &&
+    exits.length > 0 &&
+    ((reason === "command_not_found" && status !== 127) ||
+      (reason === "python_key_error" && status !== 1))
   )
-    return false;
-  const statuses = [raw.exit_code, raw.exitCode].filter((value) => value !== undefined);
-  if (statuses.some((status) => status !== 1)) return false;
-  // Claude reports a status-only failure as a dedicated one-line error.
-  return raw.error === undefined
-    ? statuses.length > 0
-    : typeof raw.error === "string" && raw.error.trim() === "Exit code 1";
+    reason = undefined;
+
+  // A pipeline, redirect, second command or diagnostic can change the meaning
+  // of exit 1. Only a single, quiet search is a confirmed no-match.
+  if (
+    !reason &&
+    status === 1 &&
+    !details &&
+    !tool_response &&
+    (raw.error === undefined ||
+      (typeof raw.error === "string" && raw.error.trim() === "Exit code 1")) &&
+    /^(?:# intent:[^\n]*\n\s*)?(?:rg|grep|git[ \t]+grep)[ \t]+[^\r\n;&|<>$\x60()]+$/.test(command)
+  ) {
+    reason = "search_no_match";
+  }
+  if (!reason) {
+    if (details || (exits.length > 0 && status === undefined)) reason = "diagnostic_unrecognized";
+    else reason = status === undefined ? "diagnostic_absent" : "exit_status_only";
+  }
+  return {
+    class: reason,
+    ...(status !== undefined ? { code: `exit_${status}` } : {}),
+  };
 }
 
 function safeToken(value: string, fallback: string): string {

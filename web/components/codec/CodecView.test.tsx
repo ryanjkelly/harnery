@@ -232,6 +232,46 @@ for (const width of [390, 1600]) {
   });
 }
 
+test("Cards and Theater keep unresolved errors ahead of unrelated recoveries and skip generic AI echoes", () => {
+  const { panel, render } = sampleCard();
+  delete panel.operation;
+  const summary = panel.semantic!.summary!;
+  panel.last_recovery = {
+    ...panel.activity,
+    observed_at: new Date(Date.parse(panel.activity.observed_at) + 1000).toISOString(),
+    value: { reason: "Unknown option", failed_at: panel.activity.observed_at },
+  };
+  for (const reason of [
+    "Command failed",
+    "Tool failed",
+    "Only an exit code was reported",
+    "Error details were not recognized",
+    "No error details were reported",
+  ]) {
+    const exit_code = reason === "No error details were reported" ? undefined : 1;
+    panel.last_failure = {
+      ...panel.activity,
+      value: { reason, exit_code, first_event_id: "failed", action: "Inspect the files" },
+    };
+    summary.value = `${reason}${exit_code ? " (exit 1)" : ""} during the check.`;
+    summary.evidence_event_ids = ["failed"];
+    panel.semantic!.headline = summary;
+    panel.semantic!.attention = summary;
+    panel.focus_bubble = {
+      ...panel.activity,
+      value: { text: summary.value, basis: "inferred" },
+    };
+    for (const theater of [false, true]) {
+      const html = render(1600, theater);
+      expect(html).toContain("Last error");
+      expect(html).toContain(reason);
+      expect(html).toContain("Inspect the files");
+      expect(html).not.toContain("Retry succeeded");
+      expect(html).not.toContain(summary.value);
+    }
+  }
+});
+
 for (const width of [390, 1600]) {
   test(`Cards and Theater at ${width}px keep the specific incident when alert art expires`, () => {
     const { panel, render } = sampleCard();
@@ -384,7 +424,7 @@ test("the summary panel distinguishes protected priority slots, exhausted reader
   expect(html).toContain("Summaries now · 8 current · 2 stale");
   expect(html).toContain("Past hour · 4 failures · 2 recovered");
   expect(html).toContain("AI cited the cause for 1 of 4 · median 14s");
-  expect(html).toContain("No specific cause recorded for 2");
+  expect(html).toContain("Cause recorded for 2 of 4 · 2 unknown");
   expect(html).toContain("13 active sessions · 4 eligible readers");
   expect(html).toContain("Low subscription allowance");
   expect(html).toContain("Verified summaries reused from cache this run · 3");

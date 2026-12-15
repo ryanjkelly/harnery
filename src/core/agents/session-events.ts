@@ -21,6 +21,7 @@ import { writeProducerDiagnosticV3 } from "../events/v3/producers/intake.ts";
 import { readHookProducerStateByInstanceV3 } from "../events/v3/producers/recorder.ts";
 import { resolveEmitRoot } from "./canonical-emit.ts";
 
+export { classifyFailure } from "../events/v3/failure-diagnostic.ts";
 export type { CommandErrorClass } from "../events/v3/live-observation.ts";
 
 /** Event types accepted by `writeSessionEvent`. */

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Value } from "@sinclair/typebox/value";
+import { COMMAND_ERROR_LABELS } from "../events/v3/live-observation.ts";
 import {
   SEMANTIC_PROMPT_CONTRACT_VERSION,
   SemanticAgentReadModelV2Schema,
@@ -136,6 +137,26 @@ describe("semantic read-model contract", () => {
     } else source.attention = failure;
     return source;
   }
+
+  test("every public failure label survives privacy and citation checks, even DNS resolution errors", () => {
+    for (const [code, reason] of Object.entries(COMMAND_ERROR_LABELS)) {
+      if (code === "search_no_match") continue;
+      const source = incidentSource();
+      const label = `${reason} (exit 1)`;
+      Object.assign(source.attention!, { label, error_class: code });
+      const candidate = reply();
+      candidate.meaning.summary.evidence_event_ids = [FAILURE];
+      candidate.meaning.summary.value = label;
+      expect(validateSemanticEvidencePrivacy(source).ok).toBe(true);
+      const validated = validateSemanticModelReply(candidate, source);
+      if (!validated.ok) throw new Error(`${code}: ${validated.issues.join(", ")}`);
+      expect(hasSpecificIncidentReason(source)).toBe(
+        !["exit_status_only", "diagnostic_absent", "diagnostic_unrecognized"].includes(code),
+      );
+      candidate.meaning.summary.value += ". The issue was resolved.";
+      expect(validateSemanticModelReply(candidate, source).ok).toBe(false);
+    }
+  });
 
   test("counts a quoted diagnosis with the failure citation, not unrelated sentences or bare IDs", () => {
     const source = incidentSource();

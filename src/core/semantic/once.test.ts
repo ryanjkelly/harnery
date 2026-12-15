@@ -873,6 +873,39 @@ test("counts the first cited reason at completion once, even through cache repla
   }
 });
 
+test("honest gaps release the priority slot without improving the diagnosis count", async () => {
+  for (const label of [
+    "Only an exit code was reported (exit 144)",
+    "No error details were reported",
+    "Error details were not recognized (exit 1)",
+  ]) {
+    const root = fixtureRoot();
+    try {
+      const source = failingEvidence(label);
+      const output = reply(source);
+      output.meaning.summary.value = label;
+      const input = {
+        coordRoot: root,
+        evidence: [source],
+        adapters: fakeAdapters(source, { count: 0 }, output),
+        now: () => new Date(NOW),
+      };
+      expect((await runSemanticOnce(input)).quality).toMatchObject({
+        failures_observed: 1,
+        missing_reason: 1,
+        failures_explained: 0,
+      });
+      expect(readSemanticManifest(root)?.incidents?.[0]).toMatchObject({
+        cited: true,
+        specific: false,
+      });
+      expect((await runSemanticOnce(input)).model_calls).toBe(0);
+    } finally {
+      removeDir(root);
+    }
+  }
+});
+
 test("a generic exit code, an unrelated accepted summary and a rejected claim are not diagnoses", async () => {
   for (const mode of ["generic", "unrelated", "rejected"]) {
     const root = fixtureRoot();

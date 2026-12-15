@@ -1,3 +1,20 @@
+import { COMMAND_ERROR_LABELS } from "../events/v3/live-observation.ts";
+
+// Keep a citation useful for scheduling and deduplication even when the
+// observation only explains why a diagnosis is unavailable.
+const specificLabels = new Set<string>(["Timed out", ...Object.values(COMMAND_ERROR_LABELS)]);
+for (const label of [
+  COMMAND_ERROR_LABELS.exit_status_only,
+  COMMAND_ERROR_LABELS.diagnostic_unrecognized,
+  COMMAND_ERROR_LABELS.diagnostic_absent,
+  COMMAND_ERROR_LABELS.search_no_match,
+])
+  specificLabels.delete(label);
+
+export function hasSpecificIncidentLabel(label: string | undefined): boolean {
+  return !!label && specificLabels.has(label.replace(/ \(exit -?\d+\)$/, ""));
+}
+
 /** Shared by the reader and Codec. A phase, tag or unrelated sentence with
  * the right citation is not an explanation of the observed failure. */
 type ExplanationField = { value: string; evidence_event_ids?: readonly string[] };
