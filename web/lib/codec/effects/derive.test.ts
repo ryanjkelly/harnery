@@ -86,7 +86,30 @@ describe("Codec effect derivation", () => {
     expect(change({ activity: shown("needs-input") })).toEqual(["resumed"]);
     expect(change({ presence: shown("unknown") })).toEqual([]);
     expect(change({ activity: shown("unknown") })).toEqual([]);
-    expect(change({ activity: shown("idle") }, { lifecycle: shown("done") })).toEqual([]);
+    expect(change({ activity: shown("idle") }, { lifecycle: shown("done") })).toEqual([
+      "completed",
+    ]);
+    expect(change({ lifecycle: shown("done") }, { lifecycle: shown("done") })).toEqual([]);
+    expect(change({}, { activity: shown("needs-input") })).toEqual(["input"]);
+    expect(change({}, { lifecycle: shown("blocked") })).toEqual(["blocked"]);
+    expect(change({}, { attention: shown("error") })).toEqual(["error"]);
+    expect(change({ attention: shown("error") }, { attention: shown("error") })).toEqual([]);
+    const attention: CodecPanelScene["attention"] = {
+      ...shown("completion" as const),
+      evidence_event_ids: ["check"],
+    };
+    const action = { category: "test", outcome: "ok", event_id: "check", observed_at: AT } as const;
+    expect(change({}, { attention, recent_actions: [action] })).toEqual(["passed"]);
+    expect(change({}, { attention, recent_actions: [{ ...action, category: "build" }] })).toEqual([
+      "passed",
+    ]);
+    expect(change({}, { attention, recent_actions: [{ ...action, event_id: "old" }] })).toEqual([]);
+    expect(change({}, { attention, recent_actions: [{ ...action, outcome: "error" }] })).toEqual(
+      [],
+    );
+    expect(change({}, { attention, recent_actions: [action], lifecycle: shown("done") })).toEqual([
+      "completed",
+    ]);
     expect(change({ activity: shown("idle") }, { presence: shown("offline") })).toEqual([]);
     expect(
       change(

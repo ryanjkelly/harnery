@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { CodecScene } from "../contracts";
-import type { CodecEffectEndpoint } from "./contracts";
+import { CODEC_EFFECT_LABELS, type CodecEffectEndpoint, type CodecEffectKind } from "./contracts";
 import { effectForPreview } from "./derive";
 import { ARRIVAL_MS, GATHER_MS, messagePosition } from "./message-art";
 import { createCodecEffectRuntime, measurePingGeometry, pingProgress } from "./runtime";
@@ -152,4 +152,23 @@ test("slow frames still reach the target before the message labels expire", () =
   expect(progress).toBe(1);
   expect(pingProgress(0, -10, 800)).toBe(0);
   expect(pingProgress(0, 3000, 800)).toBeLessThan(0.5);
+});
+
+test("each status keeps a single named endpoint and announcement without motion", () => {
+  const { runtime, scene, announcements, endpoints } = staticHarness();
+  for (const kind of Object.keys(CODEC_EFFECT_LABELS) as CodecEffectKind[]) {
+    if (kind === "ping") continue;
+    const cue = effectForPreview({ kind, sequence: 1, targetInstanceId: "a" });
+    expect(runtime.play(cue, scene)).toBe(true);
+    expect(endpoints.get("a")).toEqual({
+      kind,
+      label: CODEC_EFFECT_LABELS[kind],
+      role: "target",
+      phase: "impact",
+    });
+    expect(announcements.at(-1)).toBe(`Aster. ${CODEC_EFFECT_LABELS[kind]}.`);
+    runtime.cancelAll();
+    expect(endpoints.size).toBe(0);
+    expect(runtime.play(cue, scene)).toBe(false);
+  }
 });

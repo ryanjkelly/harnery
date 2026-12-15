@@ -86,6 +86,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
   const [effectTarget, setEffectTarget] = useState(agents[1]?.id ?? agents[0]?.id ?? "");
   const [effectPreview, setEffectPreview] = useState<CodecEffectPreview>();
   const [autoEffect, setAutoEffect] = useState(false);
+  const [tour, setTour] = useState(false);
   const [ambience, setAmbience] = useState<CodecScene["team_ambience"]["value"]>("busy");
   const [showRelationships, setShowRelationships] = useState(true);
   const [showRemoteAgents, setShowRemoteAgents] = useState(true);
@@ -129,15 +130,38 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
 
   // A selection change should never trigger an effect. Store only explicit
   // requests and keep IDs increasing across resets for runtime deduplication.
-  const triggerEffect = useCallback(() => {
-    if (effectDisabled) return;
-    setEffectPreview((previous) => ({
-      sequence: (previous?.sequence ?? 0) + 1,
-      kind: effectKind,
-      targetInstanceId: effectTarget,
-      ...(effectKind === "ping" ? { sourceInstanceId: effectFrom } : {}),
-    }));
-  }, [effectDisabled, effectFrom, effectKind, effectTarget]);
+  const triggerEffect = useCallback(
+    (kind: CodecEffectKind = effectKind) => {
+      if (!canPreviewCodecDebugEffect(kind, visibleIds, effectFrom, effectTarget)) return;
+      setEffectPreview((previous) => ({
+        sequence: (previous?.sequence ?? 0) + 1,
+        kind,
+        targetInstanceId: effectTarget,
+        ...(kind === "ping" ? { sourceInstanceId: effectFrom } : {}),
+      }));
+    },
+    [visibleIds, effectFrom, effectKind, effectTarget],
+  );
+
+  useEffect(() => {
+    if (!tour) return;
+    const kinds = (Object.keys(CODEC_EFFECT_LABELS) as CodecEffectKind[]).filter((kind) =>
+      canPreviewCodecDebugEffect(kind, visibleIds, effectFrom, effectTarget),
+    );
+    let index = 0;
+    let timer: number;
+    const next = () => {
+      const kind = kinds[index++];
+      if (!kind) {
+        setTour(false);
+        return;
+      }
+      triggerEffect(kind);
+      timer = window.setTimeout(next, kind === "ping" ? 3400 : 2600);
+    };
+    next();
+    return () => window.clearTimeout(timer);
+  }, [tour, triggerEffect, visibleIds, effectFrom, effectTarget]);
 
   useEffect(() => {
     if (!autoEffect || effectDisabled) return;
@@ -184,6 +208,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
     setEffectFrom(agents[0]?.id ?? "");
     setEffectTarget(agents[1]?.id ?? agents[0]?.id ?? "");
     setAutoEffect(false);
+    setTour(false);
     setAmbience("busy");
     setShowRelationships(true);
     setShowRemoteAgents(true);
@@ -352,6 +377,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                   Effect
                   <select
                     aria-label="Codec effect"
+                    disabled={tour}
                     data-codec-effect-kind
                     value={effectKind}
                     onChange={(event) => setEffectKind(event.target.value as CodecEffectKind)}
@@ -367,7 +393,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                   From
                   <select
                     aria-label="Effect source"
-                    disabled={effectKind !== "ping"}
+                    disabled={tour || effectKind !== "ping"}
                     value={effectFrom}
                     onChange={(event) => setEffectFrom(event.target.value)}
                   >
@@ -381,6 +407,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                 <label>
                   Target
                   <select
+                    disabled={tour}
                     aria-label="Effect target"
                     value={effectTarget}
                     onChange={(event) => setEffectTarget(event.target.value)}
@@ -397,16 +424,27 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                   type="button"
                   data-codec-trigger-effect
                   data-codec-trigger-ping={effectKind === "ping" ? "true" : undefined}
-                  disabled={effectDisabled}
-                  onClick={triggerEffect}
+                  disabled={tour || effectDisabled}
+                  onClick={() => triggerEffect()}
                 >
                   Preview effect
+                </button>
+                <button
+                  type="button"
+                  data-codec-tour
+                  disabled={!visibleIds.has(effectTarget)}
+                  onClick={() => {
+                    setAutoEffect(false);
+                    setTour(!tour);
+                  }}
+                >
+                  {tour ? "Stop tour" : "Play all effects"}
                 </button>
                 <label className={styles.checkLabel}>
                   <input
                     type="checkbox"
                     checked={autoEffect}
-                    disabled={effectDisabled}
+                    disabled={tour || effectDisabled}
                     onChange={(event) => setAutoEffect(event.target.checked)}
                   />
                   Repeat every 6.5 seconds

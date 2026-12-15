@@ -20,12 +20,17 @@ import {
   Activity,
   ChevronLeft,
   ChevronRight,
+  ChevronsRight,
+  CircleCheck,
   CircleDashed,
   ExternalLink,
   FolderOpen,
   Hammer,
+  Link2,
+  LockOpen,
   Mail,
   Maximize2,
+  MessageCircleMore,
   Minimize2,
   Network,
   PackageCheck,
@@ -36,7 +41,10 @@ import {
   Pause,
   Pencil,
   Play,
+  Radio,
   Search,
+  ShieldMinus,
+  Star,
   TestTube,
   TriangleAlert,
   Wrench,
@@ -106,6 +114,7 @@ import {
   selectRoster,
 } from "./CodecRoster";
 import { CodecRuntimeStrip } from "./CodecRuntimeStrip";
+import { CodecStatusArt, signalStyle } from "./CodecStatusArt";
 import styles from "./codec.module.css";
 
 /* eslint-disable @next/next/no-img-element -- pack portraits are local
@@ -756,9 +765,23 @@ export function CodecView({
   );
 }
 
+const effectIcons = {
+  ping: Mail,
+  resumed: ChevronsRight,
+  online: Radio,
+  input: MessageCircleMore,
+  completed: Star,
+  blocked: ShieldMinus,
+  unblocked: LockOpen,
+  restored: Activity,
+  "dependency-completed": Link2,
+  passed: CircleCheck,
+  error: TriangleAlert,
+};
+
 function EffectEndpointCue({ effect }: { effect: CodecEffectEndpoint }) {
   const source = effect.role === "source";
-  const Icon = effect.kind === "ping" ? Mail : Activity;
+  const Icon = effectIcons[effect.kind];
   return (
     <div
       data-codec-effect-endpoint
@@ -911,6 +934,7 @@ function MobileCodecPanel({
       aria-label={`Agent ${panel.identity.display_name}, card ${position} of ${total}`}
       data-instance={panel.instance_id}
       data-codec-effect-anchor={panel.instance_id}
+      style={signalStyle(effect)}
       data-codec-mobile-card
       data-effect-kind={effect?.kind ?? "idle"}
       data-effect-role={effect?.role ?? "idle"}
@@ -930,6 +954,7 @@ function MobileCodecPanel({
           effect.role === "target" &&
           effect.phase === "impact" &&
           styles.pingDestinationImpact,
+        effect && effect.kind !== "ping" && styles.statusEvent,
         !effect && styles.pingIdle,
         offline && styles.panelOffline,
         unknownPresence && styles.panelStale,
@@ -962,7 +987,7 @@ function MobileCodecPanel({
 
       <div className={styles.mobileCardHero}>
         <div className={styles.mobilePortraitColumn}>
-          <PortraitSurface panel={panel} />
+          <PortraitSurface panel={panel} effect={effect} />
         </div>
         <div className={styles.mobileCardSnapshot}>
           <p className={styles.mobileTaskLabel}>Current assignment</p>
@@ -1287,24 +1312,41 @@ function RelationshipLines({
       >
         <title>Agent relationships</title>
         {lines.map((line) => (
-          <line
-            key={line.id}
-            x1={line.x1}
-            y1={line.y1}
-            x2={line.x2}
-            y2={line.y2}
-            stroke={line.color}
-            strokeWidth={2}
-            strokeLinecap="round"
-            data-relationship-kind={line.kind}
-            data-relationship-status={line.status}
-            className={cn(
-              styles.flowLine,
-              line.kind === "shared-coordination" && styles.flowLineCoordination,
-              line.status === "waiting" && styles.flowLineWaiting,
-              line.status === "blocked" && styles.flowLineBlocked,
+          <g key={line.id}>
+            <line
+              x1={line.x1}
+              y1={line.y1}
+              x2={line.x2}
+              y2={line.y2}
+              stroke={line.color}
+              strokeWidth={2}
+              strokeLinecap="round"
+              data-relationship-kind={line.kind}
+              data-relationship-status={line.status}
+              className={cn(
+                styles.flowLine,
+                line.kind === "shared-coordination" && styles.flowLineCoordination,
+                line.status === "waiting" && styles.flowLineWaiting,
+                line.status === "blocked" && styles.flowLineBlocked,
+              )}
+            />
+            {line.status !== "blocked" && (
+              <line
+                className={cn(
+                  styles.flowPulse,
+                  line.kind === "shared-coordination" && styles.flowLineCoordination,
+                  line.status === "waiting" && styles.flowLineWaiting,
+                )}
+                x1={line.x1}
+                y1={line.y1}
+                x2={line.x2}
+                y2={line.y2}
+                stroke={line.color}
+                strokeWidth={4}
+                strokeLinecap="round"
+              />
             )}
-          />
+          </g>
         ))}
       </svg>
       <ul className="sr-only" aria-label="Agent relationships">
@@ -1419,6 +1461,7 @@ const CodecPanel = memo(function CodecPanel({
       aria-label={`Agent ${panel.identity.display_name}`}
       data-instance={panel.instance_id}
       data-codec-effect-anchor={panel.instance_id}
+      style={signalStyle(effect)}
       data-codec-card
       data-effect-kind={effect?.kind ?? "idle"}
       data-effect-role={effect?.role ?? "idle"}
@@ -1436,14 +1479,13 @@ const CodecPanel = memo(function CodecPanel({
         panelPalette(panel.identity.display_name),
         ATTENTION_RING[panel.attention.value],
         panel.friction && "ring-1 ring-amber-400/50",
-        panel.attention.value === "error" && styles.errorFlash,
-        panel.attention.value === "completion" && styles.completionBurst,
         effect?.kind === "ping" && effect.role === "source" && styles.pingSource,
         effect?.kind === "ping" && effect.role === "target" && styles.pingDestination,
         effect?.kind === "ping" &&
           effect.role === "target" &&
           effect.phase === "impact" &&
           styles.pingDestinationImpact,
+        effect && effect.kind !== "ping" && styles.statusEvent,
         !effect && styles.pingIdle,
         offline && styles.panelOffline,
         unknownPresence && styles.panelStale,
@@ -1451,7 +1493,7 @@ const CodecPanel = memo(function CodecPanel({
     >
       {effect && <EffectEndpointCue effect={effect} />}
       <div className={styles.portraitColumn}>
-        <PortraitSurface panel={panel} />
+        <PortraitSurface panel={panel} effect={effect} />
       </div>
 
       <div className={styles.panelBody}>
@@ -1573,7 +1615,13 @@ function CardActivity({ panel, parentName }: { panel: CodecPanelScene; parentNam
   );
 }
 
-function PortraitSurface({ panel }: { panel: CodecPanelScene }) {
+function PortraitSurface({
+  panel,
+  effect,
+}: {
+  panel: CodecPanelScene;
+  effect?: CodecEffectEndpoint;
+}) {
   const label = activityLabel(panel);
   const detail =
     isWorking(panel) &&
@@ -1612,6 +1660,7 @@ function PortraitSurface({ panel }: { panel: CodecPanelScene }) {
     >
       <div data-codec-portrait-surface className={styles.portraitTooltipSurface}>
         <Portrait panel={panel} />
+        {effect && effect.kind !== "ping" && <CodecStatusArt effect={effect} />}
         <div
           data-codec-portrait-readout
           data-presence={panel.presence.value}
@@ -2079,6 +2128,7 @@ function OperationCue({
           className={cn(
             styles.operationState,
             operation?.value.state === "output-flow" &&
+              isWorking(panel) &&
               panel.telemetry?.value !== "degraded" &&
               styles.outputFlow,
           )}
@@ -2162,7 +2212,14 @@ function Portrait({ panel }: { panel: CodecPanelScene }) {
   }, [failure, source]);
 
   return (
-    <span className={cn(styles.portraitFrame, !online && styles.portraitStatic)} aria-hidden>
+    <span
+      className={cn(
+        styles.portraitFrame,
+        !online && styles.portraitStatic,
+        isWorking(panel) && panel.telemetry?.value !== "degraded" && styles.breathing,
+      )}
+      aria-hidden
+    >
       {src ? (
         // biome-ignore lint/performance/noImgElement: local 512px WebP pack assets should not be re-encoded
         <img
@@ -2176,11 +2233,7 @@ function Portrait({ panel }: { panel: CodecPanelScene }) {
           onError={() => {
             if (source) setFailure((current) => recordPortraitFailure(source, current));
           }}
-          className={cn(
-            styles.portraitImage,
-            online && panel.activity.value === "working" && styles.breathing,
-            !online && styles.portraitImageOffline,
-          )}
+          className={cn(styles.portraitImage, !online && styles.portraitImageOffline)}
         />
       ) : (
         <span

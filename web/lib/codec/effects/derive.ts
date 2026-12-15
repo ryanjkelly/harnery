@@ -9,6 +9,11 @@ import type {
 const priority: Record<CodecEffectKind, CodecEffectPriority> = {
   ping: 3,
   resumed: 1,
+  input: 2,
+  blocked: 2,
+  error: 2,
+  passed: 1,
+  completed: 2,
   online: 2,
   unblocked: 2,
   restored: 2,
@@ -82,6 +87,16 @@ function effectForPanelChange(
     targetInstanceId: next.instance_id,
     priority: priority[kind],
   });
+  if (previous.presence.value === "online") {
+    if (next.activity.value === "needs-input" && previous.activity.value !== "needs-input")
+      return cue("input");
+    if (next.lifecycle.value === "blocked" && previous.lifecycle.value !== "blocked")
+      return cue("blocked");
+    if (next.lifecycle.value === "done" && previous.lifecycle.value === "active")
+      return cue("completed");
+    if (next.attention.value === "error" && previous.attention.value !== "error")
+      return cue("error");
+  }
   if (previous.lifecycle.value === "blocked" && next.lifecycle.value === "active") {
     return cue("unblocked");
   }
@@ -89,6 +104,17 @@ function effectForPanelChange(
     return cue("restored");
   }
   if (previous.presence.value === "offline") return cue("online");
+  if (
+    previous.presence.value === "online" &&
+    next.attention.value === "completion" &&
+    previous.attention.value !== "completion"
+  ) {
+    const action = next.recent_actions.find((action) =>
+      next.attention.evidence_event_ids?.includes(action.event_id),
+    );
+    if (action?.outcome === "ok" && (action.category === "build" || action.category === "test"))
+      return cue("passed");
+  }
   // A successful tool call is routine and says nothing about task completion.
   // Only show the transition into work when the previous state is known.
   if (

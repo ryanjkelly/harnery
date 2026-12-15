@@ -3,6 +3,11 @@ import type { CodecScene } from "../contracts";
 export const CODEC_EFFECT_LABELS = {
   ping: "Message",
   resumed: "Work resumed",
+  input: "Needs input",
+  blocked: "Task blocked",
+  error: "Recent error",
+  passed: "Check passed",
+  completed: "Task complete",
   online: "Back online",
   unblocked: "Unblocked",
   restored: "Telemetry restored",
