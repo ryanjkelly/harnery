@@ -5,9 +5,10 @@ import type { CodecPanelScene, CodecRuntimeValue } from "@/lib/codec/contracts";
 import { badgeModel, EFFORT_LEVELS, reportedRuntime } from "@/lib/codec/runtime-labels";
 import { CodecRuntimeBadge } from "./CodecRuntimeBadge";
 
-function badge(runtime?: Partial<CodecRuntimeValue>) {
+function badge(runtime?: Partial<CodecRuntimeValue>, machine?: string) {
   const panel = {
     identity: { display_name: "Aster" },
+    machine,
     runtime: runtime && { value: runtime },
   } as CodecPanelScene;
   const component = CodecRuntimeBadge({ panel });
@@ -94,4 +95,13 @@ test("harness, model, effort and speed change their own SVG marks independently"
   }
   expect(badgeModel(reportedRuntime(base))).toEqual({ base: "gpt-6.3-astra", code: "A6.3" });
   expect(badgeModel(reportedRuntime({ ...base, model: "claude-opus-5-5" }))?.code).toBe("O5.5");
+});
+
+test("a remote badge explains a missing report without assigning a model to the harness", () => {
+  const older = badge({ harness: "claude-code" }, "studio");
+  expect(older.icon).toContain(">—</text>");
+  expect(older.tip).toContain("Not reported by studio");
+  const current = badge({ harness: "claude-code", model: "claude-opus-5-5" }, "studio");
+  expect(current.icon).toContain(">O5.5</text>");
+  expect(current.tip).toContain("claude-opus-5-5");
 });

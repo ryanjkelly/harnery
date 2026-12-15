@@ -12,7 +12,6 @@
  */
 
 import type { AgentsSnapshot, Heartbeat } from "@/lib/coord-reader";
-
 import { nativeInstanceIdV3 } from "../../../src/core/events/v3/live-route-observer";
 import { projectActivityChannels, unknownActivityChannels } from "./activity";
 import {
@@ -34,6 +33,7 @@ import {
   type Presented,
 } from "./contracts";
 import { deriveExpressiveChannels, type ExpressiveAction } from "./expression";
+import { tuningFromModel } from "./runtime-labels";
 import { projectCodecMeasurements } from "./timing";
 
 /** Decay windows (ms) for rhythm cues; deterministic against `now`. */
@@ -360,38 +360,6 @@ function present<T>(
   const out: Presented<T> = { value, provenance, confidence, observed_at: observedAt };
   if (evidenceIds && evidenceIds.length > 0) out.evidence_event_ids = evidenceIds;
   return out;
-}
-
-const RUNTIME_EFFORT_TOKENS = new Set([
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
-]);
-
-/** Cursor makes tuning part of its canonical model id. Other adapters carry
- * observed tuning on their runtime attestation instead; this derivation is
- * the fallback for Cursor evidence that predates observed tuning. Absent
- * values remain null instead of being guessed. */
-function tuningFromModel(
-  harness: string | null,
-  model: string | null,
-): Pick<CodecRuntimeValue, "effort" | "speed"> {
-  if (harness !== "cursor" || !model) return { effort: null, speed: null };
-  const tokens = model.toLowerCase().split("-");
-  let effort: string | null = null;
-  for (let index = tokens.length - 1; index >= 0; index -= 1) {
-    const token = tokens[index];
-    if (token && RUNTIME_EFFORT_TOKENS.has(token)) {
-      effort = token;
-      break;
-    }
-  }
-  return { effort, speed: tokens.includes("fast") ? "fast" : null };
 }
 
 function runtimeInfo(

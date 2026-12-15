@@ -85,6 +85,8 @@ export function CodecRuntimeBadge({ panel }: { panel: CodecPanelScene }) {
   const values = reportedRuntime(runtime);
   const { harness, speed, effort } = values;
   const model = badgeModel(values);
+  const missingModel = panel.machine ? `Not reported by ${panel.machine}` : "Not reported";
+  const modelCode = model?.code ?? (panel.machine ? "—" : "?");
   const providerLogo = logoUrl(runtime?.model_provider);
   const accent = harnessColors.get(harness ?? "") ?? "#bbccdf";
   const ink = { "--badge-ink": accent } as CSSProperties;
@@ -95,7 +97,12 @@ export function CodecRuntimeBadge({ panel }: { panel: CodecPanelScene }) {
       mark: <HarnessMark name={harness} />,
       extra: runtime?.harness_version,
     },
-    { name: "Model", value: model?.base, mark: null, extra: runtime?.model_provider },
+    {
+      name: "Model",
+      value: model?.base ?? missingModel,
+      mark: null,
+      extra: runtime?.model_provider,
+    },
     { name: "Effort", value: effort, mark: <EffortMark effort={effort} /> },
     { name: "Speed", value: speed, mark: <SpeedMark speed={speed} /> },
   ];
@@ -124,7 +131,7 @@ export function CodecRuntimeBadge({ panel }: { panel: CodecPanelScene }) {
                         {row.mark}
                       </svg>
                     ) : (
-                      (model?.code ?? "?")
+                      modelCode
                     )}
                   </span>
                   {row.name}
@@ -172,7 +179,7 @@ export function CodecRuntimeBadge({ panel }: { panel: CodecPanelScene }) {
             fontSize={(model?.code.length ?? 0) > 4 ? 13.5 : 16.5}
             letterSpacing="-.6"
           >
-            {model?.code ?? "?"}
+            {modelCode}
           </text>
           <g transform="translate(5.6 39)">
             <EffortMark effort={effort} />

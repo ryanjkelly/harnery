@@ -62,3 +62,24 @@ export function badgeModel(runtime: ReturnType<typeof reportedRuntime>) {
 }
 
 export const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+
+/** Cursor makes tuning part of its canonical model id. Other adapters carry
+ * observed tuning on their runtime attestation instead; this derivation is
+ * the fallback for Cursor evidence that predates observed tuning. Absent
+ * values remain null instead of being guessed. */
+export function tuningFromModel(
+  harness: string | null,
+  model: string | null,
+): Pick<CodecRuntimeValue, "effort" | "speed"> {
+  if (harness !== "cursor" || !model) return { effort: null, speed: null };
+  const tokens = model.toLowerCase().split("-");
+  let effort: string | null = null;
+  for (let index = tokens.length - 1; index >= 0; index -= 1) {
+    const token = tokens[index];
+    if (token && EFFORT_LEVELS.includes(token)) {
+      effort = token;
+      break;
+    }
+  }
+  return { effort, speed: tokens.includes("fast") ? "fast" : null };
+}

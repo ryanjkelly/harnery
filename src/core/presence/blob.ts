@@ -59,13 +59,16 @@ export interface BuiltBlob {
 export function buildPresenceBlob(coordRoot: string, now: Date = new Date()): BuiltBlob {
   const machine = resolveMachineLabel();
   const agents: PresenceAgent[] = [];
-  const codecDigests = buildPresenceCodecDigests(coordRoot);
   const cutoffMs = now.getTime() - FRESHNESS_SECS * 1000;
 
-  for (const row of readLiveCoordinationRows(coordRoot)) {
-    if (row.kind === "transient") continue;
-    const ts = Date.parse(row.last_heartbeat);
-    if (!Number.isFinite(ts) || ts < cutoffMs) continue;
+  const live = readLiveCoordinationRows(coordRoot).filter(
+    (row) => row.kind !== "transient" && Date.parse(row.last_heartbeat) >= cutoffMs,
+  );
+  const codecDigests = buildPresenceCodecDigests(
+    coordRoot,
+    new Map(live.map((row) => [row.v3_instance_id, row.v3_generation_id])),
+  );
+  for (const row of live) {
     agents.push({
       instance_id: row.instance_id,
       name: strOr(row.name),
@@ -79,11 +82,7 @@ export function buildPresenceBlob(coordRoot: string, now: Date = new Date()): Bu
       files_touched: row.files_touched.slice(0, MAX_FILES_PER_AGENT),
       started_at: strOr(row.started_at),
       last_heartbeat: row.last_heartbeat,
-      codec:
-        codecDigests.get(row.instance_id) ??
-        codecDigests.get(
-          row.instance_id.startsWith("inst_") ? row.instance_id : `inst_${row.instance_id}`,
-        ),
+      codec: codecDigests.get(row.v3_instance_id),
     });
   }
 
@@ -104,6 +103,7 @@ export function buildPresenceBlob(coordRoot: string, now: Date = new Date()): Bu
     i: a.instance_id,
     n: a.name ?? null,
     k: a.kind ?? null,
+    p: a.platform ?? null,
     t: a.task ?? null,
     a: a.activity,
     l: a.task_state,
@@ -136,6 +136,15 @@ function clamp(v: string | undefined, max: number): string | undefined {
 function codecBasis(codec: PresenceCodecDigest | undefined): unknown {
   if (!codec) return null;
   return {
+    r: codec.runtime
+      ? [
+          codec.runtime.harness_version,
+          codec.runtime.model,
+          codec.runtime.model_provider,
+          codec.runtime.effort,
+          codec.runtime.speed,
+        ]
+      : null,
     o: codec.operation
       ? { category: codec.operation.category, label: codec.operation.label }
       : null,

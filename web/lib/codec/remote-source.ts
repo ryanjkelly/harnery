@@ -20,7 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { harneryDir } from "@/lib/coord-reader";
-
+import { codecRuntimeFields } from "../../../src/core/presence/codec-runtime";
 import {
   type CodecActionCategory,
   type CodecActionOutcome,
@@ -32,6 +32,7 @@ import {
   FALLBACK_PACK,
   type Presented,
 } from "./contracts";
+import { tuningFromModel } from "./runtime-labels";
 
 /** Blob ages: fresh blobs light presence; older ones degrade; oldest drop. */
 const BLOB_FRESH_MS = 120_000;
@@ -163,6 +164,13 @@ export function readRemotePresence(
       const codecAgeMs = codecObservedAt
         ? Math.max(0, nowMs - Date.parse(codecObservedAt))
         : undefined;
+      const harness = clampLabel(raw.platform) ?? null;
+      const runtime = record(codec?.runtime);
+      const runtimeId = eventId(runtime?.event_id);
+      const runtimeAt = iso(runtime?.observed_at, nowMs);
+      const settings = codecRuntimeFields(runtime && runtimeId && runtimeAt ? runtime : {});
+      const hasSettings = Object.keys(settings).length > 0;
+      const derived = tuningFromModel(harness, settings.model ?? null);
       const operationRaw = record(codec?.operation);
       const operationCategory = actionCategory(operationRaw?.category);
       const operationLabel = operationRaw?.label;
@@ -252,14 +260,16 @@ export function readRemotePresence(
               ),
         runtime: present(
           {
-            harness: clampLabel(raw.platform) ?? null,
-            model: null,
-            effort: null,
-            speed: null,
+            harness,
+            ...settings,
+            model: settings.model ?? null,
+            effort: settings.effort ?? derived.effort,
+            speed: settings.speed ?? derived.speed,
           },
-          raw.platform ? "projection" : "unknown",
-          raw.platform ? "medium" : "low",
-          publishedAt,
+          harness || hasSettings ? "projection" : "unknown",
+          online && (harness || hasSettings) ? "medium" : "low",
+          hasSettings && runtimeAt ? runtimeAt : publishedAt,
+          hasSettings && runtimeId ? [runtimeId] : undefined,
         ),
         ...(contextPercent !== undefined && contextObservedAt
           ? {

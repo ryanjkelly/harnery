@@ -1,5 +1,6 @@
 import type { EventV3 } from "../events/v3/contract.ts";
-import { readLedgerV3 } from "../events/v3/reader.ts";
+import { type PositionedEventV3, readLedgerV3 } from "../events/v3/reader.ts";
+import { codecRuntimeFields } from "./codec-runtime.ts";
 
 export type PresenceCodecCategory =
   | "research"
@@ -20,6 +21,7 @@ export interface PresenceCodecAction {
 export interface PresenceCodecDigest {
   schema_version: 1;
   observed_at: string;
+  runtime?: ReturnType<typeof codecRuntimeFields> & { event_id: string; observed_at: string };
   operation?: {
     category: PresenceCodecCategory;
     label: string;
@@ -46,10 +48,62 @@ const MAX_LEDGER_ROWS = 5_000;
 const MAX_ACTIONS = 3;
 
 /** Build a strict, content-free per-instance digest for encrypted presence. */
-export function buildPresenceCodecDigests(coordRoot: string): Map<string, PresenceCodecDigest> {
+export function buildPresenceCodecDigests(
+  coordRoot: string,
+  generations: ReadonlyMap<string, string>,
+): Map<string, PresenceCodecDigest> {
   const read = readLedgerV3(coordRoot);
   if (!read.complete) return new Map();
-  return projectPresenceCodecDigests(read.events.slice(-MAX_LEDGER_ROWS).map((row) => row.event));
+  return projectLiveCodecDigests(read.events, generations);
+}
+
+/** The last model change may predate the activity window by hours. Look
+ * backward in the already validated rows for one snapshot per live generation.
+ * Never revive an old operation or borrow a previous session's settings. */
+export function projectLiveCodecDigests(
+  rows: readonly PositionedEventV3[],
+  generations: ReadonlyMap<string, string>,
+): Map<string, PresenceCodecDigest> {
+  const recent = rows
+    .slice(-MAX_LEDGER_ROWS)
+    .flatMap(({ event }) =>
+      "generation_id" in event.scope &&
+      generations.get(event.scope.instance_id) === event.scope.generation_id
+        ? [event]
+        : [],
+    );
+  const digests = projectPresenceCodecDigests(recent);
+  const pending = new Map(generations);
+  for (let i = rows.length - 1; i >= 0 && pending.size; i--) {
+    const event = rows[i]!.event;
+    if (
+      event.event_type !== "session.started" &&
+      event.event_type !== "session.attestation_changed"
+    )
+      continue;
+    if (!("generation_id" in event.scope)) continue;
+    const { instance_id, generation_id } = event.scope;
+    if (pending.get(instance_id) !== generation_id) continue;
+    pending.delete(instance_id);
+    const { harness, model, tuning } = event.payload.runtime_attestation;
+    const fields = codecRuntimeFields({
+      harness_version: harness.state === "observed" ? harness.value.version : undefined,
+      model: model.state === "observed" ? model.value.id : undefined,
+      model_provider: model.state === "observed" ? model.value.provider : undefined,
+      effort: tuning.state === "observed" ? tuning.value.effort : undefined,
+      speed: tuning.state === "observed" ? tuning.value.speed : undefined,
+    });
+    if (!Object.keys(fields).length) continue;
+    const observed_at = event.time.observed_at;
+    const digest = digests.get(instance_id) ?? {
+      schema_version: 1,
+      observed_at,
+      recent_actions: [],
+    };
+    digest.runtime = { ...fields, observed_at, event_id: event.event_id };
+    digests.set(instance_id, digest);
+  }
+  return digests;
 }
 
 export function projectPresenceCodecDigests(

@@ -60,6 +60,82 @@ describe("readRemotePanels", () => {
     expect(p.character.pack_id).toBe("fallback-neutral");
   });
 
+  test("keeps reported runtime settings separate from relay freshness and rejects invalid fields", () => {
+    const runtime = {
+      event_id: "evt_runtime",
+      observed_at: "2026-08-16T09:00:00.000Z",
+      model: "claude-opus-5-5",
+      model_provider: "anthropic",
+      harness_version: "2.1.0",
+      effort: "xhigh",
+      speed: "standard",
+    };
+    const codec = { schema_version: 1, observed_at: "2026-08-16T11:59:35.000Z", runtime };
+    writeBlob("peer", {
+      v: 1,
+      machine: "peer",
+      published_at: "2026-08-16T11:59:40.000Z",
+      agents: [
+        agent({ platform: "claude-code", codec }),
+        agent({ instance_id: "legacy", platform: "claude-code" }),
+        agent({
+          instance_id: "bad",
+          platform: "claude-code",
+          codec: {
+            ...codec,
+            runtime: {
+              ...runtime,
+              model: "/private/file",
+              model_provider: "private",
+              speed: "secret text",
+              effort: "a".repeat(129),
+              harness_version: {},
+              prompt: "private",
+            },
+          },
+        }),
+        agent({
+          instance_id: "future",
+          platform: "claude-code",
+          codec: { ...codec, runtime: { ...runtime, observed_at: "2026-08-17T09:00:00.000Z" } },
+        }),
+        agent({
+          instance_id: "cursor",
+          platform: "cursor",
+          codec: {
+            ...codec,
+            runtime: { ...runtime, model: "gpt-5-high-fast", effort: undefined, speed: undefined },
+          },
+        }),
+      ],
+    });
+    const [current, legacy, bad, future, cursor] = readRemotePanels(NOW, root);
+    expect(current?.runtime).toEqual({
+      value: {
+        harness: "claude-code",
+        model: runtime.model,
+        model_provider: "anthropic",
+        harness_version: "2.1.0",
+        effort: "xhigh",
+        speed: "standard",
+      },
+      observed_at: runtime.observed_at,
+      confidence: "medium",
+      provenance: "projection",
+      evidence_event_ids: ["evt_runtime"],
+    });
+    for (const panel of [legacy, bad, future]) {
+      expect(panel?.runtime?.value).toEqual({
+        harness: "claude-code",
+        model: null,
+        effort: null,
+        speed: null,
+      });
+      expect(panel?.runtime?.evidence_event_ids).toBeUndefined();
+    }
+    expect(cursor?.runtime?.value).toMatchObject({ effort: "high", speed: "fast" });
+  });
+
   test("renders only validated remote Codec digest fields", () => {
     writeBlob("rk-machine", {
       v: 1,

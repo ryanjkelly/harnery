@@ -16,7 +16,9 @@ import {
   recordLiveHookSignalV3,
   resolveLiveEventLedgerRouteV3,
 } from "../events/v3/live-routing.ts";
+import { readLedgerV3 } from "../events/v3/reader.ts";
 import { buildPresenceBlob } from "./blob.ts";
+import { projectLiveCodecDigests } from "./codec-digest.ts";
 import { PRESENCE_REF_PREFIX, parseForEachRefOutput, sanitizeRefComponent } from "./git.ts";
 import { fetchPresence, publishPresence, readRemoteMachines } from "./index.ts";
 
@@ -208,6 +210,51 @@ describe("buildPresenceBlob", () => {
     expect(built.json).not.toContain("SENTINEL_INPUT");
     expect(built.json).not.toContain("SENTINEL_OUTPUT");
     expect(built.json).not.toContain("/private/");
+  });
+
+  test("relays late Claude model changes beyond the action window, only for the current generation", () => {
+    seedHeartbeat(cloneA, "live-1");
+    const route = resolveLiveEventLedgerRouteV3(cloneA);
+    if (route.state !== "v3") throw new Error("expected V3 route");
+    const report = (model: string) => {
+      recordLiveHookSignalV3({
+        coordRoot: cloneA,
+        route,
+        eventName: "pre-tool-use",
+        payload: {
+          session_id: "live-1",
+          tool_use_id: model,
+          tool_name: "Read",
+          model,
+          effort: "xhigh",
+          raw: {},
+        },
+        adapter: "claude-code",
+        instanceId: "live-1",
+      });
+      return buildPresenceBlob(cloneA);
+    };
+    const first = report("claude-sonnet-4-6");
+    const latest = report("claude-opus-5-5");
+    const runtime = latest.blob.agents[0]?.codec?.runtime;
+    expect(runtime).toMatchObject({
+      model: "claude-opus-5-5",
+      model_provider: "anthropic",
+      effort: "xhigh",
+    });
+    expect(latest.basisHash).not.toBe(first.basisHash);
+    const rows = readLedgerV3(cloneA).events;
+    const changed = rows.find(({ event }) => event.event_id === runtime?.event_id)?.event;
+    if (changed?.event_type !== "session.attestation_changed") throw new Error("missing change");
+    if (!("generation_id" in changed.scope)) throw new Error("missing generation");
+    const { instance_id, generation_id } = changed.scope;
+    const unrelated = rows[0]!;
+    const history = [...rows, ...Array(5001).fill(unrelated)];
+    const current = projectLiveCodecDigests(history, new Map([[instance_id, generation_id]]));
+    expect(current.get(instance_id)?.runtime).toEqual(runtime);
+    expect(current.get(instance_id)?.operation).toBeUndefined();
+    const replacement = projectLiveCodecDigests(history, new Map([[instance_id, "gen_new"]]));
+    expect(replacement.has(instance_id)).toBe(false);
   });
 
   test("basis hash changes on task change, not on heartbeat churn", () => {

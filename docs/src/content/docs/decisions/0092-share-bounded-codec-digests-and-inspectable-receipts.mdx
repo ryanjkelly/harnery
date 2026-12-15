@@ -45,9 +45,17 @@ labels and cannot improve with observed history.
 
 Keep presence blob version 1 and add an optional per-agent `codec` field. Old
 readers ignore the additive field. The digest is limited to a safe operation
-category and label, an observed context percentage, and three recent action
-categories and outcomes. Each item carries its event ID and observation time.
+category and label, an observed context percentage, three recent action
+categories and outcomes, and the current runtime settings. Each item carries
+its event ID and observation time.
 It never carries arguments, bodies, paths, targets, prompts, or errors.
+
+The harness alone cannot identify a model. Some sessions report it after
+startup, then run for hours without changing it. Keep the latest runtime
+report for the live instance and generation even when that report predates
+the recent actions. Allow only the harness version, model ID, provider,
+effort and speed. A change to any of these values triggers publication.
+Never fill a missing field from another session or an assumed default.
 
 Build the digest from validated V3 rows on the publishing machine. Read it
 through a second strict allowlist on the receiving machine. Malformed fields
