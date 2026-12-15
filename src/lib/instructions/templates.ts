@@ -611,6 +611,12 @@ or when a page stalls in a hidden Playwright tab:
    or after five idle minutes, bind the window again (\`get_browser_state\`
    with \`pid\` and \`window_id\`, then the \`browser_prepare\` call it
    names if it asks) and use the new \`target_id\` and \`tab_id\`.
+   Each new attach can make Chrome stop the person with "Allow remote
+   debugging?", so open one window, keep it for the whole task, and never
+   close and reopen it, or attach again in a loop, to recover. If binding
+   again is refused once, or the same page breaks the reader twice, finish
+   in that window through \`get_window_state\`, agent-desktop refs or a
+   screenshot, which attach nothing.
 3. Never type into a password or code field, and never click through a
    password manager's save or fill offer. \`call\` refuses both (exit 4):
    tell the person, or use the sign-in route below.

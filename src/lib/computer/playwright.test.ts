@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { internalKey, table } from "../../../tests/helpers/leveldb-table.ts";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import type { SpawnResult } from "./driver-support.ts";
 import {
@@ -36,13 +37,61 @@ function storageRecord(token: string): Buffer {
   ]);
 }
 
+/** The same record after Chrome compacts it into a compressed table. */
+function storageTable(token: string | null, sequence: number): Buffer {
+  const origin = `chrome-extension://${PLAYWRIGHT_EXTENSION_ID}`;
+  const entries = [
+    { key: internalKey(`META:${origin}`, sequence + 1), value: Buffer.from("meta") },
+    { key: internalKey(`_${origin}\u0000\u0001aaa`, sequence), value: Buffer.from("\u0001x") },
+    {
+      key: internalKey(`_${origin}\u0000\u0001auth-token`, sequence, token !== null),
+      value: Buffer.from(token === null ? "" : `\u0001${token}`, "latin1"),
+    },
+    // A later key, so the index block does not repeat the token's key in full.
+    { key: internalKey(`_${origin}\u0000\u0001zzz`, sequence), value: Buffer.from("\u0001x") },
+  ];
+  return table(entries, { perBlock: entries.length });
+}
+
 describe("readExtensionToken", () => {
-  test("reads the newest token across log and table files", () => {
-    const older = "0".repeat(43);
+  const older = "0".repeat(43);
+
+  test("prefers the log over a table", () => {
     expect(
       readExtensionToken([
         { name: "000012.log", bytes: storageRecord(TOKEN) },
-        { name: "000005.ldb", bytes: storageRecord(older) },
+        { name: "000005.ldb", bytes: storageTable(older, 10) },
+      ]),
+    ).toBe(TOKEN);
+  });
+
+  test("reads a token compacted into a compressed table", () => {
+    const bytes = storageTable(TOKEN, 10);
+    // The case a byte search misses: the key is not contiguous in the file.
+    expect(bytes.includes(`${PLAYWRIGHT_EXTENSION_ID}\u0000\u0001auth-token`)).toBe(false);
+    expect(readExtensionToken([{ name: "000005.ldb", bytes }])).toBe(TOKEN);
+  });
+
+  test("takes the highest sequence among tables, whatever the file order", () => {
+    expect(
+      readExtensionToken([
+        { name: "000005.ldb", bytes: storageTable(TOKEN, 20) },
+        { name: "000009.ldb", bytes: storageTable(older, 10) },
+      ]),
+    ).toBe(TOKEN);
+    expect(
+      readExtensionToken([
+        { name: "000005.ldb", bytes: storageTable(TOKEN, 10) },
+        { name: "000009.ldb", bytes: storageTable(null, 20) },
+      ]),
+    ).toBeUndefined();
+  });
+
+  test("skips an unreadable table", () => {
+    expect(
+      readExtensionToken([
+        { name: "000005.ldb", bytes: storageTable(TOKEN, 10) },
+        { name: "000009.ldb", bytes: Buffer.from("half written") },
       ]),
     ).toBe(TOKEN);
   });

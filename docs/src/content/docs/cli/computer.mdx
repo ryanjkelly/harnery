@@ -464,8 +464,9 @@ harn computer done
   sha256 and names the extension when Chrome does not have it.
 - **Token.** The extension creates a connection token in its own storage.
   Harnery reads it from the most recently used Chrome profile that has the
-  extension, so a connection needs no approval click. The token stays in the
-  server's environment.
+  extension, so a connection needs no approval click. It reads Chrome's
+  storage files directly, including the compressed tables Chrome moves older
+  values into. The token stays in the server's environment.
 - **Server.** `up`, or the first `call`, starts the Playwright MCP server in
   extension mode on a random loopback port, with `--background`. Harnery
   records the port and process in `tools/playwright-mcp/daemon.json`.

@@ -109,9 +109,12 @@ Windows desktop with Chrome, driven from WSL, showed:
 - An agent that ends without `done` leaves its tab group open; when the
   person or a later cleanup closes those tabs, Chrome may keep the group in
   its saved tab groups.
-- The token is read from LevelDB files. If Chrome compacts it into a
-  compressed table, the read fails and `doctor` says no token was found;
-  clicking the extension's icon writes it again.
+- The token is read from LevelDB files. The first version searched their raw
+  bytes, so once Chrome compacted the value into a compressed table `doctor`
+  said no token was found, and agents fell back to the desktop driver's
+  DevTools route, where each attach can stop the person with Chrome's "Allow
+  remote debugging?" prompt. Since 2026-12-15 `leveldb.ts` reads the tables
+  themselves.
 - The guard is cooperative and heuristic, like decision 0250's: a client
   that talks to the server directly skips it, an unlabelled field can pass
   the probe, and `browser_press_key` into a focused password field is not

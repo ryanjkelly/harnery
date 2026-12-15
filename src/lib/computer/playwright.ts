@@ -45,6 +45,7 @@ import {
   wslPaths,
 } from "./driver-support.ts";
 import { detectHost } from "./host.ts";
+import { findInTable, type TableRecord } from "./leveldb.ts";
 import { PLAYWRIGHT_CLIENT_FILE, PLAYWRIGHT_CLIENT_SOURCE } from "./playwright-client.ts";
 import type {
   CallRefusal,
@@ -202,9 +203,10 @@ export interface ExtensionProfile {
 /**
  * Read the extension's connection token from the profile's Local Storage
  * files. The extension keeps it in its own origin's localStorage under
- * `auth-token`; LevelDB writes the newest value to a `.log` file and may later
- * move it into a table file, uncompressed for a value this small. Returns the
- * newest value found, or undefined.
+ * `auth-token`. LevelDB writes a new value to a `.log` file and later moves it
+ * into a table file, where keys are shortened and blocks compressed. A log
+ * holds only writes newer than every table, so its value wins; among tables
+ * the highest sequence number does. Returns undefined when there is none.
  */
 export function readExtensionToken(
   files: { name: string; bytes: Uint8Array }[],
@@ -213,18 +215,28 @@ export function readExtensionToken(
     `_chrome-extension://${PLAYWRIGHT_EXTENSION_ID}\u0000\u0001auth-token`,
     "latin1",
   );
+  let logged: string | undefined;
+  let newest: TableRecord | undefined;
   const ordered = [...files].sort((a, b) => fileNumber(a.name) - fileNumber(b.name));
-  let found: string | undefined;
   for (const file of ordered) {
-    const bytes = Buffer.from(file.bytes);
+    const bytes = Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength);
+    if (file.name.endsWith(".ldb")) {
+      try {
+        const record = findInTable(bytes, key);
+        if (record && (!newest || record.sequence > newest.sequence)) newest = record;
+      } catch {
+        // Not a readable table (Chrome may be writing it); another file may hold the key.
+      }
+      continue;
+    }
     let at = bytes.indexOf(key);
     while (at >= 0) {
-      const value = readStorageValue(bytes, at + key.length);
-      if (value) found = value;
+      const value = readLoggedValue(bytes, at + key.length);
+      if (value) logged = value;
       at = bytes.indexOf(key, at + key.length);
     }
   }
-  return found;
+  return logged ?? (newest?.value ? decodeToken(newest.value) : undefined);
 }
 
 function fileNumber(name: string): number {
@@ -232,8 +244,8 @@ function fileNumber(name: string): number {
   return match ? Number(match[1]) : 0;
 }
 
-/** A LevelDB value after its key: a varint length, then a 0x01 (Latin-1) or 0x00 (UTF-16) marker. */
-function readStorageValue(bytes: Buffer, offset: number): string | undefined {
+/** The value after its key in a LevelDB log: a varint length, then the value. */
+function readLoggedValue(bytes: Buffer, offset: number): string | undefined {
   let length = 0;
   let shift = 0;
   let i = offset;
@@ -245,9 +257,13 @@ function readStorageValue(bytes: Buffer, offset: number): string | undefined {
   }
   i++;
   if (length < 2 || length > 512 || i + length > bytes.length) return undefined;
-  const marker = bytes[i];
-  const body = bytes.subarray(i + 1, i + length);
-  const text = marker === 0 ? body.toString("utf16le") : body.toString("latin1");
+  return decodeToken(bytes.subarray(i, i + length));
+}
+
+/** A Local Storage value: a 0x01 (Latin-1) or 0x00 (UTF-16) marker, then the text. */
+function decodeToken(value: Buffer): string | undefined {
+  const body = value.subarray(1);
+  const text = value[0] === 0 ? body.toString("utf16le") : body.toString("latin1");
   return /^[A-Za-z0-9_-]{16,256}$/.test(text) ? text : undefined;
 }
 
