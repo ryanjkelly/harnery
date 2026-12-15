@@ -34,6 +34,31 @@ test("reported adapter effort and speed tooltips agree with the visible values",
   }
 });
 
+test("Codec shows a matching effort suffix once and keeps the exact model ID on hover", () => {
+  const model = "gemini-4-neon-high";
+  const current = panel({ harness: "antigravity", model, effort: "high" });
+  const html = renderToStaticMarkup(<CodecRuntimeStrip panel={current} />);
+  expect(html).toContain('aria-label="model: gemini-4-neon"');
+  expect(html).toContain(">gemini-4-neon</strong>");
+  expect(html).toContain('aria-label="effort: high"');
+  expect(runtimeTooltipMarkup(current, "model")).toContain(model);
+  expect(current.runtime?.value.model).toBe(model);
+});
+
+test("Codec preserves model names when the suffix is unconfirmed or part of the name", () => {
+  for (const [model, effort] of [
+    ["gemini-4-neon-high", null],
+    ["gemini-4-neon-high", "medium"],
+    ["model-high-preview", "high"],
+    ["model-xhigh", "high"],
+  ] as const) {
+    const current = panel({ harness: "antigravity", model, effort });
+    expect(renderToStaticMarkup(<CodecRuntimeStrip panel={current} />)).toContain(
+      `>${model}</strong>`,
+    );
+  }
+});
+
 test("Cursor tuning retains its explicit canonical-model source", () => {
   const current = panel({
     harness: "cursor",

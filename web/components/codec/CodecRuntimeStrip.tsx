@@ -9,6 +9,14 @@ import styles from "./codecRuntime.module.css";
 const FIELDS = ["harness", "model", "effort", "speed"] as const;
 type RuntimeField = (typeof FIELDS)[number];
 
+function modelLabel(model: string, effort: string | null | undefined): string {
+  const suffix = effort?.trim().toLowerCase();
+  if (!suffix || suffix === "unknown-effort" || !model.toLowerCase().endsWith(`-${suffix}`)) {
+    return model;
+  }
+  return model.slice(0, -suffix.length - 1) || model;
+}
+
 /** Keep each reported value readable even when the harness omits other fields. */
 export function CodecRuntimeStrip({ panel }: { panel: CodecPanelScene }) {
   const runtime = panel.runtime?.value;
@@ -28,6 +36,7 @@ export function CodecRuntimeStrip({ panel }: { panel: CodecPanelScene }) {
   return (
     <ul data-codec-runtime className={styles.strip} aria-label="Agent runtime configuration">
       {reported.map(({ field, value }, index) => {
+        const label = field === "model" ? modelLabel(value, runtime?.effort) : value;
         const explain = index === 0 && missing.some((key) => key !== "speed");
         return (
           <li key={field} className={styles.item}>
@@ -51,13 +60,13 @@ export function CodecRuntimeStrip({ panel }: { panel: CodecPanelScene }) {
                 tabIndex={0}
                 data-runtime-field={field}
                 className={styles.field}
-                aria-label={`${field}: ${value}${explain ? `. ${note}` : ""}`}
+                aria-label={`${field}: ${label}${explain ? `. ${note}` : ""}`}
               >
                 <span className={styles.label}>
                   {field}
                   {explain && <Info aria-hidden size={11} />}
                 </span>
-                <strong className={styles.value}>{value}</strong>
+                <strong className={styles.value}>{label}</strong>
               </span>
             </Tooltip>
           </li>
