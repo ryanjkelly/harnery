@@ -9,15 +9,13 @@ import styles from "./neutralPortrait.module.css";
  * that second layer into the collar. All coordinates are native art pixels. */
 export const NeutralPortrait = memo(function NeutralPortrait({
   id,
-  version,
   src,
 }: {
   id: string;
-  version: string;
   src: string;
 }) {
   const key = useId().replaceAll(":", "");
-  const art = neutralDrawing(id, version);
+  const art = neutralDrawing(id);
   if (!art) return null;
   const shape = `${key}-body`;
   const fade = `${key}-fade`;

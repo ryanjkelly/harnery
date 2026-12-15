@@ -7,7 +7,7 @@ import { NeutralPortrait } from "./NeutralPortrait";
 interface PortraitImageProps {
   src: string;
   className: string;
-  motion?: { pack_id: string; pack_version: string };
+  motion?: { pack_id: string };
   onLoad: () => void;
   onError: () => void;
 }
@@ -53,9 +53,7 @@ function PortraitFrames({ src, motion, className, onLoad, onError }: PortraitIma
           onLoad();
         }}
       />
-      {ready && motion && (
-        <NeutralPortrait id={motion.pack_id} version={motion.pack_version} src={src} />
-      )}
+      {ready && motion && <NeutralPortrait id={motion.pack_id} src={src} />}
       {cover && (
         <span
           key={`cover:${cover}`}

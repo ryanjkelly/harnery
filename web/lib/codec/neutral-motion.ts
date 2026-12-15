@@ -16,9 +16,11 @@ const drawings: Readonly<Record<string, Drawing>> = {
   ...neutralD,
 };
 
-export function neutralDrawing(id: string, version: string) {
+// The server has already matched the image bytes. A host can upgrade other
+// expressions in a pack without changing the neutral artwork.
+export function neutralDrawing(id: string) {
   const drawing = Object.hasOwn(drawings, id) ? drawings[id] : undefined;
-  if (!drawing || drawing.version !== version) return;
+  if (!drawing) return;
   const seed = Number(id.slice(1, 3));
   return {
     ...drawing,
