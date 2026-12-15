@@ -14,6 +14,7 @@ const priority: Record<CodecEffectKind, CodecEffectPriority> = {
   error: 2,
   passed: 1,
   completed: 2,
+  artifact: 1,
   online: 2,
   unblocked: 2,
   restored: 2,
@@ -42,11 +43,30 @@ export function deriveCodecEffects(
   }
 
   const previousPanels = new Map(previous.panels.map((panel) => [panel.instance_id, panel]));
+  const online = new Set(
+    next.panels.filter((p) => p.presence.value === "online").map((p) => p.instance_id),
+  );
   for (const panel of next.panels) {
     const prior = previousPanels.get(panel.instance_id);
     if (!prior) continue;
     const cue = effectForPanelChange(prior, panel);
     if (cue) cues.push(cue);
+    // A completed child is a fact about that assignment, not the parent's task.
+    const parent = panel.parent_instance_id;
+    if (
+      cue?.kind === "completed" &&
+      parent?.provenance === "event" &&
+      parent.value !== panel.instance_id &&
+      online.has(parent.value)
+    ) {
+      cues.push({
+        id: `child:${cue.id}`,
+        kind: "dependency-completed",
+        label: "Delegated task done",
+        targetInstanceId: parent.value,
+        priority: 1,
+      });
+    }
   }
 
   return cues;
@@ -81,21 +101,24 @@ function effectForPanelChange(
   next: CodecPanelScene,
 ): CodecEffectCue | undefined {
   if (next.presence.value !== "online") return undefined;
-  const cue = (kind: CodecEffectKind): CodecEffectCue => ({
-    id: `${kind}:${next.instance_id}:${next.updated_at}`,
+  const cue = (kind: CodecEffectKind, event = next.updated_at): CodecEffectCue => ({
+    id: `${kind}:${next.instance_id}:${event}`,
     kind,
     targetInstanceId: next.instance_id,
     priority: priority[kind],
   });
+  const attentionId = next.attention.evidence_event_ids?.[0];
+  const freshAttention =
+    previous.attention.value !== next.attention.value ||
+    (attentionId && !previous.attention.evidence_event_ids?.includes(attentionId));
   if (previous.presence.value === "online") {
     if (next.activity.value === "needs-input" && previous.activity.value !== "needs-input")
       return cue("input");
     if (next.lifecycle.value === "blocked" && previous.lifecycle.value !== "blocked")
       return cue("blocked");
     if (next.lifecycle.value === "done" && previous.lifecycle.value === "active")
-      return cue("completed");
-    if (next.attention.value === "error" && previous.attention.value !== "error")
-      return cue("error");
+      return cue("completed", next.lifecycle.evidence_event_ids?.[0] ?? next.lifecycle.observed_at);
+    if (next.attention.value === "error" && freshAttention) return cue("error", attentionId);
   }
   if (previous.lifecycle.value === "blocked" && next.lifecycle.value === "active") {
     return cue("unblocked");
@@ -107,13 +130,36 @@ function effectForPanelChange(
   if (
     previous.presence.value === "online" &&
     next.attention.value === "completion" &&
-    previous.attention.value !== "completion"
+    freshAttention
   ) {
     const action = next.recent_actions.find((action) =>
       next.attention.evidence_event_ids?.includes(action.event_id),
     );
     if (action?.outcome === "ok" && (action.category === "build" || action.category === "test"))
-      return cue("passed");
+      return cue("passed", action.event_id);
+  }
+  const context = next.context_usage;
+  if (
+    previous.presence.value === "online" &&
+    previous.telemetry_reason?.value === "context-observation-missing" &&
+    next.telemetry?.value !== "degraded" &&
+    context?.provenance === "event" &&
+    Date.parse(context.observed_at) > Date.parse(previous.telemetry_reason.observed_at) &&
+    context.observed_at !== previous.context_usage?.observed_at
+  ) {
+    return { ...cue("restored", context.observed_at), label: "Context restored" };
+  }
+  const artifact = next.artifact_cue;
+  const artifactId = artifact?.evidence_event_ids?.[0];
+  if (
+    previous.presence.value === "online" &&
+    artifact?.provenance === "event" &&
+    artifactId &&
+    !previous.artifact_cue?.evidence_event_ids?.includes(artifactId)
+  ) {
+    if (artifact.value.operation === "created") return cue("artifact", artifactId);
+    if (artifact.value.operation === "published")
+      return { ...cue("artifact", artifactId), label: "Artifact published" };
   }
   // A successful tool call is routine and says nothing about task completion.
   // Only show the transition into work when the previous state is known.

@@ -16,6 +16,7 @@ export const statusColor: Record<StatusKind, string> = {
   error: rose,
   passed: mint,
   completed: gold,
+  artifact: "#ff8ddf",
   online: "#39ffdf",
   unblocked: amber,
   restored: "#69bcff",
@@ -210,6 +211,43 @@ function symbol(c: Brush, kind: StatusKind, t: number, color: string) {
       stroke(c, white, 5);
       c.translate(0, 13);
       ring(c, 4, white, 1, 8);
+      break;
+    }
+    case "artifact": {
+      // A faceted jewel lifts out of an opening case.
+      const lift = out((t - 240) / 600);
+      c.translate(0, 14);
+      c.save();
+      c.translate(-35, 0);
+      c.rotate(-lift * 1.08);
+      c.beginPath();
+      c.roundRect(0, -18, 70, 18, 5);
+      stroke(c, gold, 4, "#742989");
+      c.restore();
+      c.save();
+      c.translate(0, -lift * 54 + 3 * Math.sin(t / 145));
+      c.scale(lift + 0.01, lift + 0.01);
+      light(c, 0, 0, 60, color, 1);
+      path(c, -26, -4, -14, -18, 14, -18, 26, -4, 0, 24);
+      c.closePath();
+      stroke(c, white, 4, "#9e3cff");
+      path(c, -24, -4, 0, 22, -9, -4, 0, -16);
+      c.fillStyle = ice;
+      c.fill();
+      path(c, -9, -4, 9, -4, 0, 22);
+      c.fillStyle = color;
+      c.fill();
+      path(c, -24, -4, 24, -4, 0, -16);
+      c.fillStyle = white;
+      c.fill();
+      star(c, 19, -11, 12 + 5 * Math.sin(t / 110), white, 1);
+      c.restore();
+      c.beginPath();
+      c.roundRect(-36, 0, 72, 32, 5);
+      stroke(c, gold, 4, "#5a236e");
+      path(c, -5, 1, 5, 1, 5, 12, -5, 12);
+      c.closePath();
+      stroke(c, gold, 2, gold);
       break;
     }
     case "restored": {

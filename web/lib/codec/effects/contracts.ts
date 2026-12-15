@@ -8,6 +8,7 @@ export const CODEC_EFFECT_LABELS = {
   error: "Recent error",
   passed: "Check passed",
   completed: "Task complete",
+  artifact: "Artifact created",
   online: "Back online",
   unblocked: "Unblocked",
   restored: "Telemetry restored",
@@ -25,6 +26,7 @@ export interface CodecEffectCue {
   targetInstanceId: string;
   sourceInstanceId?: string;
   priority: CodecEffectPriority;
+  label?: "Context restored" | "Delegated task done" | "Artifact published";
 }
 
 export interface CodecEffectPreview {

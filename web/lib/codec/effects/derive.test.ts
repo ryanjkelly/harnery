@@ -240,3 +240,69 @@ describe("Codec effect budget", () => {
     ).toBe(true);
   });
 });
+
+test("a child's completion lights the verified parent, without marking both tasks done", () => {
+  const parent = panel({ instance_id: "lead" });
+  const child = panel({ parent_instance_id: { ...shown("lead"), provenance: "event" } });
+  const done = { ...child, lifecycle: shown("done" as const) };
+  expect(
+    deriveCodecEffects(scene([parent, child]), scene([parent, done])).map((e) => [
+      e.targetInstanceId,
+      e.kind,
+      e.label,
+    ]),
+  ).toEqual([
+    ["agent-a", "completed", undefined],
+    ["lead", "dependency-completed", "Delegated task done"],
+  ]);
+  expect(deriveCodecEffects(scene([child]), scene([done]))).toHaveLength(1);
+  expect(deriveCodecEffects(scene([parent, done]), scene([parent, done]))).toEqual([]);
+});
+
+test("a missing reading needs a fresh observation to play the recovery effect", () => {
+  const before = panel({
+    telemetry: shown("degraded"),
+    telemetry_reason: shown("context-observation-missing"),
+  });
+  const after = panel({ telemetry: shown("unknown") });
+  expect(deriveCodecEffects(scene([before]), scene([after]))).toEqual([]);
+  after.context_usage = {
+    ...shown({ used_percent: 60, remaining_percent: 40 }),
+    provenance: "event",
+  };
+  expect(deriveCodecEffects(scene([before]), scene([after]))).toEqual([]);
+  after.context_usage.observed_at = "2026-08-30T20:00:02.000Z";
+  expect(deriveCodecEffects(scene([before]), scene([after]))[0]).toMatchObject({
+    kind: "restored",
+    label: "Context restored",
+  });
+});
+
+test("artifact creation and publication use unique event IDs even during a single heartbeat", () => {
+  const file = (operation: "created" | "viewed" | "published", id: string) =>
+    panel({
+      artifact_cue: {
+        ...shown({ kind: "image", operation }),
+        provenance: "event",
+        evidence_event_ids: [id],
+      },
+    });
+  const created = file("created", "a");
+  const first = deriveCodecEffects(scene([panel()]), scene([created]))[0];
+  expect(first?.kind).toBe("artifact");
+  expect(deriveCodecEffects(scene([created]), scene([created]))).toEqual([]);
+  expect(deriveCodecEffects(scene([created]), scene([file("viewed", "b")]))).toEqual([]);
+  const published = deriveCodecEffects(scene([created]), scene([file("published", "c")]))[0];
+  expect(published?.id).not.toBe(first?.id);
+  expect(published?.label).toBe("Artifact published");
+});
+
+test("back-to-back checks light up once each, never again for the same evidence", () => {
+  const check = (id: string) =>
+    panel({
+      attention: { ...shown("completion" as const), evidence_event_ids: [id] },
+      recent_actions: [{ category: "build", outcome: "ok", event_id: id, observed_at: AT }],
+    });
+  expect(deriveCodecEffects(scene([check("a")]), scene([check("a")]))).toEqual([]);
+  expect(deriveCodecEffects(scene([check("a")]), scene([check("b")]))[0]?.kind).toBe("passed");
+});

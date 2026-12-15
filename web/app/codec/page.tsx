@@ -15,14 +15,18 @@ import { getSharedCodecScene } from "@/lib/codec/scene-service";
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-export default async function CodecPage() {
-  const scene = await getSharedCodecScene();
+export default async function CodecPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ view?: string }>;
+}) {
+  const [scene, params] = await Promise.all([getSharedCodecScene(), searchParams]);
 
   return (
     <main className={styles.codecPage}>
       <div className={styles.pageGrid} aria-hidden />
       <div className={styles.codecStage}>
-        <CodecView initialScene={scene} />
+        <CodecView initialScene={scene} initialTheater={params.view === "theater"} />
       </div>
     </main>
   );

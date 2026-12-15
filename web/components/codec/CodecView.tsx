@@ -23,9 +23,12 @@ import {
   ChevronsRight,
   CircleCheck,
   CircleDashed,
+  Clapperboard,
   ExternalLink,
   FolderOpen,
+  Gem,
   Hammer,
+  LayoutGrid,
   Link2,
   LockOpen,
   Mail,
@@ -100,6 +103,7 @@ import {
   formatSemanticUsageReceipt,
 } from "@/lib/codec/semantic-usage";
 import { summarizeCodecTeam } from "@/lib/codec/team-summary";
+import { theaterCaption, theaterGrid } from "@/lib/codec/theater";
 import { useLiveSignal } from "@/lib/useLiveSignal";
 import { CodecCardAudit } from "./CodecCardAudit";
 import { CodecDurationStrip } from "./CodecDurationStrip";
@@ -147,6 +151,7 @@ export interface CodecViewportOverride {
 
 interface CodecViewProps {
   initialScene: CodecScene;
+  initialTheater?: boolean;
   mode?: CodecViewMode;
   replayPhases?: CodecReplayPhase[];
   effectPreview?: CodecEffectPreview;
@@ -163,12 +168,23 @@ function SessionDurations({ panel }: { panel: CodecPanelScene }) {
 
 export function CodecView({
   initialScene,
+  initialTheater = false,
   mode = "live",
   replayPhases = [],
   effectPreview,
   viewportOverride,
   onLayoutChange,
 }: CodecViewProps) {
+  const [theater, setTheater] = useState(initialTheater);
+  const toggleTheater = () => {
+    setTheater(!theater);
+    if (mode === "live") {
+      const url = new URL(window.location.href);
+      if (theater) url.searchParams.delete("view");
+      else url.searchParams.set("view", "theater");
+      window.history.replaceState(null, "", url);
+    }
+  };
   const [scene, setScene] = useState<CodecScene>(initialScene);
   const [effectEndpoints, setEffectEndpoints] = useState<CodecEffectEndpointMap>({});
   const [announcement, setAnnouncement] = useState("");
@@ -417,8 +433,8 @@ export function CodecView({
     () => new Map(scene.panels.map((panel) => [panel.instance_id, panel.identity.display_name])),
     [scene.panels],
   );
-  const remotePanelOpen = showRemotePanel && scene.remote_machines.length > 0;
-  const teamPanelOpen = showTeamPanel && panels.length > 0;
+  const remotePanelOpen = !theater && showRemotePanel && scene.remote_machines.length > 0;
+  const teamPanelOpen = !theater && showTeamPanel && panels.length > 0;
 
   useEffect(() => {
     const syncLayout = () => {
@@ -469,10 +485,10 @@ export function CodecView({
   }, [layout, onLayoutChange]);
 
   useEffect(() => {
-    if (layout.geometryKey.length === 0) return;
+    if (!theater && layout.geometryKey.length === 0) return;
     const frame = requestAnimationFrame(() => effectsRef.current?.refreshLayout());
     return () => cancelAnimationFrame(frame);
-  }, [layout.geometryKey]);
+  }, [layout.geometryKey, theater]);
 
   const feedHealth =
     mode === "live" && clockNow !== null
@@ -490,6 +506,7 @@ export function CodecView({
     <div
       ref={arenaRef}
       data-codec-scene
+      data-theater={theater}
       data-remote-panel={remotePanelOpen ? "open" : "closed"}
       data-team-panel={teamPanelOpen ? "open" : "closed"}
       data-fullscreen={fullscreen ? "true" : "false"}
@@ -619,6 +636,20 @@ export function CodecView({
                 </nav>
               </div>
             )}
+            <button
+              type="button"
+              onClick={toggleTheater}
+              className={styles.theaterToggle}
+              data-codec-theater-toggle
+              title={
+                theater
+                  ? "Return to detailed cards"
+                  : "Watch the roster as a wall of live portraits"
+              }
+            >
+              {theater ? <LayoutGrid aria-hidden /> : <Clapperboard aria-hidden />}
+              {theater ? "Cards" : "Theater"}
+            </button>
           </header>
           <div className={styles.sceneRail}>
             {feedHealth.stale && (
@@ -647,10 +678,13 @@ export function CodecView({
                 onFilter={setFilter}
               />
             )}
-            {scene.semantic_service && <SemanticServiceUsage status={scene.semantic_service} />}
+            {!theater && scene.semantic_service && (
+              <SemanticServiceUsage status={scene.semantic_service} />
+            )}
           </div>
-          {mode === "live" && <CodecCardAudit scene={scene} />}
+          {!theater && mode === "live" && <CodecCardAudit scene={scene} />}
           <SceneControls
+            theater={theater}
             remoteAvailable={scene.remote_machines.length > 0}
             teamAvailable={panels.length > 0}
             remoteOpen={remotePanelOpen}
@@ -687,7 +721,8 @@ export function CodecView({
               )}
             </SessionInspector>
           )}
-          {scene.remote_machines.length > 0 &&
+          {!theater &&
+            scene.remote_machines.length > 0 &&
             (mobileLayout ? (
               <details className={styles.mobileFleet}>
                 <summary>Remote fleet ({scene.remote_machines.length})</summary>
@@ -716,6 +751,8 @@ export function CodecView({
                 "No active agents. Panels appear when a session starts."
               )}
             </div>
+          ) : theater ? (
+            <PortraitWall panels={panels} endpoints={effectEndpoints} />
           ) : mobileLayout ? (
             <MobileCodecDeck
               scene={visibleScene}
@@ -771,6 +808,7 @@ const effectIcons = {
   online: Radio,
   input: MessageCircleMore,
   completed: Star,
+  artifact: Gem,
   blocked: ShieldMinus,
   unblocked: LockOpen,
   restored: Activity,
@@ -1005,6 +1043,7 @@ function MobileCodecPanel({
 }
 
 function SceneControls({
+  theater,
   remoteAvailable,
   teamAvailable,
   remoteOpen,
@@ -1015,6 +1054,7 @@ function SceneControls({
   onToggleTeam,
   onToggleFullscreen,
 }: {
+  theater: boolean;
   remoteAvailable: boolean;
   teamAvailable: boolean;
   remoteOpen: boolean;
@@ -1034,40 +1074,44 @@ function SceneControls({
       className={styles.sceneControls}
       aria-label="Codec view controls"
     >
-      <Tooltip
-        side="bottom"
-        align="end"
-        content={`${remoteOpen ? "Hide" : "Show"} the Remote fleet side panel. This preference persists in this browser.`}
-      >
-        <button
-          type="button"
-          data-codec-panel-toggle="remote"
-          aria-label={`${remoteOpen ? "Hide" : "Show"} Remote fleet panel`}
-          aria-pressed={remoteOpen}
-          disabled={!remoteAvailable}
-          onClick={onToggleRemote}
-        >
-          <RemoteIcon aria-hidden />
-          <span>Fleet</span>
-        </button>
-      </Tooltip>
-      <Tooltip
-        side="bottom"
-        align="end"
-        content={`${teamOpen ? "Hide" : "Show"} the Team side panel. This preference persists in this browser.`}
-      >
-        <button
-          type="button"
-          data-codec-panel-toggle="team"
-          aria-label={`${teamOpen ? "Hide" : "Show"} Team panel`}
-          aria-pressed={teamOpen}
-          disabled={!teamAvailable}
-          onClick={onToggleTeam}
-        >
-          <TeamIcon aria-hidden />
-          <span>Team</span>
-        </button>
-      </Tooltip>
+      {!theater && (
+        <>
+          <Tooltip
+            side="bottom"
+            align="end"
+            content={`${remoteOpen ? "Hide" : "Show"} the Remote fleet side panel. This preference persists in this browser.`}
+          >
+            <button
+              type="button"
+              data-codec-panel-toggle="remote"
+              aria-label={`${remoteOpen ? "Hide" : "Show"} Remote fleet panel`}
+              aria-pressed={remoteOpen}
+              disabled={!remoteAvailable}
+              onClick={onToggleRemote}
+            >
+              <RemoteIcon aria-hidden />
+              <span>Fleet</span>
+            </button>
+          </Tooltip>
+          <Tooltip
+            side="bottom"
+            align="end"
+            content={`${teamOpen ? "Hide" : "Show"} the Team side panel. This preference persists in this browser.`}
+          >
+            <button
+              type="button"
+              data-codec-panel-toggle="team"
+              aria-label={`${teamOpen ? "Hide" : "Show"} Team panel`}
+              aria-pressed={teamOpen}
+              disabled={!teamAvailable}
+              onClick={onToggleTeam}
+            >
+              <TeamIcon aria-hidden />
+              <span>Team</span>
+            </button>
+          </Tooltip>
+        </>
+      )}
       <Tooltip
         side="bottom"
         align="end"
@@ -1441,16 +1485,131 @@ function panelPalette(name: string): string | undefined {
   return PANEL_PALETTES[hash % PANEL_PALETTES.length];
 }
 
+function PortraitWall({
+  panels,
+  endpoints,
+}: {
+  panels: CodecPanelScene[];
+  endpoints: CodecEffectEndpointMap;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [bounds, setBounds] = useState({ width: 1280, height: 800 });
+  useEffect(() => {
+    const wall = ref.current;
+    if (!wall) return;
+    const measure = () => {
+      const width = wall.clientWidth;
+      const height = wall.clientHeight;
+      if (width && height)
+        setBounds((prev) =>
+          prev.width === width && prev.height === height ? prev : { width, height },
+        );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(wall);
+    return () => observer.disconnect();
+  }, []);
+  const { columns, rows } = theaterGrid(panels.length, bounds.width, bounds.height);
+  return (
+    <div
+      ref={ref}
+      data-codec-theater
+      className={styles.wall}
+      style={{ "--columns": columns * 2, "--rows": rows } as CSSProperties}
+    >
+      {panels.map((panel, index) => (
+        <CodecPanel
+          key={panel.instance_id}
+          panel={panel}
+          effect={endpoints[panel.instance_id]}
+          balancedRowStart={false}
+          seat={index + 1}
+          startTrack={
+            index === (rows - 1) * columns ? columns * rows - panels.length + 1 : undefined
+          }
+        />
+      ))}
+    </div>
+  );
+}
+
+function SignalBars() {
+  return (
+    <span aria-hidden className={styles.signalBars}>
+      <i />
+      <i />
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
+
+function Poster({
+  panel,
+  effect,
+  seat,
+}: {
+  panel: CodecPanelScene;
+  effect?: CodecEffectEndpoint;
+  seat: number;
+}) {
+  const inspect = useContext(InspectAgent);
+  const caption = theaterCaption(panel);
+  const active = hasLiveMotion(panel);
+  const state =
+    panel.presence.value === "online" && panel.lifecycle.value === "blocked"
+      ? "Blocked"
+      : activityLabel(panel);
+  return (
+    <div data-codec-portrait-surface className={styles.posterSurface}>
+      <Portrait panel={panel} />
+      <div aria-hidden className={styles.vignette} />
+      {effect ? (
+        <EffectEndpointCue effect={effect} />
+      ) : (
+        <div className={styles.channel}>
+          <span>{String(seat).padStart(2, "0")}</span>
+          {active && <SignalBars />}
+        </div>
+      )}
+      {effect && effect.kind !== "ping" && <CodecStatusArt effect={effect} />}
+      <button
+        type="button"
+        className={styles.posterInspect}
+        aria-haspopup="dialog"
+        aria-label={`Inspect ${panel.identity.display_name} on ${panel.machine ?? "this machine"}`}
+        onClick={() => inspect(panel.instance_id)}
+      >
+        <span className={styles.posterText}>
+          <span className={styles.posterState}>
+            <i className={styles.portraitReadoutBeacon} />
+            {state}
+            {active && panel.operation && <span> / {panel.operation.value.category}</span>}
+          </span>
+          <strong className={styles.posterName}>{panel.identity.display_name}</strong>
+          {caption && <span className={styles.posterCaption}>{caption}</span>}
+        </span>
+      </button>
+    </div>
+  );
+}
+
 const CodecPanel = memo(function CodecPanel({
   panel,
   parentName,
   effect,
   balancedRowStart,
+  seat,
+  startTrack,
 }: {
   panel: CodecPanelScene;
   parentName?: string;
   effect?: CodecEffectEndpoint;
   balancedRowStart: boolean;
+  seat?: number;
+  startTrack?: number;
 }) {
   const offline = panel.presence.value === "offline";
   const unknownPresence = panel.presence.value === "unknown";
@@ -1460,7 +1619,9 @@ const CodecPanel = memo(function CodecPanel({
       aria-label={`Agent ${panel.identity.display_name}`}
       data-instance={panel.instance_id}
       data-codec-effect-anchor={panel.instance_id}
-      style={signalStyle(effect)}
+      style={
+        startTrack ? { ...signalStyle(effect), gridColumnStart: startTrack } : signalStyle(effect)
+      }
       data-codec-card
       data-effect-kind={effect?.kind ?? "idle"}
       data-effect-role={effect?.role ?? "idle"}
@@ -1475,6 +1636,7 @@ const CodecPanel = memo(function CodecPanel({
       data-telemetry={panel.telemetry?.value ?? "unknown"}
       className={cn(
         styles.codecPanel,
+        seat && styles.poster,
         panelPalette(panel.identity.display_name),
         ATTENTION_RING[panel.attention.value],
         panel.friction && "ring-1 ring-amber-400/50",
@@ -1490,69 +1652,78 @@ const CodecPanel = memo(function CodecPanel({
         unknownPresence && styles.panelStale,
       )}
     >
-      <div className={styles.portraitColumn}>
-        <PortraitSurface panel={panel} effect={effect} />
-      </div>
-
-      <div className={styles.panelBody}>
-        <div className={styles.cardHeading}>
-          <div className="min-w-0 flex-1">
-            <div data-codec-agent-name className="truncate">
-              <InspectName panel={panel} className={styles.panelName} />
-            </div>
-            <Tooltip
-              side="bottom"
-              align="start"
-              triggerClassName={styles.fullWidthTooltip}
-              content={
-                panel.identity.task ? (
-                  <div className="space-y-1">
-                    <p className="font-semibold">Declared task</p>
-                    <p>{panel.identity.task.value}</p>
-                    <p className="text-muted-foreground">
-                      {panel.identity.task.provenance} · {panel.identity.task.confidence} confidence
-                      · observed {formatReceiptTime(panel.identity.task.observed_at)}
-                    </p>
-                  </div>
-                ) : (
-                  "No task has been declared for this agent."
-                )
-              }
-            >
-              <p data-codec-task className="break-words text-pretty text-xs text-muted-foreground">
-                {panel.identity.task?.value ?? "no declared task"}
-              </p>
-            </Tooltip>
+      {seat ? (
+        <Poster seat={seat} panel={panel} effect={effect} />
+      ) : (
+        <>
+          <div className={styles.portraitColumn}>
+            <PortraitSurface panel={panel} effect={effect} />
           </div>
-          <div className={styles.cardUtilities}>
-            {panel.has_artifact_workspace && (
-              <Tooltip
-                side="bottom"
-                align="end"
-                content={`Open ${panel.identity.display_name}'s managed artifact workspaces in Harnery Browse.`}
-              >
-                <a
-                  data-codec-artifacts-link
-                  href={`/browse?agent=${encodeURIComponent(panel.instance_id)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={styles.artifactFolderButton}
-                  aria-label={`Browse ${panel.identity.display_name}'s artifacts in a new tab`}
+
+          <div className={styles.panelBody}>
+            <div className={styles.cardHeading}>
+              <div className="min-w-0 flex-1">
+                <div data-codec-agent-name className="truncate">
+                  <InspectName panel={panel} className={styles.panelName} />
+                </div>
+                <Tooltip
+                  side="bottom"
+                  align="start"
+                  triggerClassName={styles.fullWidthTooltip}
+                  content={
+                    panel.identity.task ? (
+                      <div className="space-y-1">
+                        <p className="font-semibold">Declared task</p>
+                        <p>{panel.identity.task.value}</p>
+                        <p className="text-muted-foreground">
+                          {panel.identity.task.provenance} · {panel.identity.task.confidence}{" "}
+                          confidence · observed {formatReceiptTime(panel.identity.task.observed_at)}
+                        </p>
+                      </div>
+                    ) : (
+                      "No task has been declared for this agent."
+                    )
+                  }
                 >
-                  <FolderOpen aria-hidden />
-                </a>
-              </Tooltip>
-            )}
-            <ContextGauge panel={panel} />
-          </div>
-        </div>
+                  <p
+                    data-codec-task
+                    className="break-words text-pretty text-xs text-muted-foreground"
+                  >
+                    {panel.identity.task?.value ?? "no declared task"}
+                  </p>
+                </Tooltip>
+              </div>
+              <div className={styles.cardUtilities}>
+                {panel.has_artifact_workspace && (
+                  <Tooltip
+                    side="bottom"
+                    align="end"
+                    content={`Open ${panel.identity.display_name}'s managed artifact workspaces in Harnery Browse.`}
+                  >
+                    <a
+                      data-codec-artifacts-link
+                      href={`/browse?agent=${encodeURIComponent(panel.instance_id)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={styles.artifactFolderButton}
+                      aria-label={`Browse ${panel.identity.display_name}'s artifacts in a new tab`}
+                    >
+                      <FolderOpen aria-hidden />
+                    </a>
+                  </Tooltip>
+                )}
+                <ContextGauge panel={panel} />
+              </div>
+            </div>
 
-        <CodecRuntimeStrip panel={panel} />
-        <div className={styles.cardScroll}>
-          <CardActivity panel={panel} parentName={parentName} />
-          <RelayAge panel={panel} />
-        </div>
-      </div>
+            <CodecRuntimeStrip panel={panel} />
+            <div className={styles.cardScroll}>
+              <CardActivity panel={panel} parentName={parentName} />
+              <RelayAge panel={panel} />
+            </div>
+          </div>
+        </>
+      )}
     </section>
   );
 });
@@ -1572,6 +1743,15 @@ function RelayAge({ panel }: { panel: CodecPanelScene }) {
 
 function isWorking(panel: CodecPanelScene) {
   return panel.presence.value === "online" && panel.activity.value === "working";
+}
+
+function hasLiveMotion(panel: CodecPanelScene) {
+  return (
+    isWorking(panel) &&
+    panel.lifecycle.value !== "done" &&
+    panel.lifecycle.value !== "blocked" &&
+    panel.telemetry?.value !== "degraded"
+  );
 }
 
 function CardActivity({ panel, parentName }: { panel: CodecPanelScene; parentName?: string }) {
@@ -1668,6 +1848,7 @@ function PortraitSurface({
           <strong>
             <span className={styles.portraitReadoutBeacon} aria-hidden />
             {label}
+            {hasLiveMotion(panel) && panel.operation && <SignalBars />}
           </strong>
           {detail && <span className={styles.portraitDetail}>{detail}</span>}
         </div>
@@ -2215,10 +2396,20 @@ function Portrait({ panel }: { panel: CodecPanelScene }) {
       className={cn(
         styles.portraitFrame,
         !online && styles.portraitStatic,
-        isWorking(panel) && panel.telemetry?.value !== "degraded" && styles.breathing,
+        hasLiveMotion(panel) && styles.breathing,
       )}
       aria-hidden
     >
+      {hasLiveMotion(panel) && (
+        <span className={styles.motes}>
+          <i />
+          <i />
+          <i />
+          <i />
+          <i />
+          <i />
+        </span>
+      )}
       {src ? (
         // biome-ignore lint/performance/noImgElement: local 512px WebP pack assets should not be re-encoded
         <img

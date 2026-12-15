@@ -429,7 +429,15 @@ export function projectActivityChannels(
     if (event.telemetry_issue) {
       slot.telemetry = { ts: event.ts, eventId: event.event_id, reason: event.telemetry_issue };
     }
-    if (event.context_observation_state === "expected_but_missing") {
+    if (
+      event.context_observation_state === "observed" &&
+      slot.telemetry?.reason === "context-observation-missing" &&
+      millis(event.ts) > millis(slot.telemetry.ts)
+    ) {
+      // The missing measurement has arrived. Other defects keep their own expiry.
+      slot.telemetry = undefined;
+    }
+    if (event.context_observation_state === "expected_but_missing" && !event.telemetry_issue) {
       slot.telemetry = {
         ts: event.ts,
         eventId: event.event_id,

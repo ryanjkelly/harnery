@@ -748,3 +748,16 @@ describe("projectActivityChannels", () => {
     expect(denied?.friction?.value).toBe("target-contention");
   });
 });
+
+test("only a newer context sample clears a missing-context warning", () => {
+  const missing = event({ ts: at(12), context_observation_state: "expected_but_missing" });
+  const sample = event({ ts: at(3), context_observation_state: "observed", used_percent: 24 });
+  const channel = (...events: CodecSourceEvidence[]) =>
+    projectActivityChannels(events, NOW).get("inst-a");
+  expect(channel(missing, sample)?.telemetry.value).toBe("unknown");
+  expect(channel(missing, sample)?.telemetry_reason).toBeUndefined();
+  expect(channel(missing, { ...sample, ts: at(18) })?.telemetry.value).toBe("degraded");
+  expect(
+    channel(missing, { ...sample, telemetry_issue: "clock-regressed" })?.telemetry_reason?.value,
+  ).toBe("clock-regressed");
+});

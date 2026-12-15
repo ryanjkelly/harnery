@@ -78,7 +78,7 @@ export function createCodecEffectRuntime(
         effect.motion = animateMessage(options, id, source, target, () => showMessage("impact"));
         showMessage(effect.motion ? "incoming" : "impact");
       } else {
-        const label = CODEC_EFFECT_LABELS[kind];
+        const label = cue.label ?? CODEC_EFFECT_LABELS[kind];
         options.onAnnouncement(`${targetName}. ${label}.`);
         options.onEndpointChange(target, { kind, role: "target", phase: "impact", label });
       }

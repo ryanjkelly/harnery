@@ -2541,3 +2541,347 @@
     }
   }
 }
+
+.theaterToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  min-height: 1.85rem;
+  padding: 0.25rem 0.55rem;
+  color: #ffe7af;
+  background: linear-gradient(110deg, #452613, #291c39);
+  border: 1px solid #f4bd686b;
+  border-radius: 0.45rem;
+  font-size: 0.79rem;
+  font-weight: 660;
+}
+.theaterToggle svg {
+  width: 1rem;
+  height: 1rem;
+}
+.theaterToggle:hover,
+.theaterToggle:focus-visible {
+  color: white;
+  border-color: #ffd181;
+  box-shadow: 0 0 17px #ffb04942;
+}
+.codecArena[data-theater="true"] {
+  display: grid;
+  height: calc(100dvh - 1.3rem);
+  min-height: 26rem;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.wall {
+  grid-area: cards;
+  display: grid;
+  gap: 10px;
+  min-height: 0;
+  min-width: 0;
+  padding: 3px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--rows), minmax(260px, 1fr));
+}
+.poster {
+  grid-column: auto / span 2;
+  display: block;
+  isolation: isolate;
+  height: 100%;
+  max-width: min(100%, 82dvh);
+  width: 100%;
+  justify-self: center;
+  min-height: 0;
+  border-radius: 1rem;
+  border-color: rgb(var(--codec-accent) / 0.67);
+}
+.poster .portraitFrame {
+  border: 0;
+  border-radius: 0;
+}
+.posterSurface {
+  container-type: inline-size;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+.poster .portraitImage {
+  object-position: 50% 26%;
+}
+.poster .vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(0deg, #040611 0%, rgb(5 6 20 / 0.84) 13%, transparent 48%),
+    linear-gradient(128deg, rgb(var(--codec-accent) / 0.17), transparent 38%),
+    radial-gradient(ellipse at 50% 36%, transparent 44%, #060b218a);
+  z-index: 1;
+}
+.poster .statusArt {
+  top: 51%;
+  width: min(96%, 264px);
+  z-index: 3;
+}
+.poster .pingEndpointCue {
+  inset: 0.55rem auto auto 0.6rem;
+  max-width: calc(100% - 1.2rem);
+}
+.channel {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  left: 0.65rem;
+  top: 0.65rem;
+  border-radius: 0.35rem;
+  background: rgb(3 7 17 / 0.85);
+  color: color-mix(in srgb, rgb(var(--codec-accent)) 65%, white);
+  padding: 0.22rem 0.48rem;
+  font:
+    700 0.78rem / 1.35 var(--font-geist-mono),
+    monospace;
+  letter-spacing: 0.08em;
+  border: 1px solid rgb(var(--codec-accent) / 0.6);
+  box-shadow: 0 0 14px rgb(var(--codec-accent) / 0.22);
+}
+.posterInspect {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  z-index: 4;
+  text-align: left;
+  border-radius: inherit;
+  cursor: zoom-in;
+}
+.posterInspect:focus-visible {
+  outline: 2px solid white;
+  outline-offset: -4px;
+}
+.posterText {
+  position: relative;
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 0.3rem;
+  padding: 1rem clamp(0.72rem, 5cqi, 1.65rem);
+  background: linear-gradient(0deg, #030711e0, transparent);
+  color: white;
+  text-shadow:
+    0 1px 5px black,
+    0 0 14px #020412;
+}
+.posterText::before {
+  content: "";
+  position: absolute;
+  width: 3px;
+  inset: 1.05rem auto 1rem 0;
+  background: rgb(var(--codec-accent));
+  box-shadow: 0 0 16px 3px rgb(var(--codec-accent) / 0.68);
+}
+.posterState {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: color-mix(in srgb, rgb(var(--codec-accent)) 57%, white);
+  font:
+    750 clamp(0.69rem, 4cqi, 0.9rem) / 1.2 var(--font-geist-mono),
+    monospace;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.posterState span {
+  color: #d4deee;
+  font-size: 0.88em;
+  letter-spacing: 0.02em;
+}
+.posterName {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font:
+    760 clamp(1.45rem, 11cqi, 3.4rem) / 1.03 var(--font-geist-mono),
+    monospace;
+  letter-spacing: -0.06em;
+}
+.posterCaption {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: clamp(0.8rem, 5cqi, 1.1rem);
+  font-weight: 510;
+  line-height: 1.3;
+  color: #ebf3ff;
+}
+.poster[data-activity="needs-input"] .posterState {
+  color: #ffdc7b;
+}
+.poster[data-activity="needs-input"] {
+  border-color: #ffe28c;
+}
+.poster .portraitImageOffline {
+  opacity: 0.76;
+}
+.poster:not([data-activity="working"]) .channel {
+  color: #ddd;
+}
+@container (max-width: 225px) {
+  .posterState span {
+    display: none;
+  }
+  .posterText {
+    padding-bottom: 0.7rem;
+  }
+}
+.signalBars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 0.88rem;
+  margin-left: auto;
+  color: rgb(var(--codec-accent));
+}
+.signalBars i {
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background: currentColor;
+  box-shadow: 0 0 6px currentColor;
+  transform: scaleY(0.4);
+}
+.signalBars i:nth-child(2) {
+  transform: scaleY(0.85);
+  animation-delay: -0.74s;
+}
+.signalBars i:nth-child(3) {
+  transform: scaleY(0.57);
+  animation-delay: -0.45s;
+}
+.signalBars i:nth-child(4) {
+  transform: scaleY(1);
+  animation-delay: -0.18s;
+}
+.signalBars i:nth-child(5) {
+  animation-delay: -0.64s;
+}
+.motes {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .signalBars i {
+    animation-name: codec-signal;
+    animation-duration: 1.1s;
+    animation-iteration-count: infinite;
+  }
+  @keyframes codec-signal {
+    0%,
+    100% {
+      transform: scaleY(0.28);
+    }
+    36% {
+      transform: scaleY(1);
+    }
+    65% {
+      transform: scaleY(0.55);
+    }
+    78% {
+      transform: scaleY(0.72);
+    }
+  }
+  .motes {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 2;
+    display: block;
+    color: rgb(var(--codec-accent));
+  }
+  .motes i {
+    position: absolute;
+    left: 8%;
+    bottom: 13%;
+    width: 5px;
+    height: 5px;
+    background: white;
+    border-radius: 50%;
+    box-shadow:
+      0 0 5px 2px currentColor,
+      0 0 13px 3px currentColor;
+    animation: codec-float 5.6s ease-in infinite;
+  }
+  .motes i:nth-child(2) {
+    left: 91%;
+    bottom: 30%;
+    animation-delay: -2.7s;
+    animation-duration: 4.8s;
+  }
+  .motes i:nth-child(3) {
+    left: 14%;
+    bottom: 58%;
+    animation-delay: -1.3s;
+    animation-duration: 6s;
+  }
+  .motes i:nth-child(4) {
+    left: 82%;
+    bottom: 20%;
+    animation-delay: -4.3s;
+  }
+  .motes i:nth-child(5) {
+    left: 95%;
+    bottom: 64%;
+    animation-delay: -3s;
+    animation-duration: 5s;
+  }
+  .motes i:nth-child(6) {
+    left: 25%;
+    bottom: 5%;
+    animation-delay: -3.9s;
+    animation-duration: 4s;
+  }
+  @keyframes codec-float {
+    0% {
+      opacity: 0;
+      transform: translate(0, 0) scale(0.3);
+    }
+    25% {
+      opacity: 0.86;
+      transform: translate(8px, -27px) scale(0.75);
+    }
+    56% {
+      opacity: 0.55;
+      transform: translate(-4px, -58px) scale(0.45);
+    }
+    82%,
+    100% {
+      opacity: 0;
+      transform: translate(10px, -97px) scale(0.12);
+    }
+  }
+  .poster:hover .posterText {
+    transform: translateY(-4px);
+  }
+  .posterText {
+    transition: transform 0.28s ease;
+  }
+}
+@media (max-width: 1199px) {
+  .codecArena[data-theater="true"] {
+    height: calc(100dvh - 3.25rem);
+  }
+  .codecArena[data-theater="true"] .sceneStatus {
+    margin-bottom: 0;
+  }
+}
+@media (max-width: 519px) {
+  .wall {
+    grid-template-rows: repeat(var(--rows), minmax(236px, 1fr));
+    gap: 7px;
+  }
+  .poster .statusArt {
+    top: 45%;
+  }
+}
