@@ -170,7 +170,7 @@ function operationLabel(event: CodecSourceEvidence): string {
   }
   const key = `${event.tool_namespace ?? ""}/${event.tool_name ?? ""}`.toLowerCase();
   if (key.includes("apply_patch")) return "Editing files";
-  if (key.includes("exec_command")) return "Running a command";
+  if (key.includes("exec_command") || event.tool_name === "Bash") return "Running a command";
   if (key.includes("view_image")) return "Reviewing an image";
   if (key.includes("web__run") || key.includes("web/run")) return "Researching the web";
   if (key.includes("update_plan")) return "Updating the plan";
@@ -209,8 +209,10 @@ function humanizeToken(value: string): string {
 }
 
 function openKey(event: CodecSourceEvidence): string | undefined {
-  if (event.span_id) return `span:${event.span_id}`;
+  // A wait start can carry its enclosing span, while the end only carries
+  // the wait id. Keep the wait separate from the operation it interrupted.
   if (event.wait_id) return `wait:${event.wait_id}`;
+  if (event.span_id) return `span:${event.span_id}`;
   return undefined;
 }
 
@@ -510,6 +512,7 @@ export function projectActivityChannels(
       }
       case "turn.completed":
         slot.open.clear();
+        slot.compaction = undefined;
         if (event.turn_id) {
           slot.closedTurns.set(event.turn_id, true);
           trimMap(slot.closedTurns, COMPARISON_CAP);
@@ -520,11 +523,13 @@ export function projectActivityChannels(
         slot.startsByTurnFingerprint.clear();
         if (slot.friction?.value === "repeating-operation") slot.friction = undefined;
         break;
+      case "session.started":
+      case "session.resumed":
       case "session.ended":
         slot.open.clear();
         slot.compaction = undefined;
         slot.pendingTerminals.clear();
-        slot.activeWriteClaims.clear();
+        if (event.event_type !== "session.resumed") slot.activeWriteClaims.clear();
         break;
       default:
         break;
@@ -691,6 +696,18 @@ export function projectActivityChannels(
     });
   }
   return projected;
+}
+
+/** A recent inference is not evidence of an open turn. Both optional
+ * presentation readers must defer to the same live activity signals. */
+export function canInferLiveWork(panel: CodecPanelScene): boolean {
+  return (
+    panel.presence.value === "online" &&
+    panel.activity.value === "working" &&
+    panel.lifecycle.value !== "blocked" &&
+    panel.lifecycle.value !== "done" &&
+    (!panel.ledger_state || panel.ledger_state.value === "live")
+  );
 }
 
 function percentile(values: readonly number[], quantile: number): number {

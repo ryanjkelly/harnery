@@ -130,6 +130,7 @@ describe("V3 web coordination reader", () => {
     const snapshot = readCachedAgentsForCodec();
     expect(snapshot.active).toHaveLength(1);
     expect(snapshot.active[0]?.name).toBe("Kestrel");
+    expect(snapshot.active[0]?.generation_id).toBe("gen_fixture");
     expect(snapshot.active[0]?.task).toBe("Wrap session");
   });
 });

@@ -4328,6 +4328,65 @@ function temporaryRoot(): string {
 }
 
 describe("event ledger V3 runtime tuning attestation changes", () => {
+  test("records a late Antigravity model and same-effort model switches exactly once", () => {
+    const root = candidateRoot("antigravity");
+    const session_id = "late-model";
+    const record = (signal: Parameters<typeof baseInput>[1], values: Partial<ParsedPayload>) =>
+      recordHookSignalV3(baseInput(root, signal, parsed({ session_id, ...values }), "antigravity"));
+    record("session-start", {});
+    record("user-prompt-submit", { turn_id: "turn-1", model: "one-high", effort: "high" });
+    expect(readHookProducerStateV3(root, "antigravity", session_id)?.last_attested_model?.id).toBe(
+      "one-high",
+    );
+    for (const model of ["one-high", "two-high", "three"]) {
+      const values = {
+        model,
+        effort: model.endsWith("-high") ? "high" : undefined,
+        tool_use_id: model,
+        tool_name: "Read",
+      };
+      record("pre-tool-use", values);
+      record("post-tool-use", values);
+    }
+    const reports = readLedgerV3(root).events.flatMap(({ event }) =>
+      event.event_type === "session.attestation_changed" ? [event.payload.runtime_attestation] : [],
+    );
+    expect(reports.map(({ model }) => model.state === "observed" && model.value.id)).toEqual([
+      "one-high",
+      "two-high",
+      "three",
+    ]);
+    expect(reports[0]?.model).toMatchObject({ attestation: "native", confidence: "exact" });
+    expect(reports[1]?.tuning).toMatchObject({ state: "observed", value: { effort: "high" } });
+    expect(reports[2]?.tuning.state).toBe("expected_but_missing");
+  });
+
+  test("recovers Claude model and speed at Stop even without an effort change", () => {
+    const root = candidateRoot();
+    const session_id = "late-model";
+    const transcript_path = join(root, "late-model.jsonl");
+    writeFileSync(
+      transcript_path,
+      `${JSON.stringify({
+        type: "assistant",
+        sessionId: session_id,
+        effort: "high",
+        message: { model: "claude-fixture", usage: { speed: "standard" }, content: "PRIVATE_BODY" },
+      })}\n`,
+    );
+    recordHookSignalV3(baseInput(root, "session-start", parsed({ session_id, effort: "high" })));
+    recordHookSignalV3(
+      baseInput(root, "user-prompt-submit", parsed({ session_id, turn_id: "t1" })),
+    );
+    recordHookSignalV3(
+      baseInput(root, "stop", parsed({ session_id, transcript_path, effort: "high" })),
+    );
+    const state = readHookProducerStateV3(root, "claude-code", session_id);
+    expect(state?.last_attested_model?.id).toBe("claude-fixture");
+    expect(state?.last_attested_tuning).toEqual({ effort: "high", speed: "standard" });
+    expect(readFileSync(eventV3Paths(root).active, "utf8")).not.toContain("PRIVATE_BODY");
+  });
+
   test("emits attestation_changed when CC effort moves, once, with refreshed state", () => {
     const root = candidateRoot();
     const nativeSession = "native-session-tuning";

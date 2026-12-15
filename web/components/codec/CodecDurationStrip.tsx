@@ -33,11 +33,7 @@ export function CodecDurationStrip({
   const values = liveDurationValues(timing, nowMs);
 
   return (
-    <ul
-      data-codec-durations
-      className={`${styles.runtimeStrip} ${styles.durationStrip}`}
-      aria-label="Agent session durations"
-    >
+    <ul data-codec-durations className={styles.durationStrip} aria-label="Agent session durations">
       {(Object.keys(LABELS) as DurationField[]).map((field) => {
         const value = values[field];
         const formattedValue = value === undefined ? undefined : formatCodecDuration(value);
@@ -85,7 +81,11 @@ export function CodecDurationStrip({
                 className={styles.runtimeField}
                 aria-label={`${LABELS[field]} duration: ${accessibleValue}`}
               >
-                <span className={styles.runtimeLabel}>{LABELS[field]}</span>
+                <span className={styles.runtimeLabel}>
+                  {field === "last-turn" && timing.value.last_turn_active
+                    ? "this turn"
+                    : LABELS[field]}
+                </span>
                 <strong className={styles.runtimeValue}>{visibleValue}</strong>
               </button>
             </Tooltip>

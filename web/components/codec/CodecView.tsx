@@ -17,13 +17,14 @@
  */
 
 import {
+  Activity,
   ChevronLeft,
   ChevronRight,
   CircleDashed,
   ExternalLink,
   FolderOpen,
   Hammer,
-  HeartPulse,
+  Mail,
   Maximize2,
   Minimize2,
   Network,
@@ -36,14 +37,22 @@ import {
   Pencil,
   Play,
   Search,
-  Sparkles,
   TestTube,
   TriangleAlert,
   Wrench,
-  Zap,
 } from "lucide-react";
 import Link from "next/link";
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { AgentChip } from "@/components/AgentChip";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -127,6 +136,13 @@ interface CodecViewProps {
   onLayoutChange?: (layout: CodecLayout) => void;
 }
 
+// Only time readouts subscribe to ticks. A clock update should not rebuild
+// every tooltip, portrait and history entry across the roster.
+const SceneClock = createContext<number | null>(null);
+function SessionDurations({ panel }: { panel: CodecPanelScene }) {
+  return <CodecDurationStrip panel={panel} nowMs={useContext(SceneClock)} />;
+}
+
 export function CodecView({
   initialScene,
   mode = "live",
@@ -143,7 +159,9 @@ export function CodecView({
   const [clockNow, setClockNow] = useState<number | null>(null);
   const [replayIndex, setReplayIndex] = useState(0);
   const [replayPlaying, setReplayPlaying] = useState(true);
-  const [showRemotePanel, setShowRemotePanel] = useState(true);
+  const [showRemotePanel, setShowRemotePanel] = useState(() =>
+    initialScene.remote_machines.some((machine) => machine.state !== "offline"),
+  );
   const [showTeamPanel, setShowTeamPanel] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
   const [fullscreenAvailable, setFullscreenAvailable] = useState(false);
@@ -170,14 +188,23 @@ export function CodecView({
   const seenCues = useRef<Set<string>>(new Set(initialScene.transients.map((t) => t.cue_id)));
 
   useEffect(() => {
-    setClockNow(Date.now());
-    const timer = setInterval(() => setClockNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, []);
+    if (mode !== "live") return;
+    const tick = () => {
+      if (!document.hidden) setClockNow(Date.now());
+    };
+    tick();
+    const timer = setInterval(tick, 1_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [mode]);
 
   useEffect(() => {
     try {
-      setShowRemotePanel(localStorage.getItem(REMOTE_PANEL_STORAGE_KEY) !== "hidden");
+      const remote = localStorage.getItem(REMOTE_PANEL_STORAGE_KEY);
+      if (remote !== null) setShowRemotePanel(remote === "visible");
       setShowTeamPanel(localStorage.getItem(TEAM_PANEL_STORAGE_KEY) !== "hidden");
     } catch {
       // Storage can be unavailable in hardened browser contexts; defaults stay open.
@@ -253,6 +280,7 @@ export function CodecView({
 
   useEffect(() => {
     if (!effectPreview || effectPreview.sequence <= 0) return;
+    effectsRef.current?.cancelAll();
     effectsRef.current?.play(effectForPreview(effectPreview), sceneRef.current);
   }, [effectPreview]);
 
@@ -265,11 +293,17 @@ export function CodecView({
   };
 
   const snapshotLoader = useMemo(
-    () => createCodecSnapshotLoader((next) => ingestScene(next, false), () => setFeedFault(true)),
+    () =>
+      createCodecSnapshotLoader(
+        (next) => ingestScene(next, false),
+        () => setFeedFault(true),
+      ),
     [ingestScene],
   );
 
-  useEffect(() => () => snapshotLoader.cancel(), [snapshotLoader, mode]);
+  useEffect(() => {
+    if (mode === "live") return () => snapshotLoader.cancel();
+  }, [snapshotLoader, mode]);
 
   useLiveSignal({
     streamUrl: "/api/codec-stream",
@@ -328,7 +362,9 @@ export function CodecView({
   }, [mode, replayPhases.length, replayPlaying]);
 
   const { current, stale, ended, panels } = useMemo(() => {
-    const current = stableCodecPanelOrder(scene.panels.filter((p) => p.presence.value === "online"));
+    const current = stableCodecPanelOrder(
+      scene.panels.filter((p) => p.presence.value === "online"),
+    );
     const stale = stableCodecPanelOrder(scene.panels.filter((p) => p.presence.value === "unknown"));
     const ended = stableCodecPanelOrder(scene.panels.filter((p) => p.presence.value === "offline"));
     return { current, stale, ended, panels: [...current, ...stale, ...ended] };
@@ -398,10 +434,13 @@ export function CodecView({
     mode === "live" && clockNow !== null
       ? codecFeedHealth(lastSignalAt, clockNow, feedFault)
       : { silenceMs: 0, stale: false };
-  const parentNameFor = (panel: CodecPanelScene) =>
-    panel.parent_instance_id
-      ? panelNames.get(panel.parent_instance_id.value)
-      : undefined;
+  const parentNameFor = useCallback(
+    (panel: CodecPanelScene) =>
+      panel.parent_instance_id ? panelNames.get(panel.parent_instance_id.value) : undefined,
+    [panelNames],
+  );
+  const working = current.filter((panel) => panel.activity.value === "working").length;
+  const needsInput = current.filter((panel) => panel.activity.value === "needs-input").length;
   const mobileLayout = layout.composition === "mobile-deck";
   const balancedTwoRows = layout.composition === "balanced-two-row";
 
@@ -498,7 +537,9 @@ export function CodecView({
                 ? "Non-live visual study"
                 : mode === "debug"
                   ? "Synthetic debug harness"
-                  : "Live agent director"}
+                  : feedHealth.stale
+                    ? "Last known"
+                    : "Live"}
             </p>
             <h1 className={styles.codecTitle}>
               {mode === "replay" ? "Codec replay" : mode === "debug" ? "Codec debug" : "Codec"}
@@ -508,23 +549,33 @@ export function CodecView({
                 Live Codec
               </Link>
             ) : (
-              <>
-                <Link className={styles.rosterLink} href="/codec/roster" prefetch={false}>
-                  Roster lab
-                </Link>
-                <Link className={styles.rosterLink} href="/codec/replay" prefetch={false}>
-                  Replay lab
-                </Link>
-                <Link className={styles.rosterLink} href="/codec/debug" prefetch={false}>
-                  Debug console
-                </Link>
-                <Link className={styles.rosterLink} href="/codec/evaluate" prefetch={false}>
-                  Comprehension test
-                </Link>
-                <Link className={styles.rosterLink} href="/codec/review" prefetch={false}>
-                  Meaning review
-                </Link>
-              </>
+              <div className={styles.tools}>
+                <button type="button" popoverTarget="codec-tools" className={styles.rosterLink}>
+                  Tools ▾
+                </button>
+                <nav
+                  popover="auto"
+                  id="codec-tools"
+                  aria-label="Codec tools"
+                  className={styles.toolMenu}
+                >
+                  <Link className={styles.rosterLink} href="/codec/roster" prefetch={false}>
+                    Roster lab
+                  </Link>
+                  <Link className={styles.rosterLink} href="/codec/replay" prefetch={false}>
+                    Replay lab
+                  </Link>
+                  <Link className={styles.rosterLink} href="/codec/debug" prefetch={false}>
+                    Debug console
+                  </Link>
+                  <Link className={styles.rosterLink} href="/codec/evaluate" prefetch={false}>
+                    Comprehension test
+                  </Link>
+                  <Link className={styles.rosterLink} href="/codec/review" prefetch={false}>
+                    Meaning review
+                  </Link>
+                </nav>
+              </div>
             )}
           </header>
           <div className={styles.sceneRail}>
@@ -545,14 +596,16 @@ export function CodecView({
                 {feedFault ? "update failed" : `${formatElapsed(feedHealth.silenceMs)} no update`}
               </Badge>
             )}
-            <Badge variant="outline" title={`Team ambience: ${scene.team_ambience.value}`}>
-              ambience {scene.team_ambience.value}
-            </Badge>
-            <Badge variant="outline" title="Agent presence summary">
-              {current.length} live · {stale.length} stale · {ended.length} ended
-            </Badge>
+            <div className={styles.agentCounts}>
+              <span>{current.length} online</span>
+              <strong>{working} working</strong>
+              {needsInput > 0 && <span data-input>{needsInput} need input</span>}
+              {stale.length > 0 && <span>{stale.length} stale</span>}
+              {ended.length > 0 && <span>{ended.length} ended</span>}
+            </div>
             {scene.semantic_service && <SemanticServiceUsage status={scene.semantic_service} />}
           </div>
+          {mode === "live" && <CodecCardAudit scene={scene} />}
           <SceneControls
             remoteAvailable={scene.remote_machines.length > 0}
             teamAvailable={panels.length > 0}
@@ -565,71 +618,65 @@ export function CodecView({
             onToggleFullscreen={toggleFullscreen}
           />
         </div>
-        {mode === "live" && <CodecCardAudit scene={scene} />}
       </div>
 
-      {panels.length === 0 ? (
-        <p className={styles.emptyScene}>No active agents. Panels appear when a session starts.</p>
-      ) : mobileLayout ? (
-        <MobileCodecDeck
-          scene={scene}
-          panels={panels}
-          parentNameFor={parentNameFor}
-          effectEndpoints={effectEndpoints}
-          nowMs={clockNow}
-        />
-      ) : (
-        <>
-          {remotePanelOpen && <RemoteFleet machines={scene.remote_machines} />}
-          {teamPanelOpen && <TeamPulse scene={scene} />}
-          <div ref={gridRef} data-codec-card-stage className={styles.cardStage}>
-            <RelationshipLines scene={scene} gridRef={gridRef} />
-            <div
-              data-codec-grid
-              data-panel-count={panels.length}
-              data-codec-composition={layout.composition}
-              data-codec-centering={layout.centering}
-              data-codec-card-height={layout.cardHeight}
-              data-codec-body-overflow={layout.bodyOverflow}
-              data-codec-layout-rows={layout.rows}
-              data-codec-layout-columns={layout.columns}
-              className={styles.panelGrid}
-              style={
-                balancedTwoRows
-                  ? ({
-                      "--codec-balanced-track-count": layout.columns * 2,
-                    } as CSSProperties)
-                  : undefined
-              }
-            >
-              {panels.map((panel, index) => (
-                <CodecPanel
-                  key={panel.instance_id}
-                  panel={panel}
-                  parentName={parentNameFor(panel)}
-                  effect={effectEndpoints[panel.instance_id]}
-                  balancedRowStart={layout.centering === "last-row" && index === layout.columns}
-                  nowMs={clockNow}
-                />
-              ))}
+      <SceneClock.Provider value={mode === "live" && !feedHealth.stale ? clockNow : null}>
+        {panels.length === 0 ? (
+          <p className={styles.emptyScene}>
+            No active agents. Panels appear when a session starts.
+          </p>
+        ) : mobileLayout ? (
+          <MobileCodecDeck
+            scene={scene}
+            panels={panels}
+            parentNameFor={parentNameFor}
+            effectEndpoints={effectEndpoints}
+          />
+        ) : (
+          <>
+            {remotePanelOpen && <RemoteFleet machines={scene.remote_machines} />}
+            {teamPanelOpen && <TeamPulse scene={scene} />}
+            <div ref={gridRef} data-codec-card-stage className={styles.cardStage}>
+              <RelationshipLines scene={scene} gridRef={gridRef} />
+              <div
+                data-codec-grid
+                data-panel-count={panels.length}
+                data-codec-composition={layout.composition}
+                data-codec-centering={layout.centering}
+                data-codec-card-height={layout.cardHeight}
+                data-codec-body-overflow={layout.bodyOverflow}
+                data-codec-layout-rows={layout.rows}
+                data-codec-layout-columns={layout.columns}
+                className={styles.panelGrid}
+                style={
+                  balancedTwoRows
+                    ? ({
+                        "--codec-balanced-track-count": layout.columns * 2,
+                      } as CSSProperties)
+                    : undefined
+                }
+              >
+                {panels.map((panel, index) => (
+                  <CodecPanel
+                    key={panel.instance_id}
+                    panel={panel}
+                    parentName={parentNameFor(panel)}
+                    effect={effectEndpoints[panel.instance_id]}
+                    balancedRowStart={layout.centering === "last-row" && index === layout.columns}
+                  />
+                ))}
+              </div>
             </div>
-          </div>
-        </>
-      )}
+          </>
+        )}
+      </SceneClock.Provider>
     </div>
   );
 }
 
 function EffectEndpointCue({ effect }: { effect: CodecEffectEndpoint }) {
   const source = effect.role === "source";
-  const Icon =
-    effect.kind === "ping"
-      ? Network
-      : effect.kind === "healing"
-        ? HeartPulse
-        : effect.kind === "power-up"
-          ? Zap
-          : Sparkles;
+  const Icon = effect.kind === "ping" ? Mail : Activity;
   return (
     <div
       data-codec-effect-endpoint
@@ -638,9 +685,6 @@ function EffectEndpointCue({ effect }: { effect: CodecEffectEndpoint }) {
       className={cn(
         styles.pingEndpointCue,
         source ? styles.pingEndpointSource : styles.pingEndpointDestination,
-        effect.kind === "energy" && styles.effectEndpointEnergy,
-        effect.kind === "power-up" && styles.effectEndpointPowerUp,
-        effect.kind === "healing" && styles.effectEndpointHealing,
       )}
     >
       <Icon aria-hidden />
@@ -650,34 +694,36 @@ function EffectEndpointCue({ effect }: { effect: CodecEffectEndpoint }) {
   );
 }
 
-function MobileCodecDeck({
+const MobileCodecDeck = memo(function MobileCodecDeck({
   scene,
   panels,
   parentNameFor,
   effectEndpoints,
-  nowMs,
 }: {
   scene: CodecScene;
   panels: CodecPanelScene[];
   parentNameFor: (panel: CodecPanelScene) => string | undefined;
   effectEndpoints: CodecEffectEndpointMap;
-  nowMs: number | null;
 }) {
   const summary = summarizeCodecTeam(scene);
   const working = panels.filter((panel) => panel.activity.value === "working").length;
   const needsInput = panels.filter((panel) => panel.activity.value === "needs-input").length;
 
   const focusAgent = (panel: CodecPanelScene) => {
-    document
-      .getElementById(`mobile-agent-${panel.instance_id}`)
-      ?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+    document.getElementById(`mobile-agent-${panel.instance_id}`)?.scrollIntoView({
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "instant"
+        : "smooth",
+      block: "nearest",
+      inline: "center",
+    });
   };
 
   return (
     <section data-codec-mobile-view className={styles.mobileDeck} aria-label="Mobile Codec view">
       <div data-codec-mobile-overview className={styles.mobileOverview}>
         <div className={styles.mobileOverviewLead}>
-          <p className={styles.mobileEyebrow}>Pocket command deck</p>
+          <p className={styles.mobileEyebrow}>Team activity</p>
           <h2>{panels.length} agents in view</h2>
           <p>
             {working} working · {needsInput} need input · {summary.machines.length} machine
@@ -736,13 +782,12 @@ function MobileCodecDeck({
             effect={effectEndpoints[panel.instance_id]}
             position={index + 1}
             total={panels.length}
-            nowMs={nowMs}
           />
         ))}
       </div>
     </section>
   );
-}
+});
 
 function MobileCodecPanel({
   panel,
@@ -750,14 +795,12 @@ function MobileCodecPanel({
   effect,
   position,
   total,
-  nowMs,
 }: {
   panel: CodecPanelScene;
   parentName?: string;
   effect?: CodecEffectEndpoint;
   position: number;
   total: number;
-  nowMs: number | null;
 }) {
   const offline = panel.presence.value === "offline";
   const unknownPresence = panel.presence.value === "unknown";
@@ -783,10 +826,10 @@ function MobileCodecPanel({
         ATTENTION_RING[panel.attention.value],
         effect?.kind === "ping" && effect.role === "source" && styles.pingSource,
         effect?.kind === "ping" && effect.role === "target" && styles.pingDestination,
-        effect?.kind === "ping" && effect.phase === "impact" && styles.pingDestinationImpact,
-        effect?.kind === "energy" && styles.effectEnergy,
-        effect?.kind === "power-up" && styles.effectPowerUp,
-        effect?.kind === "healing" && styles.effectHealing,
+        effect?.kind === "ping" &&
+          effect.role === "target" &&
+          effect.phase === "impact" &&
+          styles.pingDestinationImpact,
         !effect && styles.pingIdle,
         offline && styles.panelOffline,
         unknownPresence && styles.panelStale,
@@ -831,24 +874,10 @@ function MobileCodecPanel({
             {panel.identity.task?.value ?? "No task has been declared"}
           </p>
           <CodecRuntimeStrip panel={panel} />
-          <FocusBubble panel={panel} />
-          <OperationCue panel={panel} />
         </div>
       </div>
-
       <div className={styles.mobileCardDetails}>
-        <CodecDurationStrip panel={panel} nowMs={nowMs} />
-        <IntentHistory intents={panel.intent_history ?? []} />
-        <PanelStatusRail panel={panel} parentName={parentName} />
-        <SemanticRead panel={panel} />
-        <ActionTrail
-          actions={panel.recent_actions}
-          active={
-            panel.presence.value === "online" &&
-            panel.activity.value === "working" &&
-            panel.telemetry?.value !== "degraded"
-          }
-        />
+        <CardActivity panel={panel} parentName={parentName} />
       </div>
     </article>
   );
@@ -1252,18 +1281,16 @@ function panelPalette(name: string): string | undefined {
   return PANEL_PALETTES[hash % PANEL_PALETTES.length];
 }
 
-function CodecPanel({
+const CodecPanel = memo(function CodecPanel({
   panel,
   parentName,
   effect,
   balancedRowStart,
-  nowMs,
 }: {
   panel: CodecPanelScene;
   parentName?: string;
   effect?: CodecEffectEndpoint;
   balancedRowStart: boolean;
-  nowMs: number | null;
 }) {
   const offline = panel.presence.value === "offline";
   const unknownPresence = panel.presence.value === "unknown";
@@ -1294,10 +1321,10 @@ function CodecPanel({
         panel.attention.value === "completion" && styles.completionBurst,
         effect?.kind === "ping" && effect.role === "source" && styles.pingSource,
         effect?.kind === "ping" && effect.role === "target" && styles.pingDestination,
-        effect?.kind === "ping" && effect.phase === "impact" && styles.pingDestinationImpact,
-        effect?.kind === "energy" && styles.effectEnergy,
-        effect?.kind === "power-up" && styles.effectPowerUp,
-        effect?.kind === "healing" && styles.effectHealing,
+        effect?.kind === "ping" &&
+          effect.role === "target" &&
+          effect.phase === "impact" &&
+          styles.pingDestinationImpact,
         !effect && styles.pingIdle,
         offline && styles.panelOffline,
         unknownPresence && styles.panelStale,
@@ -1309,7 +1336,7 @@ function CodecPanel({
       </div>
 
       <div className={styles.panelBody}>
-        <div className="flex items-start gap-3">
+        <div className={styles.cardHeading}>
           <div className="min-w-0 flex-1">
             <div data-codec-agent-name className="truncate">
               <AgentChip
@@ -1366,51 +1393,108 @@ function CodecPanel({
         </div>
 
         <CodecRuntimeStrip panel={panel} />
-        <CodecDurationStrip panel={panel} nowMs={nowMs} />
-        <FocusBubble panel={panel} />
-        <OperationCue panel={panel} />
-        <SemanticRead panel={panel} />
-        <IntentHistory intents={panel.intent_history ?? []} />
-
-        <PanelStatusRail panel={panel} parentName={parentName} />
-
-        {panel.remote_source && (
-          <Tooltip
-            side="top"
-            align="start"
-            triggerClassName={styles.fullWidthTooltip}
-            content="Remote freshness is measured from the encrypted presence relay and its bounded Codec digest. Raw #intent text never crosses the relay."
-          >
-            <p data-codec-remote-source className="mt-2 text-[11px] text-muted-foreground">
-              relay {panel.remote_source.relay.value.state} ·{" "}
-              {formatElapsed(panel.remote_source.relay.value.age_ms)} old
-              {panel.remote_source.digest ? (
-                <>
-                  {" "}
-                  · digest {panel.remote_source.digest.value.state} ·{" "}
-                  {formatElapsed(panel.remote_source.digest.value.age_ms)} old
-                </>
-              ) : (
-                <> · digest unavailable</>
-              )}
-            </p>
-          </Tooltip>
-        )}
-
-        <ActionTrail
-          actions={panel.recent_actions}
-          active={
-            panel.presence.value === "online" &&
-            panel.activity.value === "working" &&
-            panel.telemetry?.value !== "degraded"
-          }
-        />
+        <div className={styles.cardScroll}>
+          <CardActivity panel={panel} parentName={parentName} />
+          {panel.remote_source && (
+            <Tooltip
+              side="top"
+              align="start"
+              triggerClassName={styles.fullWidthTooltip}
+              content="Remote freshness is measured from the encrypted presence relay and its bounded Codec digest. Raw #intent text never crosses the relay."
+            >
+              <p data-codec-remote-source className="mt-2 text-[11px] text-muted-foreground">
+                relay {panel.remote_source.relay.value.state} ·{" "}
+                {formatElapsed(panel.remote_source.relay.value.age_ms)} old
+                {panel.remote_source.digest ? (
+                  <>
+                    {" "}
+                    · digest {panel.remote_source.digest.value.state} ·{" "}
+                    {formatElapsed(panel.remote_source.digest.value.age_ms)} old
+                  </>
+                ) : (
+                  <> · digest unavailable</>
+                )}
+              </p>
+            </Tooltip>
+          )}
+        </div>
       </div>
     </section>
   );
+});
+
+function isWorking(panel: CodecPanelScene) {
+  return panel.presence.value === "online" && panel.activity.value === "working";
+}
+
+function CardActivity({ panel, parentName }: { panel: CodecPanelScene; parentName?: string }) {
+  const working = isWorking(panel);
+  // The projector discards closed spans and retains explicit waits while idle.
+  const operation = panel.presence.value === "online" ? panel.operation : undefined;
+  const focus =
+    working && !operation && panel.focus_bubble?.value.text !== panel.identity.task?.value
+      ? panel.focus_bubble
+      : undefined;
+  const latest = panel.intent_history?.[0];
+  const currentFocus =
+    focus && latest && focus.evidence_event_ids?.includes(latest.event_id)
+      ? latest.text
+      : focus?.value.text;
+  const current = operation?.value.intent ?? operation?.value.label ?? currentFocus;
+  const history = (panel.intent_history ?? []).filter(
+    (intent, i, intents) =>
+      intent.text !== current && intents.findIndex((item) => item.text === intent.text) === i,
+  );
+  return (
+    <>
+      <SessionDurations panel={panel} />
+      <PanelStatusRail panel={panel} parentName={parentName} />
+      {operation ? (
+        <OperationCue panel={panel} operation={operation} />
+      ) : currentFocus ? (
+        <FocusBubble panel={panel} text={currentFocus} />
+      ) : null}
+      <SemanticRead panel={panel} current={current} />
+      {history.length > 0 && <IntentHistory intents={history} />}
+      {panel.recent_actions.length > 0 && (
+        <details className={styles.actions}>
+          <summary>Recent actions ({panel.recent_actions.length})</summary>
+          <ActionTrail actions={panel.recent_actions} />
+        </details>
+      )}
+    </>
+  );
+}
+
+function portraitLabel(panel: CodecPanelScene): string {
+  if (panel.presence.value === "offline") return "Offline";
+  if (panel.presence.value === "unknown") return "Signal stale";
+  if (panel.activity.value === "needs-input") return "Needs input";
+  if (panel.activity.value === "working") return "Working";
+  if (panel.lifecycle.value === "done") return "Done";
+  if (panel.lifecycle.value === "blocked") return "Blocked";
+  return panel.activity.value === "idle" ? "Idle" : "Activity unknown";
 }
 
 function PortraitSurface({ panel }: { panel: CodecPanelScene }) {
+  const label = portraitLabel(panel);
+  const detail =
+    isWorking(panel) &&
+    ![
+      "neutral",
+      "blocked",
+      "waiting",
+      "focused",
+      "dormant",
+      "celebrating",
+      "alert",
+      "strained",
+      "curious",
+      "weighing",
+      "deliberating",
+    ].includes(panel.expression.value)
+      ? humanizeCueToken(panel.expression.value)
+      : null;
   return (
     <Tooltip
       side="right"
@@ -1423,8 +1507,8 @@ function PortraitSurface({ panel }: { panel: CodecPanelScene }) {
             {humanizeCueToken(panel.activity.value)} · presence {panel.presence.value}
           </p>
           <p className="text-muted-foreground">
-            Character pack {panel.character.pack_id} · expression and activity are evidence-backed
-            when provenance allows.
+            Activity from {panel.activity.provenance} · portrait from {panel.expression.provenance}{" "}
+            · {panel.expression.confidence} confidence
           </p>
         </div>
       }
@@ -1436,27 +1520,11 @@ function PortraitSurface({ panel }: { panel: CodecPanelScene }) {
           data-presence={panel.presence.value}
           className={styles.portraitReadout}
         >
-          <div className={styles.portraitReadoutHeader}>
+          <strong>
             <span className={styles.portraitReadoutBeacon} aria-hidden />
-            <span className={styles.portraitReadoutKicker}>Live state</span>
-            <span className={styles.portraitReadoutPresence}>
-              {humanizeCueToken(panel.presence.value)}
-            </span>
-          </div>
-          <strong className={styles.portraitReadoutExpression}>
-            {humanizeCueToken(panel.expression.value)}
+            {label}
           </strong>
-          <div className={styles.portraitReadoutActivity}>
-            <span className={styles.portraitReadoutActivityLabel}>Activity</span>
-            <strong className={styles.portraitReadoutActivityValue}>
-              {humanizeCueToken(panel.activity.value)}
-            </strong>
-          </div>
-          <span className={styles.portraitReadoutMeter} aria-hidden>
-            <i />
-            <i />
-            <i />
-          </span>
+          {detail && <span className={styles.portraitDetail}>{detail}</span>}
         </div>
       </div>
     </Tooltip>
@@ -1464,24 +1532,11 @@ function PortraitSurface({ panel }: { panel: CodecPanelScene }) {
 }
 
 function PanelStatusRail({ panel, parentName }: { panel: CodecPanelScene; parentName?: string }) {
-  const offline = panel.presence.value === "offline";
-  const unknownPresence = panel.presence.value === "unknown";
-
   return (
     <div className={styles.statusRail}>
-      <Badge
-        variant={panel.activity.value === "needs-input" ? "default" : "outline"}
-        title={`Activity: ${panel.activity.value} (${panel.activity.provenance})`}
-      >
-        {panel.activity.value === "working" && <span className="live-dot" aria-hidden />}
-        {panel.activity.value}
-      </Badge>
-      {panel.lifecycle.value !== "unknown" && (
-        <Badge
-          variant={panel.lifecycle.value === "done" ? "secondary" : "outline"}
-          title={`Lifecycle: ${panel.lifecycle.value} (${panel.lifecycle.provenance})`}
-        >
-          {panel.lifecycle.value}
+      {isWorking(panel) && panel.lifecycle.value === "blocked" && (
+        <Badge variant="outline" title="The task is marked blocked.">
+          Task blocked
         </Badge>
       )}
       {panel.ledger_state?.value === "recovery-required" && (
@@ -1497,55 +1552,9 @@ function PanelStatusRail({ panel, parentName }: { panel: CodecPanelScene; parent
           ending
         </Badge>
       )}
-      {offline && (
-        <Badge variant="secondary" title="Presence: offline (event-backed)">
-          offline
-        </Badge>
-      )}
-      {unknownPresence && (
-        <Badge variant="outline" title="Presence unknown: no fresh V3 observation">
-          presence unknown
-        </Badge>
-      )}
-      {panel.progress_rhythm.value !== "unknown" && (
-        <Badge
-          variant="outline"
-          title={`Progress rhythm: ${panel.progress_rhythm.value} (${panel.progress_rhythm.provenance}, ${panel.progress_rhythm.confidence} confidence)`}
-          className={cn(
-            panel.progress_rhythm.provenance === "inferred" &&
-              "border-dashed border-muted-foreground/60 text-foreground/80",
-          )}
-        >
-          {panel.progress_rhythm.value}
-          {panel.progress_rhythm.provenance === "inferred" && (
-            <span className="ml-1 opacity-90">· inferred</span>
-          )}
-        </Badge>
-      )}
-      {panel.expression.value !== "neutral" &&
-        !(
-          panel.ledger_state?.value === "recovery-required" &&
-          panel.expression.value === "recovering"
-        ) && (
-          <Badge
-            variant="outline"
-            title={`Expression: ${panel.expression.value} (${panel.expression.provenance}, ${panel.expression.confidence} confidence)`}
-            className={cn(
-              panel.expression.provenance === "inferred" && "border-dashed text-muted-foreground",
-            )}
-          >
-            {panel.expression.value}
-            {panel.expression.provenance === "inferred" && (
-              <span className="ml-1 opacity-90">· inferred</span>
-            )}
-          </Badge>
-        )}
-      {panel.attention.value !== "none" && (
-        <Badge
-          variant={panel.attention.value === "error" ? "destructive" : "secondary"}
-          title={`Attention: ${panel.attention.value} (expires ${panel.attention.expires_at ?? "soon"})`}
-        >
-          {panel.attention.value}
+      {panel.attention.value === "error" && (
+        <Badge variant="destructive" title="A recent operation reported an error.">
+          Recent error
         </Badge>
       )}
       {panel.artifact_cue && <ArtifactCue cue={panel.artifact_cue} />}
@@ -1585,37 +1594,33 @@ function PanelStatusRail({ panel, parentName }: { panel: CodecPanelScene; parent
   );
 }
 
-function SemanticRead({ panel }: { panel: CodecPanelScene }) {
+function SemanticRead({ panel, current }: { panel: CodecPanelScene; current?: string }) {
   const semantic = codecSemantic(panel);
-  if (!semantic) return null;
-
-  const briefLines = codecSemanticBriefLines(semantic);
+  if (semantic?.state !== "current") return null;
+  const working = isWorking(panel);
+  const briefLines = codecSemanticBriefLines(semantic).filter(
+    (line) =>
+      !line.missing &&
+      (line.kind === "result" ||
+        (working && line.text !== current && line.text !== panel.identity.task?.value)),
+  );
+  if (!briefLines.length && !(working && (semantic.purpose || semantic.attention))) return null;
   const readerLabel = semantic.reader.resolved_model_id ?? semantic.reader.configured_model;
-  const stateLabel = semantic.state === "current" ? "current" : humanizeCueToken(semantic.state);
-  const receiptReason = semantic.receipt?.reason_code
-    ? humanizeCueToken(semantic.receipt.reason_code)
-    : undefined;
 
   return (
-    <details
-      data-codec-semantic-read
-      data-state={semantic.state}
-      className={cn(styles.semanticRead, semantic.state !== "current" && styles.semanticReadMuted)}
-    >
+    <details data-codec-semantic-read data-state={semantic.state} className={styles.semanticRead}>
       <summary className={styles.semanticSummaryLine}>
         <span className={styles.semanticBriefHeader}>
-          <span className={styles.semanticEyebrow}>Semantic brief</span>
-          {semantic.phase?.value && semantic.phase.value !== "unknown" && (
+          <span className={styles.semanticEyebrow}>AI summary</span>
+          {working && semantic.phase?.value && semantic.phase.value !== "unknown" && (
             <span className={styles.semanticPhase}>{humanizeCueToken(semantic.phase.value)}</span>
           )}
-          <span className={styles.semanticState}>{stateLabel}</span>
         </span>
         <span className={styles.semanticBriefLines}>
           {briefLines.map((line) => (
             <span
               key={line.kind}
               data-codec-semantic-brief-line={line.kind}
-              data-missing={line.missing ? "true" : undefined}
               className={styles.semanticBriefLine}
             >
               <span className={styles.semanticBriefLabel}>{line.label}</span>
@@ -1650,7 +1655,7 @@ function SemanticRead({ panel }: { panel: CodecPanelScene }) {
         </span>
       </summary>
       <div className={styles.semanticBody}>
-        {semantic.state === "current" ? (
+        {working && (
           <>
             {semantic.headline && semantic.summary && (
               <p className={styles.semanticDetail}>
@@ -1671,11 +1676,6 @@ function SemanticRead({ panel }: { panel: CodecPanelScene }) {
               <p className={styles.semanticTags}>{semantic.tags.value.join(" · ")}</p>
             )}
           </>
-        ) : (
-          <p className={styles.semanticCopy}>
-            Reader {stateLabel}
-            {receiptReason ? ` · ${receiptReason}` : ""}. No model meaning is being shown.
-          </p>
         )}
         <p className={styles.semanticReceipt}>
           <span>{semantic.reader.harness}</span>
@@ -1714,7 +1714,7 @@ function SemanticServiceUsage({ status }: { status: CodecSemanticServiceStatus }
           variant={status.running ? "outline" : "secondary"}
           title="Open semantic reader usage details"
         >
-          semantic {status.running ? "on" : "off"} · {status.rolling_calls.used}/
+          Summaries {status.running ? "on" : "off"} · {status.rolling_calls.used}/
           {status.rolling_calls.limit} calls
           {status.last_error_code ? ` · ${humanizeCueToken(status.last_error_code)}` : ""}
         </Badge>
@@ -1860,45 +1860,42 @@ function IntentHistory({ intents }: { intents: CodecIntentSignal[] }) {
   const visible = intents.slice(0, 3);
   return (
     <section data-codec-intent-history className={styles.intentHistory} aria-label="Recent intents">
-      {visible.length > 0 ? (
-        <ol>
-          {visible.map((intent, index) => (
-            <li key={intent.event_id} data-depth={index + 1}>
-              <Tooltip
-                side="bottom"
-                align="start"
-                triggerClassName={styles.intentTooltipTrigger}
-                className="max-w-sm"
-                content={
-                  <div className="space-y-1">
-                    <p className="font-semibold">
-                      #{index + 1} · {intent.text}
-                    </p>
-                    <p className="text-muted-foreground">
-                      {intent.tool_name ?? humanizeCueToken(intent.category)} ·{" "}
-                      {humanizeCueToken(intent.event_type)} · observed{" "}
-                      {formatReceiptTime(intent.observed_at)}
-                    </p>
-                    <p className="text-muted-foreground">
-                      {intent.live_overlay ? "Local live-display overlay" : "Sanitized event label"}
-                      {intent.adapter ? ` · ${intent.adapter}` : ""}
-                    </p>
-                    <code className="block break-all text-[10px] text-foreground/75">
-                      {intent.event_id}
-                    </code>
-                  </div>
-                }
-              >
-                <span data-codec-intent-line className={styles.intentLine}>
-                  {intent.text}
-                </span>
-              </Tooltip>
-            </li>
-          ))}
-        </ol>
-      ) : (
-        <p className={styles.intentEmpty}>No recent local #intent signals</p>
-      )}
+      <h3>Recent activity</h3>
+      <ol>
+        {visible.map((intent, index) => (
+          <li key={intent.event_id} data-depth={index + 1}>
+            <Tooltip
+              side="bottom"
+              align="start"
+              triggerClassName={styles.intentTooltipTrigger}
+              className="max-w-sm"
+              content={
+                <div className="space-y-1">
+                  <p className="font-semibold">
+                    #{index + 1} · {intent.text}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {intent.tool_name ?? humanizeCueToken(intent.category)} ·{" "}
+                    {humanizeCueToken(intent.event_type)} · observed{" "}
+                    {formatReceiptTime(intent.observed_at)}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {intent.live_overlay ? "Local live-display overlay" : "Sanitized event label"}
+                    {intent.adapter ? ` · ${intent.adapter}` : ""}
+                  </p>
+                  <code className="block break-all text-[10px] text-foreground/75">
+                    {intent.event_id}
+                  </code>
+                </div>
+              }
+            >
+              <span data-codec-intent-line className={styles.intentLine}>
+                {intent.text}
+              </span>
+            </Tooltip>
+          </li>
+        ))}
+      </ol>
     </section>
   );
 }
@@ -1912,33 +1909,25 @@ function formatReceiptTime(value: string): string {
 
 /** Current operation is a span-derived fact, separate from declared task and
  * expressive styling. Its state names observable flow, never cognition. */
-function OperationCue({ panel }: { panel: CodecPanelScene }) {
-  const operation = panel.operation;
-  const Icon = operation
-    ? (CATEGORY_ICONS[operation.value.category] ?? CircleDashed)
-    : CircleDashed;
-  const label = operation
-    ? operation.value.label
-    : panel.presence.value === "online"
-      ? "Between operations"
-      : "No active operation";
-  const stateLabel = operation ? humanizeCueToken(operation.value.state) : "standby";
-  const headline = operation?.value.intent ?? label;
-  const toolLabel = operation?.value.tool_name
-    ? humanizeCueToken(operation.value.tool_name)
-    : label;
-  const metadata = operation
-    ? [
-        toolLabel,
-        humanizeCueToken(operation.value.category),
-        stateLabel,
-        operation.value.elapsed_ms !== undefined
-          ? formatElapsed(operation.value.elapsed_ms)
-          : undefined,
-      ]
-        .filter(Boolean)
-        .join(" · ")
-    : "standby";
+function OperationCue({
+  panel,
+  operation,
+}: {
+  panel: CodecPanelScene;
+  operation: NonNullable<CodecPanelScene["operation"]>;
+}) {
+  const Icon = CATEGORY_ICONS[operation.value.category] ?? CircleDashed;
+  const headline = operation.value.intent ?? operation.value.label;
+  const metadata = [
+    operation.value.tool_name ? humanizeCueToken(operation.value.tool_name) : operation.value.label,
+    humanizeCueToken(operation.value.category),
+    humanizeCueToken(operation.value.state),
+    operation.value.elapsed_ms !== undefined
+      ? formatElapsed(operation.value.elapsed_ms)
+      : undefined,
+  ]
+    .filter((part) => part && part !== headline)
+    .join(" · ");
   const outputSummary = operation?.value.output_observations
     ? `${operation.value.output_observations} output ${operation.value.output_observations === 1 ? "signal" : "signals"}${
         operation.value.output_bytes !== undefined
@@ -1952,52 +1941,40 @@ function OperationCue({ panel }: { panel: CodecPanelScene }) {
       align="start"
       triggerClassName={styles.fullWidthTooltip}
       content={
-        operation ? (
-          <div className="space-y-1">
-            <p className="font-semibold">{headline}</p>
-            {operation.value.intent && (
-              <p className="text-muted-foreground">Observed operation · {operation.value.label}</p>
-            )}
-            <p>{metadata}</p>
-            {outputSummary && <p>{outputSummary}</p>}
-            {operation.value.duration_sample_count !== undefined && (
-              <p className="text-muted-foreground">
-                {operation.value.duration_sample_count} comparable successful duration samples
-                {operation.value.long_running_threshold_ms !== undefined
-                  ? ` · long-running after ${formatElapsed(operation.value.long_running_threshold_ms)}`
-                  : " · baseline still forming"}
-              </p>
-            )}
+        <div className="space-y-1">
+          <p className="font-semibold">{headline}</p>
+          {operation.value.intent && (
+            <p className="text-muted-foreground">Observed operation · {operation.value.label}</p>
+          )}
+          <p>{metadata}</p>
+          {outputSummary && <p>{outputSummary}</p>}
+          {operation.value.duration_sample_count !== undefined && (
             <p className="text-muted-foreground">
-              {operation.provenance} · {operation.confidence} confidence · observed{" "}
-              {formatReceiptTime(operation.observed_at)}
+              {operation.value.duration_sample_count} comparable successful duration samples
+              {operation.value.long_running_threshold_ms !== undefined
+                ? ` · long-running after ${formatElapsed(operation.value.long_running_threshold_ms)}`
+                : " · baseline still forming"}
             </p>
-          </div>
-        ) : (
-          <div className="space-y-1">
-            <p className="font-semibold">No open operation span</p>
-            <p className="text-muted-foreground">
-              This stable placeholder holds the card layout between observed operation events.
-            </p>
-          </div>
-        )
+          )}
+          <p className="text-muted-foreground">
+            {operation.provenance} · {operation.confidence} confidence · observed{" "}
+            {formatReceiptTime(operation.observed_at)}
+          </p>
+        </div>
       }
     >
       <div
         data-codec-operation-cue
-        data-enriched={operation ? "true" : undefined}
-        data-placeholder={operation ? undefined : "true"}
+        data-enriched="true"
         role="status"
         className={cn(
           styles.operationCue,
           panel.presence.value === "online" &&
-            operation &&
             panel.activity.value === "working" &&
             panel.telemetry?.value !== "degraded" &&
             styles.operationCueLive,
-          !operation && styles.operationCuePlaceholder,
         )}
-        aria-label={operation ? `Current operation: ${headline}. ${metadata}` : label}
+        aria-label={`Current operation: ${headline}. ${metadata}`}
       >
         <Icon className={styles.operationIcon} aria-hidden />
         <span className={styles.operationLabel}>{headline}</span>
@@ -2030,7 +2007,7 @@ function formatElapsed(value: number): string {
 
 /** Intent capsule: solid treatment for event-backed focus, dotted + labeled
  * for inferred. Never inner monologue; always carries a text equivalent. */
-function FocusBubble({ panel }: { panel: CodecPanelScene }) {
+function FocusBubble({ panel, text }: { panel: CodecPanelScene; text: string }) {
   const bubble = panel.focus_bubble;
   if (!bubble) return null;
   const inferred = bubble.value.basis === "inferred";
@@ -2041,7 +2018,7 @@ function FocusBubble({ panel }: { panel: CodecPanelScene }) {
       triggerClassName={styles.fullWidthTooltip}
       content={
         <div className="space-y-1">
-          <p className="font-semibold">Focus capsule · {bubble.value.text}</p>
+          <p className="font-semibold">Latest focus · {text}</p>
           <p className="text-muted-foreground">
             {bubble.value.basis} · {bubble.provenance} provenance · {bubble.confidence} confidence
             {bubble.value.live_overlay ? " · local live-display overlay" : ""}
@@ -2057,7 +2034,7 @@ function FocusBubble({ panel }: { panel: CodecPanelScene }) {
           inferred ? "border-dashed text-muted-foreground" : "text-foreground",
         )}
       >
-        <span className={styles.focusText}>{bubble.value.text}</span>
+        <span className={styles.focusText}>{text}</span>
         {inferred && <span className="flex-none opacity-90">· inferred</span>}
       </p>
     </Tooltip>
@@ -2186,7 +2163,7 @@ function ContextGauge({ panel }: { panel: CodecPanelScene }) {
           <span className={styles.contextGaugeValue}>{remainingLabel}</span>
         </span>
         <span className={styles.contextGaugeCaption} aria-hidden>
-          left
+          context left
         </span>
         <span className="sr-only">{label}</span>
       </span>
@@ -2194,14 +2171,11 @@ function ContextGauge({ panel }: { panel: CodecPanelScene }) {
   );
 }
 
-function ActionTrail({ actions, active }: { actions: CodecRecentAction[]; active: boolean }) {
+function ActionTrail({ actions }: { actions: CodecRecentAction[] }) {
   if (actions.length === 0) return null;
   return (
-    <ul
-      className={cn(styles.actionTrail, active && styles.actionTrailLive)}
-      aria-label="Recent actions"
-    >
-      {actions.map((action, index) => {
+    <ul className={styles.actionTrail} aria-label="Recent actions">
+      {actions.map((action) => {
         const Icon = CATEGORY_ICONS[action.category] ?? CircleDashed;
         return (
           <li key={action.event_id}>
@@ -2211,7 +2185,6 @@ function ActionTrail({ actions, active }: { actions: CodecRecentAction[]; active
             >
               <span
                 data-codec-action
-                style={{ "--trail-index": index } as CSSProperties}
                 className={cn(
                   styles.actionIcon,
                   action.outcome === "error"
@@ -2220,7 +2193,7 @@ function ActionTrail({ actions, active }: { actions: CodecRecentAction[]; active
                 )}
               >
                 <Icon className="size-3.5" aria-hidden />
-                <span className="sr-only">
+                <span>
                   {action.category} {action.outcome}
                 </span>
               </span>

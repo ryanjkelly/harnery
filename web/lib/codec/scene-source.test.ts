@@ -22,6 +22,7 @@ import {
   mergeRemotePanels,
   readIncrementalSanitizedTail,
   readSanitizedTails,
+  readSceneSource,
   stripLiveFeedOverlay,
 } from "./scene-source";
 import { codecSemantic, setCodecSemantic } from "./semantic-contract";
@@ -144,6 +145,36 @@ describe("Codec V3 ledger tail", () => {
     appendFileSync(v3Path, `${JSON.stringify(second)}\n`);
     const appended = await readIncrementalSanitizedTail(v3Path);
     expect(appended.map((row) => row.event_id)).toEqual([eventId, secondEventId]);
+  });
+
+  test("recovers a validated runtime report beyond the cold tail without replaying it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codec-cold-runtime-"));
+    roots.push(root);
+    const dir = join(root, ".harnery", "ledgers", "v3");
+    mkdirSync(dir, { recursive: true });
+    const start = eventV3Fixture("session.started", 1);
+    const generation = String(fixtureObject(start.scope).generation_id);
+    const invalid = { ...start, event_id: "bad-id" };
+    const recent = fixtureLine("progress.observed", 2);
+    writeFileSync(
+      join(dir, "active.ndjson"),
+      [JSON.stringify(start), JSON.stringify(invalid), " ".repeat(4_000_000), recent.line].join(
+        "\n",
+      ),
+    );
+    const priorRoot = process.env.HARNERY_COORD_ROOT;
+    try {
+      process.env.HARNERY_COORD_ROOT = root;
+      __resetCoordRootCache();
+      const cold = await readSceneSource();
+      expect(cold.events.map((event) => event.event_id)).toEqual([recent.eventId]);
+      expect(cold.earlierRuntime?.get(generation)?.event_id).toBe(String(start.event_id));
+      expect((await readSceneSource()).earlierRuntime).toBe(cold.earlierRuntime);
+    } finally {
+      if (priorRoot === undefined) delete process.env.HARNERY_COORD_ROOT;
+      else process.env.HARNERY_COORD_ROOT = priorRoot;
+      __resetCoordRootCache();
+    }
   });
 
   test("retains an evicted session boundary outside the byte window", async () => {

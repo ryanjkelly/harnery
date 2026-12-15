@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { type CSSProperties, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useState } from "react";
 import type { CodecScene } from "@/lib/codec/contracts";
 import {
   buildCodecDebugScene,
-  canPreviewCodecDebugEffect,
   type CodecDebugAgent,
   type CodecDebugCardState,
+  canPreviewCodecDebugEffect,
   createDefaultCodecDebugState,
   DEBUG_ACTIVITIES,
   DEBUG_ATTENTION_STATES,
@@ -17,7 +17,7 @@ import {
   DEBUG_TELEMETRY_STATES,
 } from "@/lib/codec/debug-scene";
 import {
-  CODEC_EFFECT_KINDS,
+  CODEC_EFFECT_LABELS,
   type CodecEffectKind,
   type CodecEffectPreview,
 } from "@/lib/codec/effects/contracts";
@@ -84,7 +84,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
   const [effectKind, setEffectKind] = useState<CodecEffectKind>("ping");
   const [effectFrom, setEffectFrom] = useState(agents[0]?.id ?? "");
   const [effectTarget, setEffectTarget] = useState(agents[1]?.id ?? agents[0]?.id ?? "");
-  const [effectSequence, setEffectSequence] = useState(0);
+  const [effectPreview, setEffectPreview] = useState<CodecEffectPreview>();
   const [autoEffect, setAutoEffect] = useState(false);
   const [ambience, setAmbience] = useState<CodecScene["team_ambience"]["value"]>("busy");
   const [showRelationships, setShowRelationships] = useState(true);
@@ -127,11 +127,23 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
     }
   }, [effectFrom, effectKind, effectTarget, selectedId, visibleAgents, visibleIds]);
 
+  // A selection change should never trigger an effect. Store only explicit
+  // requests and keep IDs increasing across resets for runtime deduplication.
+  const triggerEffect = useCallback(() => {
+    if (effectDisabled) return;
+    setEffectPreview((previous) => ({
+      sequence: (previous?.sequence ?? 0) + 1,
+      kind: effectKind,
+      targetInstanceId: effectTarget,
+      ...(effectKind === "ping" ? { sourceInstanceId: effectFrom } : {}),
+    }));
+  }, [effectDisabled, effectFrom, effectKind, effectTarget]);
+
   useEffect(() => {
     if (!autoEffect || effectDisabled) return;
-    const timer = window.setInterval(() => setEffectSequence((value) => value + 1), 6_500);
+    const timer = window.setInterval(triggerEffect, 6_500);
     return () => window.clearInterval(timer);
-  }, [autoEffect, effectDisabled]);
+  }, [autoEffect, effectDisabled, triggerEffect]);
 
   useEffect(() => {
     const mobileQuery = window.matchMedia("(max-width: 820px)");
@@ -153,16 +165,6 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
     [ambience, showRelationships, showRemoteAgents, states, visibleAgents],
   );
 
-  const effectPreview: CodecEffectPreview | undefined =
-    effectSequence > 0 && !effectDisabled
-      ? {
-          sequence: effectSequence,
-          kind: effectKind,
-          targetInstanceId: effectTarget,
-          ...(effectKind === "ping" && effectFrom ? { sourceInstanceId: effectFrom } : {}),
-        }
-      : undefined;
-
   function setCardState<K extends keyof CodecDebugCardState>(
     key: K,
     value: CodecDebugCardState[K],
@@ -181,7 +183,6 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
     setEffectKind("ping");
     setEffectFrom(agents[0]?.id ?? "");
     setEffectTarget(agents[1]?.id ?? agents[0]?.id ?? "");
-    setEffectSequence(0);
     setAutoEffect(false);
     setAmbience("busy");
     setShowRelationships(true);
@@ -355,9 +356,9 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                     value={effectKind}
                     onChange={(event) => setEffectKind(event.target.value as CodecEffectKind)}
                   >
-                    {CODEC_EFFECT_KINDS.map((kind) => (
+                    {Object.entries(CODEC_EFFECT_LABELS).map(([kind, label]) => (
                       <option value={kind} key={kind}>
-                        {kind}
+                        {label}
                       </option>
                     ))}
                   </select>
@@ -397,9 +398,9 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                   data-codec-trigger-effect
                   data-codec-trigger-ping={effectKind === "ping" ? "true" : undefined}
                   disabled={effectDisabled}
-                  onClick={() => setEffectSequence((value) => value + 1)}
+                  onClick={triggerEffect}
                 >
-                  Trigger {effectKind}
+                  Preview effect
                 </button>
                 <label className={styles.checkLabel}>
                   <input
@@ -411,9 +412,9 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                   Repeat every 6.5 seconds
                 </label>
                 <p className={styles.controlHint} aria-live="polite">
-                  {effectSequence > 0
-                    ? `${effectKind} cue ${effectSequence} emitted.`
-                    : "No effect cue emitted yet."}
+                  {effectPreview
+                    ? `Last request: ${CODEC_EFFECT_LABELS[effectPreview.kind]} (#${effectPreview.sequence})`
+                    : "Choose an effect to preview it on the cards."}
                 </p>
               </fieldset>
 

@@ -245,6 +245,35 @@ describe("projectScene", () => {
     });
   });
 
+  test("cold runtime evidence is bound to the same generation and cannot override current tuning", () => {
+    const older = ev({
+      instance_id: "inst_canonical",
+      generation_id: "gen_1",
+      event_type: "session.attestation_changed",
+      runtime_harness: "antigravity",
+      runtime_model: "example-high",
+      runtime_effort: "high",
+    });
+    const runtime = (
+      generation_id: string,
+      instance = "inst_canonical",
+      events: CodecSourceEvidence[] = [],
+    ) =>
+      projectScene({
+        snapshot: snapshot([hb({ generation_id, v3_instance_id: instance })]),
+        events,
+        earlierRuntime: new Map([["gen_1", older]]),
+        now: NOW,
+      }).panels[0]?.runtime;
+    expect(runtime("gen_1")?.value.effort).toBe("high");
+    expect(runtime("gen_2")?.value.model).toBeNull();
+    expect(runtime("gen_1", "inst_other")?.value.model).toBeNull();
+    expect(
+      runtime("gen_1", "inst_canonical", [{ ...older, event_id: "newer", runtime_effort: "low" }])
+        ?.value.effort,
+    ).toBe("low");
+  });
+
   test("prefers observed tuning over the model-id parse and renders CC/Codex effort", () => {
     // CC: observed effort + speed from the attestation; no model-id tokens.
     const claude = projectScene({
@@ -646,6 +675,119 @@ describe("projectScene", () => {
     });
   });
 
+  test("idle activity suppresses stale live cues and keeps the last declared steps", () => {
+    const request = ev({
+      event_type: "tool.requested",
+      span_id: "edit",
+      intent: "Update the layout",
+      category: "edit",
+      ts: "2026-08-16T10:04:30.000Z",
+    });
+    const idle = hb({ activity: "idle", activity_updated_at: "2026-08-16T10:04:45.000Z" });
+    const stopped = ev({ event_type: "turn.completed", ts: "2026-08-16T10:04:55.000Z" });
+    for (const input of [
+      { snapshot: snapshot([idle]), events: [request] },
+      { snapshot: snapshot([]), events: [request, stopped] },
+      { snapshot: snapshot([hb({})]), events: [request, stopped] },
+    ]) {
+      const panel = projectScene({ ...input, now: NOW }).panels[0]!;
+      expect(panel.activity.value).toBe("idle");
+      expect(panel.expression.value).toBe("neutral");
+      expect(panel.progress_rhythm.value).toBe("unknown");
+      expect(panel.operation).toBeUndefined();
+      expect(panel.focus_bubble).toBeUndefined();
+      expect(panel.intent_history?.[0]?.text).toBe("Update the layout");
+    }
+  });
+
+  test("a late request or wait ending cannot reopen a completed turn", () => {
+    const events = [
+      ev({ event_type: "turn.started", turn_id: "closed" }),
+      ev({ event_type: "turn.completed", turn_id: "closed", ts: "2026-08-16T10:04:40.000Z" }),
+    ];
+    for (const event_type of [
+      "tool.requested",
+      "wait.started",
+      "wait.ended",
+      "command.started",
+    ] as const) {
+      const late = ev({
+        event_type,
+        turn_id: "closed",
+        span_id: "late",
+        ts: "2026-08-16T10:04:50.000Z",
+        wait_kind: event_type === "wait.started" ? "permission" : undefined,
+      });
+      const panel = projectScene({ snapshot: snapshot([]), events: [...events, late], now: NOW })
+        .panels[0];
+      expect(panel?.activity.value).toBe("idle");
+      expect(panel?.operation).toBeUndefined();
+      expect(panel?.expression.value).toBe("neutral");
+    }
+  });
+
+  test("only a turn-scoped command proves work when the event tail lacks its turn start", () => {
+    const command = (turn_id?: string) =>
+      projectScene({
+        snapshot: snapshot([]),
+        events: [
+          ev({ event_type: "command.started", span_id: "command", turn_id, tool_name: "ls" }),
+        ],
+        now: NOW,
+      }).panels[0];
+    expect(command()?.activity.value).toBe("unknown");
+    expect(command()?.operation).toBeUndefined();
+    expect(command("current")?.activity.value).toBe("working");
+    expect(command("current")?.operation).toBeDefined();
+  });
+
+  test("stale heartbeat rows and closed waits do not keep old operations on screen", () => {
+    const stale = hb({ ledger_state: "live", last_heartbeat: "2026-08-16T09:00:00.000Z" });
+    const events = [
+      ev({ event_type: "turn.started", ts: "2026-08-16T09:58:00.000Z" }),
+      ev({
+        event_type: "wait.started",
+        ts: "2026-08-16T09:59:00.000Z",
+        wait_id: "timer",
+        wait_kind: "scheduled",
+      }),
+    ];
+    const panel = projectScene({ snapshot: snapshot([], [stale]), events, now: NOW }).panels[0];
+    expect(panel?.presence.value).toBe("unknown");
+    expect(panel?.operation).toBeUndefined();
+    events.push(
+      ev({ event_type: "turn.completed", ts: "2026-08-16T10:04:00.000Z" }),
+      ev({ event_type: "turn.started", ts: "2026-08-16T10:04:58.000Z" }),
+    );
+    const resumed = projectScene({ snapshot: snapshot([]), events, now: NOW }).panels[0];
+    expect(resumed?.activity.value).toBe("working");
+    expect(resumed?.expression.value).not.toBe("dormant");
+    expect(resumed?.progress_rhythm.value).toBe("just-started");
+  });
+
+  test("both projection paths pass the tool and a stamped lifecycle declaration to the portrait", () => {
+    const events = [
+      ev({ event_type: "turn.started" }),
+      ev({
+        event_type: "tool.requested",
+        tool_name: "update_plan",
+        ts: "2026-08-16T10:04:59.000Z",
+      }),
+    ];
+    for (const input of [snapshot([]), snapshot([hb({})])]) {
+      const scene = projectScene({ snapshot: input, events, now: NOW });
+      expect(scene.panels[0]?.expression.value).toBe("planning");
+    }
+    const blocked = hb({ task_state: "blocked", task_state_updated_at: NOW });
+    for (const input of [snapshot([blocked]), snapshot([], [blocked])]) {
+      const scene = projectScene({ snapshot: input, events, now: NOW });
+      expect(scene.panels[0]?.expression).toMatchObject({
+        value: "blocked",
+        provenance: "projection",
+      });
+    }
+  });
+
   test("context bands map remaining capacity and hold at boundaries (hysteresis)", () => {
     const band = (usedPercent: number) =>
       projectScene({
@@ -678,16 +820,36 @@ describe("projectScene", () => {
       }).panels[0]?.context_band.value;
 
     expect([52, 51, 50, 49, 48, 47].map(band)).toEqual([
-      "ample", "ample", "ample", "ample", "ample", "reduced",
+      "ample",
+      "ample",
+      "ample",
+      "ample",
+      "ample",
+      "reduced",
     ]);
     expect([22, 21, 20, 19, 18, 17].map(band)).toEqual([
-      "reduced", "reduced", "reduced", "reduced", "reduced", "low",
+      "reduced",
+      "reduced",
+      "reduced",
+      "reduced",
+      "reduced",
+      "low",
     ]);
     expect([18, 19, 20, 21, 22, 23].map(band)).toEqual([
-      "low", "low", "low", "low", "low", "reduced",
+      "low",
+      "low",
+      "low",
+      "low",
+      "low",
+      "reduced",
     ]);
     expect([48, 49, 50, 51, 52, 53].map(band)).toEqual([
-      "reduced", "reduced", "reduced", "reduced", "reduced", "ample",
+      "reduced",
+      "reduced",
+      "reduced",
+      "reduced",
+      "reduced",
+      "ample",
     ]);
   });
 
@@ -759,10 +921,10 @@ describe("projectScene", () => {
         }),
       ]),
     ).toBe("in-motion");
+    // A completed turn is idle immediately, even inside the old cue window.
     expect(rhythm([ev({ event_type: "turn.completed", ts: "2026-08-16T10:04:55.000Z" })])).toBe(
-      "wrapping-up",
+      "unknown",
     );
-    // An old turn stop is not "wrapping-up" and silence is not progress.
     expect(rhythm([ev({ event_type: "turn.completed", ts: "2026-08-16T09:00:00.000Z" })])).toBe(
       "unknown",
     );
@@ -883,6 +1045,20 @@ describe("projectScene", () => {
       expect.objectContaining({ text: "Clip the animated paint", category: "edit" }),
       expect.objectContaining({ text: "Measure the first overflow", category: "diagnostic" }),
     ]);
+  });
+
+  test("an inherited command label does not crowd the previous step out of history", () => {
+    const events = [
+      ev({ event_type: "tool.requested", intent: "Read the guide" }),
+      ev({ event_type: "tool.requested", intent: "Check status" }),
+      ev({ event_type: "command.started", intent: "Check status" }),
+    ];
+    const panel = projectScene({ snapshot: snapshot([hb({})]), events, now: NOW }).panels[0];
+    expect(panel?.intent_history?.map((item) => item.text)).toEqual([
+      "Check status",
+      "Read the guide",
+    ]);
+    expect(panel?.intent_history?.[0]?.event_id).toBe(events[2]!.event_id);
   });
 
   test("evidence-backed panel survives a swept heartbeat; noise and stale evidence do not", () => {

@@ -1,0 +1,55 @@
+---
+title: "ADR 0292: let live activity lead each Codec card"
+description: Keep a previous turn's work out of live portraits, summaries and messages.
+sidebar:
+  order: 292
+---
+
+**Date:** 2026-12-15
+
+**Status:** Accepted. This replaces the effect recipes in [ADR 0143](../0143-run-codec-effects-through-a-bounded-browser-runtime/).
+
+## Context
+
+An idle agent could still look busy. A summary written during a turn could
+remain fresh after the turn ended, and its phase could change a neutral
+portrait to Building. Three searches early in a turn could outweigh a later
+edit. Even a routine tool success triggered a celebration.
+
+Runtime details had a different lifetime. A long session could lose its
+model and effort when the events that reported them fell outside the
+dashboard's recent history.
+
+## Alternatives considered
+
+Rotating portraits on a timer would show more of the artwork, but an agent
+could appear to start testing without running a test. Shortening the summary
+expiry would still leave a window for the previous turn to appear current.
+Reading more history for every refresh would increase work for every open
+dashboard and risk reviving unrelated events.
+
+## Decision
+
+Use presence and activity for the main label. Let the latest relevant
+operation select the portrait. Match waits by wait ID even when the start
+also carries a span ID. A completed turn closes its operations. Keep recent
+results as history when the agent goes idle and drop predictions about the
+old work.
+
+On a cold start, look back at most 32 MB beyond the action window for
+validated runtime reports. Match the session generation and instance before
+using them. A later hook can report a model even at the same effort level.
+Show reported settings and explain omissions on the card.
+
+Keep the bounded effect runtime from ADR 0143. Show a short envelope flight
+between the facing edges of visible cards. The sender and recipient labels
+also work with reduced motion. Dispatch proves that an agent sent a message.
+Only the recipient can establish that it read one. Name other changes
+directly, such as work resuming or a dependency completing.
+
+## Verification
+
+The expression tests cover all 21 portraits. The card tests render mobile
+and desktop scenes with conflicting summaries, missing fields and explicit
+waits. The motion tests cover unequal cards, interrupted effects and reduced
+motion.

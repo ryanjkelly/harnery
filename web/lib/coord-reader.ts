@@ -113,6 +113,7 @@ export interface Heartbeat {
    * canonically, so this is the join key against event-derived state.
    */
   v3_instance_id?: string;
+  v3_generation_id?: string;
   name: string;
   kind?: string;
   platform?: string | null;
@@ -341,6 +342,7 @@ export function readCachedAgentsForCodec(): AgentsSnapshot {
       return {
         ...row,
         name: codecCacheDisplayName(row),
+        generation_id: row.v3_generation_id,
         activity: row.activity ?? "unknown",
         task_state: row.task_state ?? "active",
         age_seconds: Number.isFinite(ts)

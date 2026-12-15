@@ -1,8 +1,15 @@
 import type { CodecScene } from "../contracts";
 
-export const CODEC_EFFECT_KINDS = ["ping", "energy", "power-up", "healing"] as const;
+export const CODEC_EFFECT_LABELS = {
+  ping: "Message",
+  resumed: "Work resumed",
+  online: "Back online",
+  unblocked: "Unblocked",
+  restored: "Telemetry restored",
+  "dependency-completed": "Dependency completed",
+} as const;
 
-export type CodecEffectKind = (typeof CODEC_EFFECT_KINDS)[number];
+export type CodecEffectKind = keyof typeof CODEC_EFFECT_LABELS;
 export type CodecEffectPriority = 1 | 2 | 3;
 
 /** A presentation-only request. Effect ids are deterministic so repeated
@@ -25,7 +32,7 @@ export interface CodecEffectPreview {
 export interface CodecEffectEndpoint {
   kind: CodecEffectKind;
   role: "source" | "target";
-  phase: "charge" | "incoming" | "impact";
+  phase: "sent" | "incoming" | "impact";
   label: string;
   peerName?: string;
 }

@@ -22,6 +22,7 @@ import path from "node:path";
 
 import { harneryDir } from "@/lib/coord-reader";
 
+import { canInferLiveWork } from "./activity";
 import type { CodecScene, CodecSourceEvidence } from "./contracts";
 import { codecDir } from "./packs";
 import { buildCodecEvidence, type DirectorSuggestion, validateSuggestion } from "./validator";
@@ -62,6 +63,7 @@ export function applySuggestions(
 
   let merged = 0;
   for (const panel of scene.panels) {
+    if (!canInferLiveWork(panel)) continue;
     const candidates = byInstance.get(panel.instance_id);
     if (!candidates) continue;
     const evidence = buildCodecEvidence(panel, sourceEvents, scene.generated_at);

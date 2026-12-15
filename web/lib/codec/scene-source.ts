@@ -4,10 +4,8 @@
  * one CodecScene. Both codec routes call this; the browser never reduces raw
  * events.
  *
- * The tail is a fixed byte window, which is fine here (unlike a filtered
- * event feed) because every signal the projector folds is *latest-wins per
- * instance*: an older-than-window context sample or task_set simply leaves
- * that field `unknown`/projection-backed, which is the declared fallback.
+ * Older runtime attestations are cached separately from the action tail.
+ * Recovering model and tuning must never make an old event count as live work.
  */
 
 import fs from "node:fs";
@@ -57,6 +55,7 @@ interface SanitizedTailCache {
   rows: SanitizedTailRow[];
   rowBytes: number;
   lifecycle: Map<string, SanitizedTailRow[]>;
+  earlierRuntime: Map<string, CodecSourceEvidence>;
 }
 
 const sanitizedTailCache = new Map<string, SanitizedTailCache>();
@@ -185,6 +184,44 @@ function mergedTailRows(cache: SanitizedTailCache): CodecSourceEvidence[] {
   });
 }
 
+/** On a cold start only, scan a bounded prefix of the active file for the
+ * last runtime report per generation. Skip all unrelated JSON before parsing.
+ * A long session can easily outlive the action window without changing models. */
+async function readEarlierRuntime(filePath: string, end: number) {
+  const latest = new Map<string, CodecSourceEvidence>();
+  if (end <= 0) return latest;
+  const start = Math.max(0, end - 32_000_000);
+  const stream = fs.createReadStream(filePath, {
+    start,
+    end: end - 1,
+    encoding: "utf8",
+    highWaterMark: 256 * 1024,
+  });
+  let partial = "";
+  let discard = start > 0;
+  for await (const chunk of stream) {
+    const lines = (partial + chunk).split("\n");
+    partial = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!discard && line.includes('"runtime_attestation"')) {
+        const row = sanitizeLine(line);
+        if (
+          row?.generation_id &&
+          (row.event_type === "session.started" || row.event_type === "session.attestation_changed")
+        ) {
+          latest.set(row.generation_id, row);
+        }
+      }
+      discard = false;
+    }
+    if (partial.length > TAIL_BYTES) {
+      discard = true;
+      partial = "";
+    }
+  }
+  return latest;
+}
+
 /** Read a bounded validated tail once, then validate only newly appended
  * complete rows while the active file keeps the same identity. */
 export async function readIncrementalSanitizedTail(
@@ -237,9 +274,11 @@ export async function readIncrementalSanitizedTail(
   const start = Math.max(0, size - effectiveByteLimit);
   let bytes = await readRange(filePath, start, size - start);
   let discardPartial = false;
+  let historyEnd = 0;
   if (start > 0) {
     const firstNewline = bytes.indexOf(0x0a);
     discardPartial = firstNewline < 0;
+    historyEnd = start + firstNewline + 1;
     bytes = firstNewline >= 0 ? bytes.subarray(firstNewline + 1) : Buffer.alloc(0);
   }
   const finalNewline = bytes.lastIndexOf(0x0a);
@@ -256,6 +295,7 @@ export async function readIncrementalSanitizedTail(
     rows,
     rowBytes: rows.reduce((sum, row) => sum + row.sourceBytes, 0),
     lifecycle: new Map(),
+    earlierRuntime: await readEarlierRuntime(filePath, historyEnd).catch(() => new Map()),
   };
   trimTail(next);
   sanitizedTailCache.set(filePath, next);
@@ -331,6 +371,7 @@ export async function readSanitizedTails(filePaths: string[]): Promise<CodecSour
 export interface CodecSceneSource {
   snapshot: AgentsSnapshot;
   events: CodecSourceEvidence[];
+  earlierRuntime?: ReadonlyMap<string, CodecSourceEvidence>;
 }
 
 export async function readSceneSource(): Promise<CodecSceneSource> {
@@ -338,12 +379,16 @@ export async function readSceneSource(): Promise<CodecSceneSource> {
     Promise.resolve(readCachedAgentsForCodec()),
     readSanitizedTail(),
   ]);
-  return { snapshot, events };
+  const active = eventV3Paths(coordRoot()).active;
+  const earlierRuntime = fs.existsSync(active)
+    ? sanitizedTailCache.get(active)?.earlierRuntime
+    : undefined;
+  return { snapshot, events, earlierRuntime };
 }
 
 export async function buildScene(now?: string, source?: CodecSceneSource): Promise<CodecScene> {
-  const { snapshot, events } = source ?? (await readSceneSource());
-  let scene = projectScene({ snapshot, events, ...(now ? { now } : {}) });
+  const { snapshot, events, earlierRuntime } = source ?? (await readSceneSource());
+  let scene = projectScene({ snapshot, events, earlierRuntime, ...(now ? { now } : {}) });
   // Optional semantic meaning is a separate validated presentation channel.
   // It may fill only low-information fields and never weakens the scene.
   try {

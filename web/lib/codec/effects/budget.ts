@@ -18,14 +18,26 @@ export class CodecEffectBudget {
     this.#seenLimit = Math.max(this.#concurrentLimit(), options.seenLimit ?? 500);
   }
 
-  start(cue: CodecEffectCue): boolean {
+  start(cue: CodecEffectCue, onReplace?: (id: string) => void): boolean {
     if (this.#seen.has(cue.id)) return false;
     this.#remember(cue.id);
-    if (this.#active.size >= this.#concurrentLimit()) return false;
-    if (
-      [...this.#active.values()].some((active) => active.targetInstanceId === cue.targetInstanceId)
-    ) {
-      return false;
+    // Reserve both endpoints. Otherwise a reply could overwrite a sender
+    // label while the original recipient still showed the previous message.
+    const endpoints = new Set([cue.targetInstanceId]);
+    if (cue.sourceInstanceId) endpoints.add(cue.sourceInstanceId);
+    const active = [...this.#active.values()];
+    const conflicts = active.filter(
+      (other) =>
+        endpoints.has(other.targetInstanceId) ||
+        (other.sourceInstanceId && endpoints.has(other.sourceInstanceId)),
+    );
+    if (conflicts.some((other) => other.priority >= cue.priority)) return false;
+
+    const limit = this.#concurrentLimit();
+    if (active.length - conflicts.length >= limit) return false;
+    for (const other of conflicts) {
+      this.finish(other.id);
+      onReplace?.(other.id);
     }
     this.#active.set(cue.id, cue);
     return true;
@@ -33,10 +45,6 @@ export class CodecEffectBudget {
 
   finish(id: string): void {
     this.#active.delete(id);
-  }
-
-  clearActive(): void {
-    this.#active.clear();
   }
 
   get activeCount(): number {

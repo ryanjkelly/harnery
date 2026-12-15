@@ -343,6 +343,56 @@ describe("Codec semantic read model", () => {
     expect(projected.panels[0]?.expression.value).toBe("building");
   });
 
+  test("preserves results without promoting inactive panels to inferred live work", () => {
+    const root = fixtureRoot();
+    const document = accepted();
+    writeSemanticAgentDocument(root, {
+      ...document,
+      meaning: {
+        ...document.meaning,
+        recent_result: { ...document.meaning.headline, value: "Three tests passed." },
+      },
+    });
+    const idle = panel();
+    idle.activity.value = "idle";
+    const waiting = panel();
+    waiting.activity.value = "needs-input";
+    const stale = panel();
+    stale.presence.value = "unknown";
+    const blocked = panel();
+    blocked.lifecycle.value = "blocked";
+    const done = panel();
+    done.lifecycle.value = "done";
+    for (const agent of [idle, waiting, stale, blocked, done]) {
+      expect(applySemanticReadModel(scene(agent), source(), root, new Date(NOW))).toBe(1);
+      expect(agent.expression.value).toBe("neutral");
+      expect(agent.focus_bubble).toBeUndefined();
+      expect(agent.semantic?.recent_result?.value).toBe("Three tests passed.");
+      expect(agent.semantic?.usage).toBeDefined();
+      expect(agent.semantic?.headline).toBeUndefined();
+      expect(agent.semantic?.summary).toBeUndefined();
+      expect(agent.semantic?.phase).toBeUndefined();
+      expect(agent.semantic?.expression_cue).toBeUndefined();
+      expect(agent.semantic?.next_step).toBeUndefined();
+    }
+  });
+
+  test("a reader finishing after a change of turn or task cannot revive the previous plan", () => {
+    const root = fixtureRoot();
+    writeSemanticAgentDocument(root, accepted());
+    for (const event_type of ["turn.started", "coord.task_changed"] as const) {
+      const agent = panel();
+      const events = [
+        ...source(),
+        { ...source()[0]!, event_type, event_id: "new", ts: "2026-08-22T19:59:03.000Z" },
+      ];
+      expect(applySemanticReadModel(scene(agent), events, root, new Date(NOW))).toBe(1);
+      expect(agent.expression.value).toBe("neutral");
+      expect(agent.focus_bubble).toBeUndefined();
+      expect(agent.semantic?.next_step).toBeUndefined();
+    }
+  });
+
   test("never overwrites an event-backed focus bubble or expression", () => {
     const root = fixtureRoot();
     writeSemanticAgentDocument(root, accepted());

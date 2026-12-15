@@ -26,6 +26,9 @@ export interface ExpressiveAction {
   outcome: "started" | "ok" | "error" | "unknown";
   event_id: string;
   ts: string;
+  /** Only the sanitized tool token and opaque operation identifier. */
+  tool_name?: string;
+  span_id?: string;
   /** Bounded declared intent, present only on action starts that carried one. */
   intent?: string;
   /** True when intent came from the local live-display overlay, not the ledger. */
@@ -48,7 +51,7 @@ export interface ExpressiveInputs {
   /** Currently open subagents (starts minus stops, floored at 0). */
   openSubagents: number;
   /** Declared coordination lifecycle, when evidence carries one. */
-  lifecycleState?: { value: "active" | "blocked" | "done"; ts: string; event_id: string };
+  lifecycleState?: { value: "active" | "blocked" | "done"; ts: string; event_id?: string };
   /** Context band from the panel's context gauge channel. */
   contextBand?: "ample" | "reduced" | "low" | "unknown";
   /** Newest compaction evidence, if any. */
@@ -73,13 +76,11 @@ export interface ExpressiveChannels {
 const ERROR_FLASH_MS = 10_000;
 const FRICTION_MS = 5 * 60_000;
 const CELEBRATE_MS = 8_000;
-const CURIOUS_MS = 30_000;
-const BUILDING_MS = 120_000;
+const ACTION_MS = 120_000;
 const COORDINATING_MS = 60_000;
 const RECOVERING_MS = 60_000;
 const DELIBERATING_MIN_MS = 10_000;
 const DELIBERATING_MAX_MS = 60_000;
-const FOCUSED_MS = 120_000;
 const BUBBLE_MS = 120_000;
 const INPUT_ATTENTION_MS = 60_000;
 /** Repeated research/diagnostic actions in one turn that read as a sustained
@@ -90,6 +91,7 @@ const COMPACTING_STARTED_MS = 120_000;
 const COMPACTING_COMPLETED_MS = 30_000;
 const OBSERVING_MS = 30_000;
 const DORMANT_MIN_MS = 60_000;
+const WRAPPING_UP_MS = 60_000;
 /** Open subagents at which coordination reads as conducting a fleet. */
 const CONDUCTING_THRESHOLD = 3;
 /** Wait kinds that already surface as needs-input waiting, not dormancy. */
@@ -103,6 +105,43 @@ function ms(ts: string | undefined): number {
 
 function iso(msValue: number): string {
   return new Date(msValue).toISOString();
+}
+
+/** Shell tools all look diagnostic. A leading verb in a bounded, declared
+ * intent can distinguish a comparison, plan or check without reading inputs.
+ * A completion may borrow only its own span's intent. */
+function intentCue(action: ExpressiveAction): CodecExpression | undefined {
+  const intent = action.intent?.trim();
+  if (!intent) return undefined;
+  if (/^(?:compare|weigh|contrast|evaluate alternatives)\b/i.test(intent)) return "weighing";
+  if (/^(?:plan|outline|update (?:the )?plan)\b/i.test(intent)) return "planning";
+  if (
+    /^(?:verify|validate|test|retest|run (?:[\w-]+ ){0,4}(?:tests?|checks?|lint|typecheck))\b/i.test(
+      intent,
+    )
+  ) {
+    return "verifying";
+  }
+  return undefined;
+}
+
+/** A start and its completion count as one read. Stop at an intervening
+ * edit, failure or stale observation, even inside the same long turn. */
+function researchStreak(actions: readonly ExpressiveAction[], nowMs: number): string[] {
+  const streak = new Map<string, string>();
+  for (let i = actions.length - 1; i >= 0 && streak.size < INVESTIGATING_THRESHOLD; i--) {
+    const action = actions[i]!;
+    if (
+      (action.category !== "research" && action.category !== "diagnostic") ||
+      nowMs - ms(action.ts) > ACTION_MS ||
+      action.outcome === "error"
+    ) {
+      break;
+    }
+    const key = action.span_id ?? action.event_id;
+    if (!streak.has(key)) streak.set(key, action.event_id);
+  }
+  return [...streak.values()].reverse();
 }
 
 export function deriveExpressiveChannels(
@@ -123,7 +162,11 @@ export function deriveExpressiveChannels(
   const actionOpens =
     Number.isFinite(lastActionEvidenceTs) &&
     (!Number.isFinite(stopTs) || lastActionEvidenceTs > stopTs);
-  const inOpenTurn = promptOpens || actionOpens;
+  const canWork =
+    inputs.activity === "working" &&
+    inputs.presence === "online" &&
+    inputs.lifecycleState?.value !== "blocked";
+  const inOpenTurn = canWork && (promptOpens || actionOpens);
 
   // Actions inside the current open turn: after the prompt when we have one,
   // otherwise strictly after the last stop (or everything, absent any stop).
@@ -135,14 +178,14 @@ export function deriveExpressiveChannels(
   const turnActions = inOpenTurn
     ? inputs.actions.filter((a) => {
         const t = ms(a.ts);
-        return promptOpens ? t >= turnStartMs : t > turnStartMs;
+        return t <= nowMs && (promptOpens ? t >= turnStartMs : t > turnStartMs);
       })
     : [];
-  const last = inputs.actions.length ? inputs.actions[inputs.actions.length - 1] : undefined;
+  const last = turnActions.at(-1);
   const lastTs = ms(last?.ts);
   const age = (t: number) => nowMs - t;
 
-  const errors = inputs.actions.filter(
+  const errors = turnActions.filter(
     (a) => a.outcome === "error" && Number.isFinite(ms(a.ts)) && age(ms(a.ts)) <= FRICTION_MS,
   );
   const lastError = errors.length ? errors[errors.length - 1] : undefined;
@@ -159,7 +202,7 @@ export function deriveExpressiveChannels(
       ? last
       : undefined;
 
-  if (inputs.activity === "needs-input") {
+  if (inputs.activity === "needs-input" && inputs.presence === "online") {
     attention = {
       value: "input",
       provenance: "projection",
@@ -215,16 +258,29 @@ export function deriveExpressiveChannels(
       ...(ids?.length ? { evidence_event_ids: ids } : {}),
     });
 
-    // waiting: authoritative needs-input holds until forward progress.
-    if (inputs.activity === "needs-input") return from("waiting", "projection", "high", now);
+    // Once presence ages out, even a previous request for input may be stale.
+    const lastObservedMs = ms(inputs.lastObservedAt);
+    if (
+      inputs.presence === "unknown" ||
+      (inputs.presence === "offline" &&
+        (!Number.isFinite(lastObservedMs) || age(lastObservedMs) >= DORMANT_MIN_MS))
+    ) {
+      return from("dormant", "projection", "medium", inputs.lastObservedAt ?? now);
+    }
+    if (attention.value === "input") return from("waiting", "projection", "high", now);
+
+    const lifecycle = inputs.lifecycleState;
+    const lifecycleCue = (
+      value: "blocked" | "wrapping-up",
+      state: NonNullable<typeof lifecycle>,
+    ) =>
+      state.event_id
+        ? from(value, "event", "high", state.ts, [state.event_id])
+        : from(value, "projection", "high", state.ts);
 
     // blocked: the agent declared its objective cannot proceed. Sticky by
     // design — it clears when lifecycle returns to active, not on a timer.
-    if (inputs.lifecycleState?.value === "blocked") {
-      return from("blocked", "event", "high", inputs.lifecycleState.ts, [
-        inputs.lifecycleState.event_id,
-      ]);
-    }
+    if (lifecycle?.value === "blocked") return lifecycleCue("blocked", lifecycle);
 
     // dormant: an open typed wait (timer, scheduled wake) that is not an
     // input demand and has lasted long enough to read as sleep.
@@ -239,20 +295,17 @@ export function deriveExpressiveChannels(
       }
     }
 
-    // A stale presence projection invalidates old activity labels: a card
-    // last seen "working" is not still working after its heartbeat ages out.
-    // Unknown presence already passed the projector's freshness window, so it
-    // reads as dormant immediately. An explicit offline/end observation gets
-    // a short grace period so a fresh completion can still bow/wrap up first.
-    const lastObservedMs = ms(inputs.lastObservedAt);
-    const offlinePastGrace =
-      inputs.presence === "offline" &&
-      Number.isFinite(lastObservedMs) &&
-      age(lastObservedMs) >= DORMANT_MIN_MS;
-    const inputLikeWait =
-      inputs.openWait !== undefined && INPUT_WAIT_KINDS.has(inputs.openWait.kind ?? "");
-    if ((inputs.presence === "unknown" || offlinePastGrace) && !inputLikeWait) {
-      return from("dormant", "projection", "medium", inputs.lastObservedAt ?? now);
+    // A recent stop wins over the previous turn's edits, successes, and
+    // outstanding child count. Only an explicit completion earns a brief bow.
+    if (!canWork) {
+      if (
+        lifecycle?.value === "done" &&
+        age(ms(lifecycle.ts)) >= 0 &&
+        age(ms(lifecycle.ts)) < WRAPPING_UP_MS
+      ) {
+        return lifecycleCue("wrapping-up", lifecycle);
+      }
+      return from("neutral", "projection", "high", now);
     }
 
     // alert: companion to a fresh failure, not a severity claim.
@@ -261,7 +314,7 @@ export function deriveExpressiveChannels(
     }
 
     // recovering: a failed action followed by a newer action in the same turn.
-    if (inOpenTurn && lastError && turnActions.includes(lastError)) {
+    if (lastError) {
       const errTs = ms(lastError.ts);
       const retry = turnActions.find((a) => ms(a.ts) > errTs && a.outcome !== "error");
       if (retry && age(ms(retry.ts)) <= RECOVERING_MS) {
@@ -272,12 +325,16 @@ export function deriveExpressiveChannels(
       }
     }
 
-    // compacting: context is being reorganized; brief, dramatic, real.
+    // Let the next operation or turn replace an image or compaction cue.
+    const latestBoundary = Math.max(turnStartMs, last ? lastTs : Number.NEGATIVE_INFINITY);
+    const currentCue = (ts: number, window: number) =>
+      ts >= latestBoundary && age(ts) >= 0 && age(ts) <= window;
+
     if (inputs.lastCompaction) {
       const cTs = ms(inputs.lastCompaction.ts);
       const window =
         inputs.lastCompaction.phase === "started" ? COMPACTING_STARTED_MS : COMPACTING_COMPLETED_MS;
-      if (Number.isFinite(cTs) && nowMs - cTs <= window) {
+      if (currentCue(cTs, window)) {
         return from("compacting", "event", "high", inputs.lastCompaction.ts, [
           inputs.lastCompaction.event_id,
         ]);
@@ -289,98 +346,63 @@ export function deriveExpressiveChannels(
       return from("celebrating", "event", "low", completionAction.ts, [completionAction.event_id]);
     }
 
-    // conducting: a fleet of subagents, not a single delegate.
-    if (inputs.openSubagents >= CONDUCTING_THRESHOLD) {
-      return from("conducting", "projection", "high", now);
-    }
-    // coordinating: only while coordination evidence is current.
-    if (inputs.openSubagents > 0) return from("coordinating", "projection", "high", now);
-    if (
-      last?.category === "coordinate" &&
-      Number.isFinite(lastTs) &&
-      age(lastTs) <= COORDINATING_MS
-    ) {
-      return from("coordinating", "event", "high", last.ts, [last.event_id]);
+    if (inputs.lastImageObserved && currentCue(ms(inputs.lastImageObserved.ts), OBSERVING_MS)) {
+      return from("observing", "event", "high", inputs.lastImageObserved.ts, [
+        inputs.lastImageObserved.event_id,
+      ]);
     }
 
-    // observing: a fresh image artifact (screenshot, browser capture) reads
-    // as looking at something rather than reading about it.
-    if (inputs.lastImageObserved) {
-      const oTs = ms(inputs.lastImageObserved.ts);
-      if (Number.isFinite(oTs) && nowMs - oTs <= OBSERVING_MS) {
-        return from("observing", "event", "high", inputs.lastImageObserved.ts, [
-          inputs.lastImageObserved.event_id,
-        ]);
+    // The parent's current operation is more specific than its child count.
+    if (last && last.outcome !== "error" && age(lastTs) <= ACTION_MS) {
+      const direct = (value: CodecExpression) =>
+        from(value, "event", "high", last.ts, [last.event_id]);
+      if (last.tool_name === "update_plan") return direct("planning");
+      if (last.tool_name === "view_image" && age(lastTs) <= OBSERVING_MS) {
+        return direct("observing");
+      }
+      if (last.category === "test") return direct("verifying");
+      if (last.category === "edit" || last.category === "build") return direct("building");
+      if (last.category === "coordinate" && age(lastTs) <= COORDINATING_MS) {
+        return inputs.openSubagents >= CONDUCTING_THRESHOLD
+          ? from("conducting", "projection", "high", now)
+          : direct("coordinating");
+      }
+
+      if (last.category === "research" || last.category === "diagnostic") {
+        const start =
+          last.intent || !last.span_id
+            ? last
+            : turnActions.find((a) => a.span_id === last.span_id && a.intent);
+        const cue = start && intentCue(start);
+        if (start && cue) return from(cue, "inferred", "low", last.ts, [start.event_id]);
+
+        // A quiet interval after a completed read is distinct from an open
+        // search. Even a long investigation gets a pause.
+        if (last.outcome === "ok" && age(lastTs) > DELIBERATING_MIN_MS) {
+          if (age(lastTs) <= DELIBERATING_MAX_MS) {
+            return from("deliberating", "inferred", "low", last.ts, [last.event_id]);
+          }
+        } else {
+          const streak = researchStreak(turnActions, nowMs);
+          return streak.length === INVESTIGATING_THRESHOLD
+            ? from("investigating", "event", "high", last.ts, streak)
+            : direct("curious");
+        }
       }
     }
 
-    // investigating: sustained research/diagnostic inside one turn.
-    const researchInTurn = turnActions.filter(
-      (a) => a.category === "research" || a.category === "diagnostic",
-    );
-    if (
-      researchInTurn.length >= INVESTIGATING_THRESHOLD &&
-      last &&
-      Number.isFinite(lastTs) &&
-      age(lastTs) <= BUILDING_MS
-    ) {
-      return from(
-        "investigating",
-        "event",
-        "high",
-        last.ts,
-        researchInTurn.slice(-3).map((a) => a.event_id),
-      );
+    if (inputs.openSubagents >= CONDUCTING_THRESHOLD) {
+      return from("conducting", "projection", "high", now);
     }
-
-    // building / curious: category-backed, high confidence only when the
-    // category normalization succeeded (an `other` action triggers neither).
-    if (
-      last &&
-      (last.category === "build" || last.category === "edit" || last.category === "test") &&
-      Number.isFinite(lastTs) &&
-      age(lastTs) <= BUILDING_MS
-    ) {
-      return from("building", "event", "high", last.ts, [last.event_id]);
-    }
-    if (last?.category === "research" && Number.isFinite(lastTs) && age(lastTs) <= CURIOUS_MS) {
-      return from("curious", "event", "high", last.ts, [last.event_id]);
-    }
-
-    // deliberating: research completed, short quiet interval, same open turn.
-    // Always inferred and low confidence; never presented as cognition.
-    if (
-      inOpenTurn &&
-      last &&
-      (last.category === "research" || last.category === "diagnostic") &&
-      last.outcome === "ok" &&
-      Number.isFinite(lastTs) &&
-      age(lastTs) >= DELIBERATING_MIN_MS &&
-      age(lastTs) <= DELIBERATING_MAX_MS
-    ) {
-      return from("deliberating", "inferred", "low", last.ts, [last.event_id]);
-    }
+    if (inputs.openSubagents > 0) return from("coordinating", "projection", "high", now);
 
     // strained: the context gauge is in its low band while work continues.
     if (inputs.contextBand === "low" && inOpenTurn) {
       return from("strained", "projection", "medium", now);
     }
 
-    // focused: open turn with recent activity.
-    if (
-      inOpenTurn &&
-      ((last && Number.isFinite(lastTs) && age(lastTs) <= FOCUSED_MS) ||
-        inputs.activity === "working")
-    ) {
+    if (inOpenTurn) {
       return from("focused", "projection", "high", inputs.lastTurnStarted?.ts ?? now);
-    }
-
-    // wrapping-up: the agent declared its objective done and nothing newer
-    // outranks it above; the resting face is a bow, not a blank.
-    if (inputs.lifecycleState?.value === "done") {
-      return from("wrapping-up", "event", "medium", inputs.lifecycleState.ts, [
-        inputs.lifecycleState.event_id,
-      ]);
     }
 
     return from("neutral", "projection", "high", now);

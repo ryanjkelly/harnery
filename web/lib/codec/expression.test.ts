@@ -79,25 +79,25 @@ describe("deriveExpressiveChannels", () => {
     expect(c.expression.evidence_event_ids).toHaveLength(2);
   });
 
-  test.each([true, false])(
-    "a previous turn's failure does not imply recovery (prompt=%s)",
-    (prompt) => {
-      const c = deriveExpressiveChannels(
-        inputs({
-          lastTurnStarted: prompt ? { ts: at(30), event_id: "new-prompt" } : undefined,
-          lastTurnCompleted: { ts: at(60), event_id: "prior-stop" },
-          actions: [
-            action({ outcome: "error", ts: at(80), category: "build" }),
-            action({ event_id: "new-edit", outcome: "ok", ts: at(20), category: "edit" }),
-          ],
-        }),
-        NOW,
-      );
+  test.each([
+    true,
+    false,
+  ])("a previous turn's failure does not imply recovery (prompt=%s)", (prompt) => {
+    const c = deriveExpressiveChannels(
+      inputs({
+        lastTurnStarted: prompt ? { ts: at(30), event_id: "new-prompt" } : undefined,
+        lastTurnCompleted: { ts: at(60), event_id: "prior-stop" },
+        actions: [
+          action({ outcome: "error", ts: at(80), category: "build" }),
+          action({ event_id: "new-edit", outcome: "ok", ts: at(20), category: "edit" }),
+        ],
+      }),
+      NOW,
+    );
 
-      expect(c.expression.value).toBe("building");
-      expect(c.expression.evidence_event_ids).toEqual(["new-edit"]);
-    },
-  );
+    expect(c.expression.value).toBe("building");
+    expect(c.expression.evidence_event_ids).toEqual(["new-edit"]);
+  });
 
   test("celebrating on a fresh successful build/test, low confidence, brief", () => {
     const c = deriveExpressiveChannels(
@@ -112,7 +112,42 @@ describe("deriveExpressiveChannels", () => {
       inputs({ actions: [action({ category: "test", outcome: "ok", ts: at(30) })] }),
       NOW,
     );
-    expect(later.expression.value).toBe("building");
+    expect(later.expression.value).toBe("verifying");
+  });
+
+  test.each([
+    "idle",
+    "unknown",
+  ] as const)("%s does not inherit work, focus, children or a recent victory", (activity) => {
+    for (const category of ["edit", "test", "coordinate"] as const) {
+      const c = deriveExpressiveChannels(
+        inputs({
+          activity,
+          actions: [action({ category, ts: at(2), intent: "Finish the task" })],
+          openSubagents: 3,
+          lastCompaction: { phase: "completed", ts: at(1), event_id: "compact" },
+          lastImageObserved: { ts: at(1), event_id: "image" },
+        }),
+        NOW,
+      );
+      expect(c.expression.value).toBe("neutral");
+      expect(c.attention.value).toBe("none");
+      expect(c.focus_bubble).toBeUndefined();
+    }
+  });
+
+  test("a new turn drops earlier work and success, even inside the celebration window", () => {
+    const c = deriveExpressiveChannels(
+      inputs({
+        lastTurnStarted: { ts: at(1), event_id: "new" },
+        lastTurnCompleted: { ts: at(2), event_id: "prior" },
+        actions: [action({ category: "test", ts: at(3) })],
+        lastImageObserved: { ts: at(4), event_id: "prior-image" },
+      }),
+      NOW,
+    );
+    expect(c.expression.value).toBe("focused");
+    expect(c.attention.value).toBe("none");
   });
 
   test("coordinating while a subagent is open or coordination evidence is current", () => {
@@ -150,6 +185,66 @@ describe("deriveExpressiveChannels", () => {
       NOW,
     );
     expect(c.expression.value).toBe("focused");
+  });
+
+  test("fresh, specific operations supersede a search streak and background children", () => {
+    const reads = [action({ ts: at(18) }), action({ ts: at(15) }), action({ ts: at(12) })];
+    for (const [current, expression] of [
+      [action({ category: "edit" }), "building"],
+      [action({ category: "test", outcome: "started" }), "verifying"],
+      [action({ category: "coordinate", tool_name: "update_plan" }), "planning"],
+      [action({ category: "research", tool_name: "view_image" }), "observing"],
+      [action({ category: "diagnostic", intent: "Compare both approaches" }), "weighing"],
+      [action({ category: "diagnostic", intent: "Run focused regression tests" }), "verifying"],
+    ] as const) {
+      const c = deriveExpressiveChannels(
+        inputs({ actions: [...reads, current], openSubagents: 3 }),
+        NOW,
+      );
+      expect(c.expression.value).toBe(expression);
+      expect(c.expression.evidence_event_ids).toEqual([current.event_id]);
+    }
+  });
+
+  test("research counts distinct consecutive operations, then pauses and fades", () => {
+    const actions = [
+      action({ ts: at(50) }),
+      action({ ts: at(45), category: "edit" }),
+      action({ ts: at(40), span_id: "one", outcome: "started" }),
+      action({ ts: at(35), span_id: "one" }),
+      action({ ts: at(8), span_id: "two" }),
+    ];
+    const readAt = (seconds: number) =>
+      deriveExpressiveChannels(inputs({ actions }), at(-seconds)).expression.value;
+    expect(readAt(0)).toBe("curious");
+    actions.push(action({ ts: at(2), span_id: "three" }));
+    expect(readAt(0)).toBe("investigating");
+    expect(readAt(18)).toBe("deliberating");
+    expect(readAt(62)).toBe("focused");
+  });
+
+  test("a shell result borrows a declared comparison only from its own span", () => {
+    const compare = action({
+      category: "diagnostic",
+      outcome: "started",
+      ts: at(8),
+      intent: "Compare build outputs",
+      span_id: "comparison",
+    });
+    const result = (span_id: string) =>
+      deriveExpressiveChannels(
+        inputs({
+          actions: [compare, action({ category: "diagnostic", span_id })],
+        }),
+        NOW,
+      ).expression;
+    expect(result("comparison")).toMatchObject({
+      value: "weighing",
+      provenance: "inferred",
+      confidence: "low",
+      evidence_event_ids: [compare.event_id],
+    });
+    expect(result("different").value).toBe("curious");
   });
 
   test("deliberating: research then a short quiet interval, inferred and low", () => {
@@ -360,16 +455,25 @@ describe("extended-tier expressions", () => {
     expect(ample.expression.value).not.toBe("strained");
   });
 
-  test("wrapping-up replaces neutral when lifecycle is done, without masking work", () => {
+  test("a stamped completion briefly bows, then rests, without masking new work", () => {
     const done = deriveExpressiveChannels(
       inputs({
         activity: "idle",
         lastTurnStarted: undefined,
+        lifecycleState: { value: "done", ts: at(10) },
+      }),
+      NOW,
+    );
+    expect(done.expression).toMatchObject({ value: "wrapping-up", provenance: "projection" });
+    expect(done.expression.evidence_event_ids).toBeUndefined();
+    const rested = deriveExpressiveChannels(
+      inputs({
+        activity: "idle",
         lifecycleState: { value: "done", ts: at(120), event_id: "lc-2" },
       }),
       NOW,
     );
-    expect(done.expression.value).toBe("wrapping-up");
+    expect(rested.expression.value).toBe("neutral");
     const stillWorking = deriveExpressiveChannels(
       inputs({
         lifecycleState: { value: "done", ts: at(120), event_id: "lc-2" },

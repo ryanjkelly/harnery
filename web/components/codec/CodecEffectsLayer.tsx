@@ -28,30 +28,20 @@ export const CodecEffectsLayer = forwardRef<CodecEffectRuntimeHandle, CodecEffec
       layer.className = styles.effectsLayer;
       layer.setAttribute("aria-hidden", "true");
       document.body.appendChild(layer);
+      const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
       const runtime = createCodecEffectRuntime({
         layer,
         anchorRoot,
         classes: {
-          root: styles.effectRoot,
-          pingLaunch: styles.pingLaunch,
-          pingPath: styles.pingPath,
-          pingFlight: styles.pingFlight,
-          pingStreak: styles.pingStreak,
-          pingCore: styles.pingCore,
-          pingLabel: styles.pingLabel,
-          impact: styles.impact,
-          targetEffect: styles.targetEffect,
-          energy: styles.energy,
-          powerUp: styles.powerUp,
-          healing: styles.healing,
-          ring: styles.ring,
-          beam: styles.beam,
-          particle: styles.particle,
-          label: styles.effectLabel,
+          route: styles.route,
+          guide: styles.guide,
+          sender: styles.sender,
+          receiver: styles.receiver,
+          envelope: styles.envelope,
         },
         onEndpointChange: (instanceId, endpoint) => endpointCallback.current(instanceId, endpoint),
         onAnnouncement: (message) => announcementCallback.current(message),
-        reducedMotion: () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+        reducedMotion: () => motion.matches,
         maxConcurrent: () => (window.innerWidth <= 720 ? 2 : 6),
       });
       runtimeRef.current = runtime;
@@ -67,10 +57,12 @@ export const CodecEffectsLayer = forwardRef<CodecEffectRuntimeHandle, CodecEffec
         if (document.visibilityState === "hidden") runtime.cancelAll();
       };
       document.addEventListener("visibilitychange", stopHiddenEffects);
+      motion.addEventListener("change", refreshActiveGeometry);
       window.addEventListener("resize", refreshActiveGeometry);
       window.addEventListener("scroll", refreshActiveGeometry, true);
       return () => {
         document.removeEventListener("visibilitychange", stopHiddenEffects);
+        motion.removeEventListener("change", refreshActiveGeometry);
         window.removeEventListener("resize", refreshActiveGeometry);
         window.removeEventListener("scroll", refreshActiveGeometry, true);
         if (refreshFrame) window.cancelAnimationFrame(refreshFrame);

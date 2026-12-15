@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
 import { CODEC_SCHEMA_VERSION, type CodecScene } from "@/lib/codec/contracts";
-
-import { createCodecSnapshotLoader } from "./CodecView";
+import { createCodecReplayPhases } from "@/lib/codec/replay-scene";
+import { CodecView, createCodecSnapshotLoader } from "./CodecView";
 
 function scene(generatedAt: string): CodecScene {
   return { schema_version: CODEC_SCHEMA_VERSION, generated_at: generatedAt } as CodecScene;
@@ -93,7 +94,11 @@ test("stream replacement or unmount cancels a snapshot already decoding", async 
 test("a canceled request failure cannot mark the current feed stale", async () => {
   const { requests, fetchSnapshot } = requestQueue();
   const failures: string[] = [];
-  const loader = createCodecSnapshotLoader(() => {}, () => failures.push("failed"), fetchSnapshot);
+  const loader = createCodecSnapshotLoader(
+    () => {},
+    () => failures.push("failed"),
+    fetchSnapshot,
+  );
   const pending = loader.load();
   loader.cancel();
   requests[0]!.response.reject(new Error("late network failure"));
@@ -120,3 +125,57 @@ test("failed or unsupported snapshots report a feed fault and permit recovery", 
   expect(failures).toHaveLength(2);
   expect(accepted).toEqual([scene("2026-10-26T18:00:03.000Z")]);
 });
+
+function sampleCard() {
+  const scene = createCodecReplayPhases()[0]!.scene;
+  const panel = scene.panels.find((candidate) => candidate.semantic?.summary)!;
+  scene.panels = [panel];
+  scene.relationships = [];
+  const render = (width: number) =>
+    renderToStaticMarkup(
+      <AppRouterContext.Provider
+        value={{} as NonNullable<React.ContextType<typeof AppRouterContext>>}
+      >
+        <CodecView initialScene={scene} viewportOverride={{ width, height: 900 }} />
+      </AppRouterContext.Provider>,
+    );
+  return { panel, render };
+}
+
+for (const width of [390, 1600]) {
+  test(`idle cards at ${width}px never label prior work as current`, () => {
+    const { panel, render } = sampleCard();
+    panel.activity.value = "idle";
+    panel.expression.value = "building";
+    delete panel.operation;
+    const html = render(width);
+    expect(html).toContain(">Idle</strong>");
+    expect(html).not.toContain(">building<");
+    expect(html).not.toContain("Between operations");
+    expect(html).not.toContain("data-codec-semantic-read");
+    expect(html).not.toContain("data-codec-focus");
+    expect(html).not.toContain("No recent local");
+    expect(html).toContain(panel.identity.task!.value);
+    panel.operation = {
+      ...panel.activity,
+      value: { category: "other", state: "active", label: "Scheduled wait" },
+    };
+    expect(render(width)).toContain("Scheduled wait");
+  });
+
+  test(`cards at ${width}px show the operation once and omit empty summary lines`, () => {
+    const { panel, render } = sampleCard();
+    panel.operation!.value.intent = "Inspect the event stream";
+    panel.focus_bubble = {
+      ...panel.activity,
+      value: { text: "Inspect the event stream", basis: "event-backed" },
+    };
+    const html = render(width);
+    expect(html).toContain("data-codec-operation-cue");
+    expect(html).not.toContain("data-codec-focus");
+    expect(html).toContain('data-codec-semantic-brief-line="current"');
+    expect(html).not.toContain('data-codec-semantic-brief-line="result"');
+    panel.semantic!.state = "stale";
+    expect(render(width)).not.toContain("data-codec-semantic-read");
+  });
+}

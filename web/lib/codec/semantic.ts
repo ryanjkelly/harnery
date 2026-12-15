@@ -16,6 +16,7 @@ import {
   readSemanticAgentDocument,
 } from "../../../src/core/semantic/storage";
 
+import { canInferLiveWork } from "./activity";
 import type {
   CodecExpression,
   CodecPanelScene,
@@ -63,7 +64,7 @@ export function applySemanticReadModel(
   now = new Date(scene.generated_at),
   canonicalInstanceByPanel: ReadonlyMap<string, string> = new Map(),
 ): number {
-  const generationByInstance = latestGenerationByInstance(sourceEvents);
+  const { generationByInstance, workBoundaryByInstance } = indexSemanticSources(sourceEvents);
   const visibleGenerations = new Set<string>();
   for (const panel of scene.panels) {
     if (panel.machine) continue;
@@ -85,7 +86,12 @@ export function applySemanticReadModel(
     if (!generationId) continue;
     const document = byGeneration.get(generationId);
     if (!document || document.instance_id !== semanticInstanceId) continue;
-    const semantic = presentSemantic(document, panel, now);
+    const semantic = presentSemantic(
+      document,
+      panel,
+      now,
+      workBoundaryByInstance.get(semanticInstanceId),
+    );
     if (!semantic) continue;
     setCodecSemantic(panel, semantic);
     merged += 1;
@@ -123,6 +129,7 @@ function presentSemantic(
   document: SemanticAgentReadModelV2,
   panel: CodecPanelScene,
   now: Date,
+  workBoundaryMs: number | undefined,
 ): CodecSemanticChannel | undefined {
   const nowMs = now.getTime();
   const observedThroughMs = semanticTimestamp(document.source.observed_through_ts);
@@ -177,8 +184,23 @@ function presentSemantic(
     };
   }
   const meaning = document.meaning;
-  return {
+  // The reader may finish after the agent stops or begins a different
+  // turn. Preserve the last result and reader receipt, but never project
+  // the old plan, expression or present-tense prose into that new state.
+  const history = {
     ...common,
+    ...(meaning.recent_result
+      ? { recent_result: presentField(meaning.recent_result, document) }
+      : {}),
+  };
+  if (
+    !canInferLiveWork(panel) ||
+    (workBoundaryMs !== undefined && observedThroughMs < workBoundaryMs)
+  ) {
+    return history;
+  }
+  return {
+    ...history,
     headline: presentField(meaning.headline, document),
     summary: presentField(meaning.summary, document),
     phase: presentField(meaning.phase, document),
@@ -186,9 +208,6 @@ function presentSemantic(
       ? { expression_cue: presentField(meaning.expression_cue, document) }
       : {}),
     ...(meaning.purpose ? { purpose: presentField(meaning.purpose, document) } : {}),
-    ...(meaning.recent_result
-      ? { recent_result: presentField(meaning.recent_result, document) }
-      : {}),
     ...(meaning.attention ? { attention: presentField(meaning.attention, document) } : {}),
     ...(meaning.next_step ? { next_step: presentField(meaning.next_step, document) } : {}),
     ...(meaning.tags ? { tags: presentField(meaning.tags, document) } : {}),
@@ -227,12 +246,23 @@ function semanticTimestamp(value: string): number | undefined {
     : undefined;
 }
 
-function latestGenerationByInstance(events: readonly CodecSourceEvidence[]): Map<string, string> {
-  const result = new Map<string, string>();
+function indexSemanticSources(events: readonly CodecSourceEvidence[]) {
+  const generationByInstance = new Map<string, string>();
+  const workBoundaryByInstance = new Map<string, number>();
   for (const event of events) {
-    if (event.generation_id) result.set(event.instance_id, event.generation_id);
+    if (event.generation_id) generationByInstance.set(event.instance_id, event.generation_id);
+    switch (event.event_type) {
+      case "session.started":
+      case "session.resumed":
+      case "turn.started":
+      case "turn.completed":
+      case "coord.task_changed":
+      case "coord.lifecycle_changed":
+        workBoundaryByInstance.set(event.instance_id, Date.parse(event.ts));
+        break;
+    }
   }
-  return result;
+  return { generationByInstance, workBoundaryByInstance };
 }
 
 function expressionForPhase(phase: SemanticPhase | undefined): CodecExpression | undefined {

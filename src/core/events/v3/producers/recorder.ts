@@ -2933,7 +2933,7 @@ function seedAttestedTuning(state: HookProducerStateV3, event: { payload: unknow
 }
 
 /**
- * Emit `session.attestation_changed` when the observed tuning moves.
+ * Emit `session.attestation_changed` when the model or observed tuning moves.
  *
  * Detection channels are deliberately cheap: CC stamps `effort.level` on
  * every tool hook and Stop (zero I/O), and Codex tuning is read from the
@@ -2951,7 +2951,8 @@ function maybeAttestTuningChange(
   if (
     input.signal !== "pre-tool-use" &&
     input.signal !== "post-tool-use" &&
-    input.signal !== "stop"
+    input.signal !== "stop" &&
+    input.signal !== "user-prompt-submit"
   ) {
     return;
   }
@@ -2962,8 +2963,37 @@ function maybeAttestTuningChange(
   let sourceEvent = `${input.adapter}.effort-payload`;
   const behavior = adapterBehavior(input.adapter);
   if (behavior.effortAttestation === "payload") {
-    if (!input.payload.effort) return;
-    candidate = { effort: input.payload.effort };
+    const model = safeTokenOrUndefined(input.payload.model);
+    candidate = { effort: input.payload.effort, model };
+    // A session can start before Claude has written its first assistant row.
+    // Read once on a change or at Stop, never on every tool call. The model,
+    // effort and speed must describe the same observation.
+    if (
+      behavior.transcriptTuningRefresh &&
+      (input.signal === "stop" ||
+        (candidate.effort && candidate.effort !== state.last_attested_tuning?.effort))
+    ) {
+      const runtime = readRuntimeTuning({
+        adapter: "claude-code",
+        transcript_path: runtimeTranscriptPath(input, state),
+      });
+      if (runtime.bytes_read > 0) recordRuntimeTelemetryTiming(state, runtime.io_duration_ms);
+      if (
+        runtime.state === "observed" &&
+        (!model || model === runtime.model) &&
+        (!candidate.effort || candidate.effort === runtime.effort)
+      ) {
+        candidate = {
+          model: safeTokenOrUndefined(runtime.model) ?? model,
+          effort: runtime.effort,
+          speed: runtime.speed,
+        };
+        attestationSource = "derived";
+        sourceEvent = runtime.source_event;
+      }
+    }
+    if (!candidate.effort && !candidate.model && !candidate.speed) return;
+    if (model && attestationSource === "native") sourceEvent = `${input.adapter}.model-payload`;
   } else if (
     behavior.effortAttestation === "rollout-probe" &&
     (input.signal === "stop" ||
@@ -2997,37 +3027,28 @@ function maybeAttestTuningChange(
   }
 
   const baseline = state.last_attested_tuning;
-  const next = { effort: candidate.effort, speed: candidate.speed ?? baseline?.speed };
   if (baseline === undefined || state.last_attested_telemetry === undefined) {
     // Pre-upgrade state: adopt without emitting; there is no attested prior.
-    state.last_attested_tuning = { ...(next.effort ? { effort: next.effort } : {}) };
-    if (next.speed) state.last_attested_tuning.speed = next.speed;
+    state.last_attested_tuning = { ...(candidate.effort ? { effort: candidate.effort } : {}) };
+    if (candidate.speed) state.last_attested_tuning.speed = candidate.speed;
     return;
   }
-  if (baseline.effort === next.effort && (candidate.speed ?? baseline.speed) === baseline.speed) {
+  const modelChanged = candidate.model && candidate.model !== state.last_attested_model?.id;
+  // A model-only observation must not carry the previous model's tuning.
+  if (
+    !modelChanged &&
+    (!candidate.effort || candidate.effort === baseline.effort) &&
+    (!candidate.speed || candidate.speed === baseline.speed)
+  ) {
     return;
-  }
-
-  // Payload change detection rides the payload; the paired transcript row
-  // also carries speed and the (possibly swapped) model, so refresh from it.
-  if (behavior.transcriptTuningRefresh) {
-    const runtime = readRuntimeTuning({
-      adapter: "claude-code",
-      transcript_path: input.payload.transcript_path,
-    });
-    if (runtime.bytes_read > 0) recordRuntimeTelemetryTiming(state, runtime.io_duration_ms);
-    if (runtime.state === "observed" && runtime.effort === candidate.effort) {
-      if (runtime.speed) candidate.speed = runtime.speed;
-      if (runtime.model) candidate.model = runtime.model;
-    }
   }
 
   const model: RuntimeAttestationV3Base["model"] = candidate.model
     ? {
         state: "observed",
         value: { provider: modelProviderFor(input.adapter), id: safeRole(candidate.model) },
-        attestation: "derived",
-        confidence: "high",
+        attestation: attestationSource,
+        confidence: attestationSource === "native" ? "exact" : "high",
       }
     : state.last_attested_model
       ? {
@@ -3048,12 +3069,12 @@ function maybeAttestTuningChange(
           attestation: attestationSource,
           confidence: "exact",
         }
-      : { state: "unsupported", capability: "effort_selection" };
+      : { state: "expected_but_missing", capability: "effort_selection", reason: "not_reported" };
   commitRuntimeAttestationChange(input, state, path, rootId, {
     model,
     tuning,
     telemetry: state.last_attested_telemetry,
-    reason: "runtime_tuning_changed",
+    reason: modelChanged ? "runtime_model_changed" : "runtime_tuning_changed",
     source_event: sourceEvent,
     attestation: attestationSource,
     confidence: attestationSource === "native" ? "exact" : "high",

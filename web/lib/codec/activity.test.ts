@@ -30,6 +30,55 @@ function fingerprint(seed: string): CodecComparableFingerprint {
 }
 
 describe("projectActivityChannels", () => {
+  test("a shell invocation alone does not imply a diagnosis", () => {
+    const shell = event({
+      event_type: "tool.requested",
+      span_id: "s",
+      tool_name: "Bash",
+      category: "diagnostic",
+    });
+    expect(projectActivityChannels([shell], NOW).get("inst-a")?.operation?.value.label).toBe(
+      "Running a command",
+    );
+  });
+
+  test("a wait closes by wait id even when only the start carries an enclosing span", () => {
+    const tool = event({
+      event_type: "tool.requested",
+      span_id: "tool",
+      tool_name: "Read",
+      ts: at(45),
+    });
+    const waiting = event({
+      event_type: "wait.started",
+      span_id: "tool",
+      wait_id: "permission",
+      wait_kind: "permission",
+      ts: at(30),
+    });
+    const granted = event({ event_type: "wait.ended", wait_id: "permission", ts: at(20) });
+    const operation = (...events: CodecSourceEvidence[]) =>
+      projectActivityChannels(events, NOW).get("inst-a")?.operation?.value.label;
+    expect(operation(tool, waiting)).toBe("Waiting for permission");
+    expect(operation(tool, waiting, granted)).toBe("Reading");
+    expect(operation(waiting, granted)).toBeUndefined();
+    expect(operation(granted, waiting)).toBeUndefined();
+  });
+
+  test("closed turns and resumed sessions drop incomplete compaction spans", () => {
+    for (const event_type of ["turn.completed", "session.resumed"] as const) {
+      const channels = projectActivityChannels(
+        [
+          event({ event_type: "context.compaction_started", ts: at(12) }),
+          event({ event_type, ts: at(8) }),
+          event({ event_type: "turn.started", ts: at(4) }),
+        ],
+        NOW,
+      );
+      expect(channels.get("inst-a")?.operation).toBeUndefined();
+    }
+  });
+
   test("uses the typed wait kind for the operation label", () => {
     const channels = projectActivityChannels(
       [

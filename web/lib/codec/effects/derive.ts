@@ -1,5 +1,19 @@
 import type { CodecPanelScene, CodecScene, CodecTransient } from "../contracts";
-import type { CodecEffectCue, CodecEffectPreview } from "./contracts";
+import type {
+  CodecEffectCue,
+  CodecEffectKind,
+  CodecEffectPreview,
+  CodecEffectPriority,
+} from "./contracts";
+
+const priority: Record<CodecEffectKind, CodecEffectPriority> = {
+  ping: 3,
+  resumed: 1,
+  online: 2,
+  unblocked: 2,
+  restored: 2,
+  "dependency-completed": 2,
+};
 
 interface DeriveCodecEffectsOptions {
   seenTransientIds?: ReadonlySet<string>;
@@ -39,76 +53,52 @@ export function effectForPreview(preview: CodecEffectPreview): CodecEffectCue {
     kind: preview.kind,
     targetInstanceId: preview.targetInstanceId,
     ...(preview.sourceInstanceId ? { sourceInstanceId: preview.sourceInstanceId } : {}),
-    priority: preview.kind === "ping" || preview.kind === "healing" ? 3 : 2,
+    priority: priority[preview.kind],
   };
 }
 
 function effectForTransient(transient: CodecTransient): CodecEffectCue | undefined {
-  if (transient.kind === "message") {
-    if (!transient.from_instance_id || !transient.to_instance_id) return undefined;
-    return {
-      id: `transient:${transient.cue_id}`,
-      kind: "ping",
-      sourceInstanceId: transient.from_instance_id,
-      targetInstanceId: transient.to_instance_id,
-      priority: 3,
-    };
-  }
-
-  if (transient.kind === "dependency-completed" && transient.to_instance_id) {
-    return {
-      id: `transient:${transient.cue_id}`,
-      kind: "power-up",
-      targetInstanceId: transient.to_instance_id,
-      ...(transient.from_instance_id ? { sourceInstanceId: transient.from_instance_id } : {}),
-      priority: 3,
-    };
-  }
-  return undefined;
+  const { from_instance_id: source, to_instance_id: target } = transient;
+  if (!target) return undefined;
+  const kind = transient.kind === "message" ? "ping" : transient.kind;
+  if (kind === "ping" && (!source || source === target)) return undefined;
+  return {
+    id: `transient:${transient.cue_id}`,
+    kind,
+    targetInstanceId: target,
+    ...(kind === "ping" ? { sourceInstanceId: source } : {}),
+    priority: priority[kind],
+  };
 }
 
 function effectForPanelChange(
   previous: CodecPanelScene,
   next: CodecPanelScene,
 ): CodecEffectCue | undefined {
-  const targetInstanceId = next.instance_id;
-  const recoveredTelemetry =
-    previous.telemetry?.value === "degraded" && next.telemetry?.value === "healthy";
-  const recoveredLifecycle =
-    previous.lifecycle.value === "blocked" && next.lifecycle.value === "active";
-  if (recoveredTelemetry || recoveredLifecycle) {
-    return {
-      id: `healing:${targetInstanceId}:${next.updated_at}`,
-      kind: "healing",
-      targetInstanceId,
-      priority: 3,
-    };
+  if (next.presence.value !== "online") return undefined;
+  const cue = (kind: CodecEffectKind): CodecEffectCue => ({
+    id: `${kind}:${next.instance_id}:${next.updated_at}`,
+    kind,
+    targetInstanceId: next.instance_id,
+    priority: priority[kind],
+  });
+  if (previous.lifecycle.value === "blocked" && next.lifecycle.value === "active") {
+    return cue("unblocked");
   }
-
-  if (previous.presence.value !== "online" && next.presence.value === "online") {
-    return {
-      id: `power-up:${targetInstanceId}:${next.updated_at}`,
-      kind: "power-up",
-      targetInstanceId,
-      priority: 2,
-    };
+  if (previous.telemetry?.value === "degraded" && next.telemetry?.value === "healthy") {
+    return cue("restored");
   }
-
-  const priorActionIds = new Set(previous.recent_actions.map((action) => action.event_id));
-  const completedAction = next.recent_actions.find(
-    (action) => action.outcome === "ok" && !priorActionIds.has(action.event_id),
-  );
-  const resumedWork = previous.activity.value !== "working" && next.activity.value === "working";
-  if (next.telemetry?.value !== "degraded" && (completedAction || resumedWork)) {
-    return {
-      id: completedAction
-        ? `energy:${targetInstanceId}:${completedAction.event_id}`
-        : `energy:${targetInstanceId}:${next.updated_at}`,
-      kind: "energy",
-      targetInstanceId,
-      priority: 1,
-    };
+  if (previous.presence.value === "offline") return cue("online");
+  // A successful tool call is routine and says nothing about task completion.
+  // Only show the transition into work when the previous state is known.
+  if (
+    previous.presence.value === "online" &&
+    (previous.activity.value === "idle" || previous.activity.value === "needs-input") &&
+    next.activity.value === "working" &&
+    next.lifecycle.value === "active" &&
+    next.telemetry?.value !== "degraded"
+  ) {
+    return cue("resumed");
   }
-
   return undefined;
 }

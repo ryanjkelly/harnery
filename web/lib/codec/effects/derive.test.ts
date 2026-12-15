@@ -76,33 +76,65 @@ describe("Codec effect derivation", () => {
     ).toEqual([]);
   });
 
-  test("maps recovery, reconnection, and completed work to distinct effects", () => {
-    const degraded = panel({ telemetry: shown("degraded") });
-    expect(deriveCodecEffects(scene([degraded]), scene([panel()]))[0]?.kind).toBe("healing");
+  test("labels only proven transitions and ignores routine tool successes", () => {
+    const change = (before: Partial<CodecPanelScene>, after: Partial<CodecPanelScene> = {}) =>
+      deriveCodecEffects(scene([panel(before)]), scene([panel(after)])).map((cue) => cue.kind);
+    expect(change({ telemetry: shown("degraded") })).toEqual(["restored"]);
+    expect(change({ presence: shown("offline") })).toEqual(["online"]);
+    expect(change({ lifecycle: shown("blocked") })).toEqual(["unblocked"]);
+    expect(change({ activity: shown("idle") })).toEqual(["resumed"]);
+    expect(change({ activity: shown("needs-input") })).toEqual(["resumed"]);
+    expect(change({ presence: shown("unknown") })).toEqual([]);
+    expect(change({ activity: shown("unknown") })).toEqual([]);
+    expect(change({ activity: shown("idle") }, { lifecycle: shown("done") })).toEqual([]);
+    expect(change({ activity: shown("idle") }, { presence: shown("offline") })).toEqual([]);
+    expect(
+      change(
+        {},
+        {
+          recent_actions: [
+            { category: "test", outcome: "ok", event_id: "action-2", observed_at: AT },
+          ],
+        },
+      ),
+    ).toEqual([]);
+  });
 
-    const offline = panel({ presence: shown("offline") });
-    expect(deriveCodecEffects(scene([offline]), scene([panel()]))[0]?.kind).toBe("power-up");
-
-    const completed = panel({
-      recent_actions: [{ category: "test", outcome: "ok", event_id: "action-2", observed_at: AT }],
-    });
-    expect(deriveCodecEffects(scene([panel()]), scene([completed]))).toMatchObject([
-      { id: "energy:agent-a:action-2", kind: "energy", targetInstanceId: "agent-a" },
+  test("a completed dependency never suggests a presence change", () => {
+    const next = scene(
+      [panel()],
+      [
+        {
+          cue_id: "dependency-1",
+          kind: "dependency-completed",
+          from_instance_id: "agent-b",
+          to_instance_id: "agent-a",
+          occurred_at: AT,
+          expires_at: "2099-01-01T00:00:00.000Z",
+          provenance: "event",
+        },
+      ],
+    );
+    expect(deriveCodecEffects(scene(next.panels), next)).toEqual([
+      {
+        id: "transient:dependency-1",
+        kind: "dependency-completed",
+        targetInstanceId: "agent-a",
+        priority: 2,
+      },
     ]);
   });
 
   test("recovery wins over lower-priority activity changes on one panel", () => {
     const previous = panel({ activity: shown("idle"), telemetry: shown("degraded") });
     expect(deriveCodecEffects(scene([previous]), scene([panel()]))).toHaveLength(1);
-    expect(deriveCodecEffects(scene([previous]), scene([panel()]))[0]?.kind).toBe("healing");
+    expect(deriveCodecEffects(scene([previous]), scene([panel()]))[0]?.kind).toBe("restored");
   });
 
   test("preview cues use deterministic ids and priorities", () => {
-    expect(
-      effectForPreview({ sequence: 4, kind: "power-up", targetInstanceId: "agent-a" }),
-    ).toEqual({
-      id: "preview:power-up:4",
-      kind: "power-up",
+    expect(effectForPreview({ sequence: 4, kind: "online", targetInstanceId: "agent-a" })).toEqual({
+      id: "preview:online:4",
+      kind: "online",
       targetInstanceId: "agent-a",
       priority: 2,
     });
@@ -114,7 +146,7 @@ describe("Codec effect budget", () => {
     let maxConcurrent = 6;
     const budget = new CodecEffectBudget({ maxConcurrent: () => maxConcurrent });
     const cue = (sequence: number) =>
-      effectForPreview({ sequence, kind: "energy", targetInstanceId: `agent-${sequence}` });
+      effectForPreview({ sequence, kind: "resumed", targetInstanceId: `agent-${sequence}` });
 
     expect(budget.start(cue(1))).toBe(true);
     expect(budget.start(cue(2))).toBe(true);
@@ -130,18 +162,46 @@ describe("Codec effect budget", () => {
     expect(budget.start(cue(7))).toBe(true);
   });
 
+  test("messages replace lower-priority work but reserve both endpoints until finished", () => {
+    const budget = new CodecEffectBudget({ maxConcurrent: 2 });
+    const status = effectForPreview({ sequence: 1, kind: "resumed", targetInstanceId: "agent-a" });
+    const message = effectForPreview({
+      sequence: 2,
+      kind: "ping",
+      sourceInstanceId: "agent-a",
+      targetInstanceId: "agent-b",
+    });
+    const replaced: string[] = [];
+    expect(budget.start(status)).toBe(true);
+    expect(budget.start(message, (id) => replaced.push(id))).toBe(true);
+    expect(replaced).toEqual([status.id]);
+    expect(budget.activeCount).toBe(1);
+    expect(budget.start({ ...status, id: "resume" })).toBe(false);
+    expect(budget.start({ ...message, id: "other", targetInstanceId: "agent-c" })).toBe(false);
+    expect(
+      budget.start({
+        ...message,
+        id: "reply",
+        sourceInstanceId: "agent-b",
+        targetInstanceId: "agent-c",
+      }),
+    ).toBe(false);
+    budget.finish(message.id);
+    expect(budget.start({ ...status, id: "ready" })).toBe(true);
+  });
+
   test("deduplicates ids, caps concurrency, and releases target slots", () => {
     const budget = new CodecEffectBudget({ maxConcurrent: 2, seenLimit: 4 });
-    const one = effectForPreview({ sequence: 1, kind: "energy", targetInstanceId: "agent-a" });
+    const one = effectForPreview({ sequence: 1, kind: "resumed", targetInstanceId: "agent-a" });
     const sameTarget = effectForPreview({
       sequence: 2,
-      kind: "healing",
+      kind: "resumed",
       targetInstanceId: "agent-a",
     });
-    const other = effectForPreview({ sequence: 3, kind: "energy", targetInstanceId: "agent-b" });
+    const other = effectForPreview({ sequence: 3, kind: "resumed", targetInstanceId: "agent-b" });
     const overflow = effectForPreview({
       sequence: 4,
-      kind: "power-up",
+      kind: "online",
       targetInstanceId: "agent-c",
     });
 
@@ -153,7 +213,7 @@ describe("Codec effect budget", () => {
     expect(budget.activeCount).toBe(2);
     budget.finish(one.id);
     expect(
-      budget.start(effectForPreview({ sequence: 5, kind: "healing", targetInstanceId: "agent-a" })),
+      budget.start(effectForPreview({ sequence: 5, kind: "resumed", targetInstanceId: "agent-a" })),
     ).toBe(true);
   });
 });

@@ -35,7 +35,12 @@ test("reported adapter effort and speed tooltips agree with the visible values",
 });
 
 test("Cursor tuning retains its explicit canonical-model source", () => {
-  const current = panel({ harness: "cursor", model: "model-high-fast", effort: "high", speed: "fast" });
+  const current = panel({
+    harness: "cursor",
+    model: "model-high-fast",
+    effort: "high",
+    speed: "fast",
+  });
   for (const field of ["effort", "speed"]) {
     expect(runtimeTooltipMarkup(current, field)).toContain(
       "Explicitly encoded in the canonical Cursor model id model-high-fast.",
@@ -43,17 +48,33 @@ test("Cursor tuning retains its explicit canonical-model source", () => {
   }
 });
 
-test("missing or blank tuning stays unreported without inventing a default", () => {
-  const current = panel({ harness: "codex", effort: "  " });
+test("blank settings leave no empty boxes and the harness explains missing facts", () => {
+  const current = panel({ harness: "antigravity", model: " ", effort: "high" });
   const html = renderToStaticMarkup(<CodecRuntimeStrip panel={current} />);
-  expect(html).toContain('aria-label="effort: not reported"');
-  expect(html).toContain('aria-label="speed: not reported"');
-  expect(runtimeTooltipMarkup(current, "effort")).toContain(
-    "The effort setting was not reported by this adapter.",
-  );
-  expect(runtimeTooltipMarkup(panel(), "speed")).toContain(
-    "No runtime attestation reached this panel.",
-  );
+  expect(html).toContain("antigravity");
+  expect(html).toContain('aria-label="effort: high"');
+  expect(html).not.toContain('data-runtime-field="speed"');
+  expect(html).not.toContain('data-runtime-field="model"');
+  expect(html).not.toContain("—");
+  expect(runtimeTooltipMarkup(current, "harness")).toContain("Not reported: model, speed.");
+});
+
+test("the strip shows one fallback for an unavailable runtime", () => {
+  for (const current of [panel(), panel({ model: "unknown-model", effort: " " })]) {
+    const html = renderToStaticMarkup(<CodecRuntimeStrip panel={current} />);
+    expect(html).toContain("No runtime settings reported");
+    expect(html).not.toContain("data-runtime-field");
+  }
+});
+
+test("a reported model and effort remain complete without an empty speed box", () => {
+  const model = "long-model-name-that-must-wrap-without-clipping";
+  const current = panel({ harness: "antigravity", model, effort: "high" });
+  const html = renderToStaticMarkup(<CodecRuntimeStrip panel={current} />);
+  expect(html).toContain(`aria-label="model: ${model}"`);
+  expect(html).toContain('aria-label="harness: antigravity"');
+  expect(html).not.toContain('data-runtime-field="speed"');
+  expect(runtimeTooltipMarkup(current, "harness")).toContain("Not reported: speed.");
 });
 
 function runtimeTooltipMarkup(current: CodecPanelScene, field: string): string {

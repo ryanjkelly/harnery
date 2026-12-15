@@ -7,11 +7,6 @@
  * invents state: a signal without evidence renders `unknown`, and a missing
  * source suppresses its feature rather than guessing.
  *
- * Phase 1 scope: identity, task, presence, activity, lifecycle, context band,
- * progress rhythm, recent actions, freshness. Expression is always `neutral`
- * and attention `none`; relationships and transients stay empty until their
- * read-only source adapters exist (plan § source-of-truth matrix).
- *
  * This module is read-only by contract: no imports from coord writers,
  * process launchers, or lifecycle/workflow controls (boundary.test.ts).
  */
@@ -43,7 +38,6 @@ import { projectCodecTimings } from "./timing";
 
 /** Decay windows (ms) for rhythm cues; deterministic against `now`. */
 const JUST_STARTED_WINDOW_MS = 90_000;
-const WRAPPING_UP_WINDOW_MS = 20_000;
 const IN_MOTION_WINDOW_MS = 120_000;
 const CADENCE_RECENT_MS = 30_000;
 const CADENCE_BURST_MS = 20_000;
@@ -156,21 +150,30 @@ function foldEvidence(events: readonly CodecSourceEvidence[]): Map<string, Insta
     if (ev.generation_id) slot.generationId = ev.generation_id;
     if (ev.child_generation_id) slot.childGenerationId = ev.child_generation_id;
     if (!OBSERVER_AUTHORED_TYPES.has(ev.event_type)) slot.lastEventTs = ev.ts;
-    // V3 activity evidence: session boundaries are idle, turns and tools are
-    // working, waits need input, and commands preserve an already-open turn.
+    // Late span observations still belong in history. They cannot start
+    // another turn, even if their timestamp follows the closing event.
+    const closedTurn = ev.turn_id && ev.turn_id === slot.lastTurnCompleted?.turn_id;
     const setActivity = (value: CodecActivity) => {
+      if (closedTurn && value !== "idle") return;
       slot.activityEvidence = { value, ts: ev.ts, event_id: ev.event_id };
     };
     switch (ev.event_type) {
       case "session.started":
       case "session.resumed":
+        slot.openWait = undefined;
+        slot.lastCompaction = undefined;
         setActivity("idle");
         break;
       case "turn.started":
+        slot.successfulProgress.length = 0;
+        slot.openWait = undefined;
+        setActivity("working");
+        break;
       case "tool.requested":
         setActivity("working");
         break;
       case "wait.started":
+        if (closedTurn) break;
         setActivity(
           ev.wait_kind === "permission" ||
             ev.wait_kind === "needs_input" ||
@@ -184,7 +187,10 @@ function foldEvidence(events: readonly CodecSourceEvidence[]): Map<string, Insta
         setActivity("working");
         break;
       case "command.started":
+        // A scoped command is evidence even if its turn start has fallen
+        // out of the tail. A standalone command between turns is not.
         if (
+          ev.turn_id ||
           slot.activityEvidence?.value === "working" ||
           slot.activityEvidence?.value === "needs-input"
         ) {
@@ -193,6 +199,8 @@ function foldEvidence(events: readonly CodecSourceEvidence[]): Map<string, Insta
         break;
       case "turn.completed":
       case "session.ended":
+        slot.openWait = undefined;
+        slot.lastCompaction = undefined;
         setActivity("idle");
         break;
       default:
@@ -248,6 +256,7 @@ function foldEvidence(events: readonly CodecSourceEvidence[]): Map<string, Insta
         };
         break;
       case "wait.started":
+        if (closedTurn) break;
         slot.openWait = {
           ...(ev.wait_kind ? { kind: ev.wait_kind } : {}),
           ...(ev.wake_at ? { wake_at: ev.wake_at } : {}),
@@ -276,11 +285,16 @@ function foldEvidence(events: readonly CodecSourceEvidence[]): Map<string, Insta
         outcome: ev.outcome ?? "unknown",
         event_id: ev.event_id,
         ts: ev.ts,
+        ...(ev.tool_name ? { tool_name: ev.tool_name } : {}),
+        ...(ev.span_id ? { span_id: ev.span_id } : {}),
         ...(ev.intent ? { intent: ev.intent } : {}),
         ...(ev.live_overlay ? { live_overlay: true } : {}),
       });
       if (slot.actionsFull.length > ACTIONS_FULL_CAP) slot.actionsFull.shift();
       if (ev.intent) {
+        // A command can inherit its parent tool's label. Show one recent
+        // entry with the newest evidence, leaving room for distinct steps.
+        if (slot.intentHistory[0]?.text === ev.intent) slot.intentHistory.shift();
         slot.intentHistory.unshift({
           text: ev.intent,
           event_id: ev.event_id,
@@ -400,8 +414,18 @@ function runtimeInfo(
   hb: Heartbeat | undefined,
   ev: InstanceEvidence | undefined,
   fallbackObservedAt: string,
+  instanceId: string,
+  earlierRuntime?: ReadonlyMap<string, CodecSourceEvidence>,
 ): Presented<CodecRuntimeValue> {
-  const observed = ev?.lastRuntime;
+  const generation = hb?.generation_id ?? ev?.generationId;
+  const prior = generation && earlierRuntime?.get(generation);
+  const current = ev?.lastRuntime;
+  const observed =
+    current && (!generation || current.generation_id === generation)
+      ? current
+      : prior && prior.instance_id === (hb?.v3_instance_id ?? instanceId)
+        ? prior
+        : undefined;
   const harness = cleanRuntimeToken(observed?.runtime_harness ?? hb?.platform);
   const model = cleanRuntimeToken(observed?.runtime_model ?? hb?.model);
   // Observed tuning (attested by the runtime) outranks the model-id parse.
@@ -593,7 +617,6 @@ function progressRhythm(
   hbTs: string,
 ): Presented<CodecProgressRhythm> {
   if (!ev) return present("unknown", "unknown", "low", hbTs);
-  const stopTs = ms(ev.lastTurnCompleted?.ts);
   const actionTs = ms(ev.lastAction?.ts);
   const startTs = ms(ev.lastTurnOrSessionStarted?.ts);
   const successful = ev.successfulProgress.filter((item) => {
@@ -601,17 +624,6 @@ function progressRhythm(
     return Number.isFinite(itemTs) && nowMs >= itemTs && nowMs - itemTs <= IN_MOTION_WINDOW_MS;
   });
 
-  // wrapping-up: a just-observed turn stop with nothing newer.
-  if (
-    ev.lastTurnCompleted &&
-    Number.isFinite(stopTs) &&
-    nowMs - stopTs <= WRAPPING_UP_WINDOW_MS &&
-    (!Number.isFinite(actionTs) || actionTs <= stopTs)
-  ) {
-    return present("wrapping-up", "event", "high", ev.lastTurnCompleted.ts, [
-      ev.lastTurnCompleted.event_id,
-    ]);
-  }
   // just-started: a fresh session/prompt with no action evidence yet.
   if (
     ev.lastTurnOrSessionStarted &&
@@ -651,10 +663,50 @@ function progressRhythm(
   return present("unknown", "unknown", "low", hbTs);
 }
 
+/** Heartbeat and evidence-only panels use the same live cues. An explicit
+ * lifecycle declaration can come from either side of the snapshot join. */
+function panelChannels(
+  ev: InstanceEvidence | undefined,
+  presence: Presented<CodecPresence>,
+  activity: Presented<CodecActivity>,
+  lifecycle: Presented<CodecLifecycle>,
+  contextBand: Presented<CodecContextBand>,
+  lastObservedAt: string,
+  now: string,
+) {
+  return deriveExpressiveChannels(
+    {
+      presence: presence.value,
+      activity: activity.value,
+      lastObservedAt,
+      ...(lifecycle.value !== "unknown" && lifecycle.provenance !== "inferred"
+        ? {
+            lifecycleState: {
+              value: lifecycle.value,
+              ts: lifecycle.observed_at,
+              event_id: lifecycle.evidence_event_ids?.[0],
+            },
+          }
+        : {}),
+      contextBand: contextBand.value,
+      lastCompaction: ev?.lastCompaction,
+      openWait: activity.value === "working" ? undefined : ev?.openWait,
+      lastImageObserved: ev?.lastImageObserved,
+      lastTurnStarted: ev?.lastTurnStarted,
+      lastTurnCompleted: ev?.lastTurnCompleted,
+      actions: ev?.actionsFull ?? [],
+      openSubagents: ev?.openSubagents.size ?? 0,
+    },
+    now,
+  );
+}
+
 export interface ProjectSceneInputs {
   snapshot: AgentsSnapshot;
   /** Sanitized evidence, ascending source order. */
   events: readonly CodecSourceEvidence[];
+  /** Cold-start runtime evidence must never influence activity or timing. */
+  earlierRuntime?: ReadonlyMap<string, CodecSourceEvidence>;
   /** Injectable clock for deterministic tests; ISO-8601. */
   now?: string;
 }
@@ -815,40 +867,13 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
       ev?.lastEventTs && ms(ev.lastEventTs) > ms(hb.last_heartbeat)
         ? ev.lastEventTs
         : hb.last_heartbeat;
-    const channels = deriveExpressiveChannels(
-      {
-        presence: panelPresence.value,
-        activity: panelActivity.value,
-        lastObservedAt: expressionObservedAt,
-        ...(panelLifecycle.provenance === "event" && ev?.lastLifecycleChanged?.task_state
-          ? {
-              lifecycleState: {
-                value: ev.lastLifecycleChanged.task_state,
-                ts: ev.lastLifecycleChanged.ts,
-                event_id: ev.lastLifecycleChanged.event_id,
-              },
-            }
-          : {}),
-        contextBand: panelContextBand.value,
-        ...(ev?.lastCompaction ? { lastCompaction: ev.lastCompaction } : {}),
-        ...(ev?.openWait ? { openWait: ev.openWait } : {}),
-        ...(ev?.lastImageObserved ? { lastImageObserved: ev.lastImageObserved } : {}),
-        ...(ev?.lastTurnStarted
-          ? {
-              lastTurnStarted: { ts: ev.lastTurnStarted.ts, event_id: ev.lastTurnStarted.event_id },
-            }
-          : {}),
-        ...(ev?.lastTurnCompleted
-          ? {
-              lastTurnCompleted: {
-                ts: ev.lastTurnCompleted.ts,
-                event_id: ev.lastTurnCompleted.event_id,
-              },
-            }
-          : {}),
-        actions: ev?.actionsFull ?? [],
-        openSubagents: ev?.openSubagents.size ?? 0,
-      },
+    const channels = panelChannels(
+      ev,
+      panelPresence,
+      panelActivity,
+      panelLifecycle,
+      panelContextBand,
+      expressionObservedAt,
       now,
     );
     const panel: CodecPanelScene = {
@@ -863,7 +888,7 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
       expression: channels.expression,
       attention: channels.attention,
       context_band: panelContextBand,
-      runtime: runtimeInfo(hb, ev, hb.last_heartbeat),
+      runtime: runtimeInfo(hb, ev, hb.last_heartbeat, hb.instance_id, inputs.earlierRuntime),
       ...(usage ? { context_usage: usage } : {}),
       ...(timings.get(hb.instance_id) ? { timing: timings.get(hb.instance_id) } : {}),
       progress_rhythm: progressRhythm(ev, nowMs, hb.last_heartbeat),
@@ -874,7 +899,7 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
       character: { ...FALLBACK_PACK },
       updated_at: hb.last_heartbeat,
     };
-    applyLedgerPresentation(panel, hb);
+    finishPanel(panel, hb, ev);
     panels.push(panel);
   }
 
@@ -922,43 +947,13 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
             ev.lastLifecycleChanged.event_id,
           ])
         : present("unknown", "unknown", "low", fallbackTs);
-    const channels = deriveExpressiveChannels(
-      {
-        presence: evPresence.value,
-        activity: evActivity.value,
-        lastObservedAt: fallbackTs,
-        ...(ev.lastTurnStarted
-          ? {
-              lastTurnStarted: {
-                ts: ev.lastTurnStarted.ts,
-                event_id: ev.lastTurnStarted.event_id,
-              },
-            }
-          : {}),
-        ...(ev.lastTurnCompleted
-          ? {
-              lastTurnCompleted: {
-                ts: ev.lastTurnCompleted.ts,
-                event_id: ev.lastTurnCompleted.event_id,
-              },
-            }
-          : {}),
-        actions: ev.actionsFull,
-        openSubagents: ev.openSubagents.size,
-        ...(evLifecycle.provenance === "event" && ev.lastLifecycleChanged?.task_state
-          ? {
-              lifecycleState: {
-                value: ev.lastLifecycleChanged.task_state,
-                ts: ev.lastLifecycleChanged.ts,
-                event_id: ev.lastLifecycleChanged.event_id,
-              },
-            }
-          : {}),
-        contextBand: evContextBand.value,
-        ...(ev.lastCompaction ? { lastCompaction: ev.lastCompaction } : {}),
-        ...(ev.openWait ? { openWait: ev.openWait } : {}),
-        ...(ev.lastImageObserved ? { lastImageObserved: ev.lastImageObserved } : {}),
-      },
+    const channels = panelChannels(
+      ev,
+      evPresence,
+      evActivity,
+      evLifecycle,
+      evContextBand,
+      fallbackTs,
       now,
     );
     const task = matchingHeartbeat
@@ -985,7 +980,7 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
       expression: channels.expression,
       attention: channels.attention,
       context_band: evContextBand,
-      runtime: runtimeInfo(undefined, ev, fallbackTs),
+      runtime: runtimeInfo(matchingHeartbeat, ev, fallbackTs, instanceId, inputs.earlierRuntime),
       ...(usage ? { context_usage: usage } : {}),
       ...(timings.get(instanceId) ? { timing: timings.get(instanceId) } : {}),
       progress_rhythm: progressRhythm(ev, nowMs, fallbackTs),
@@ -996,7 +991,7 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
       character: { ...FALLBACK_PACK },
       updated_at: fallbackTs,
     };
-    applyLedgerPresentation(evidencePanel, undefined);
+    finishPanel(evidencePanel, undefined, ev);
     panels.push(evidencePanel);
     paneled.add(instanceId);
   }
@@ -1075,7 +1070,22 @@ export function __resetContextBandMemory(): void {
   lastBandByInstance.clear();
 }
 
-function applyLedgerPresentation(panel: CodecPanelScene, hb: Heartbeat | undefined): void {
+function finishPanel(
+  panel: CodecPanelScene,
+  hb: Heartbeat | undefined,
+  ev: InstanceEvidence | undefined,
+): void {
+  // A missing completion can leave an open span in the bounded event tail.
+  // A newer idle snapshot or stale presence rules out showing it as live.
+  // Explicit waits are meaningful while idle or waiting for input.
+  if (panel.presence.value !== "online" || panel.activity.value !== "working") {
+    panel.progress_rhythm = present("unknown", "unknown", "low", panel.activity.observed_at);
+    const currentWait =
+      panel.presence.value === "online" &&
+      ev?.openWait &&
+      panel.operation?.evidence_event_ids?.includes(ev.openWait.event_id);
+    if (!currentWait) delete panel.operation;
+  }
   const state = hb?.ledger_state;
   if (state) {
     panel.ledger_state = present(state, "projection", "high", hb.last_heartbeat);

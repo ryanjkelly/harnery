@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 
 import {
   buildCodecDebugScene,
-  canPreviewCodecDebugEffect,
   type CodecDebugAgent,
+  canPreviewCodecDebugEffect,
   createDefaultCodecDebugState,
 } from "./debug-scene";
 
@@ -23,11 +23,17 @@ test("effect previews stop when their endpoints are hidden and allow solo non-pi
   visible.delete("debug-b");
   expect(canPreviewCodecDebugEffect("ping", visible, "debug-a", "debug-b")).toBe(false);
   expect(canPreviewCodecDebugEffect("ping", visible, "debug-a", "debug-a")).toBe(false);
-  for (const kind of ["energy", "power-up", "healing"] as const) {
+  for (const kind of [
+    "resumed",
+    "online",
+    "unblocked",
+    "restored",
+    "dependency-completed",
+  ] as const) {
     expect(canPreviewCodecDebugEffect(kind, visible, "", "debug-a")).toBe(true);
     expect(canPreviewCodecDebugEffect(kind, visible, "", "debug-b")).toBe(false);
   }
-  expect(canPreviewCodecDebugEffect("healing", new Set(), "", "debug-a")).toBe(false);
+  expect(canPreviewCodecDebugEffect("restored", new Set(), "", "debug-a")).toBe(false);
 });
 
 test("builds count-bounded cards with controlled per-card state", () => {

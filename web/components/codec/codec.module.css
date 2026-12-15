@@ -88,17 +88,40 @@
   letter-spacing: -0.045em;
 }
 
+.tools {
+  anchor-name: --codec-tools;
+}
+
+.toolMenu {
+  position: fixed;
+  inset: 3.3rem auto auto 1rem;
+  margin: 0;
+  padding: 0.35rem;
+  border: 1px solid rgb(103 232 249 / 0.32);
+  border-radius: 0.7rem;
+  background: #101118;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.45);
+}
+
+@supports (top: anchor(bottom)) {
+  .toolMenu {
+    position-anchor: --codec-tools;
+    top: calc(anchor(bottom) + 0.4rem);
+    left: anchor(left);
+  }
+}
+
 .rosterLink {
-  border: 1px solid rgb(34 211 238 / 0.32);
-  border-radius: 999px;
-  padding: 0.22rem 0.4rem;
-  font-family: var(--font-geist-mono), ui-monospace, monospace;
-  font-size: 0.48rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  display: block;
+  border-radius: 0.4rem;
+  padding: 0.38rem 0.62rem;
+  font-size: 0.75rem;
+  font-weight: 600;
   color: rgb(165 243 252);
-  background: rgb(8 145 178 / 0.08);
+}
+
+.tools > button {
+  border: 1px solid rgb(34 211 238 / 0.32);
 }
 
 .rosterLink:hover,
@@ -172,29 +195,43 @@
 }
 
 .sceneStatusBar {
-  display: grid;
-  min-width: 0;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: clamp(0.45rem, 0.7vw, 0.75rem);
-  min-height: 1.85rem;
+  gap: 0.45rem 0.8rem;
+}
+
+.sceneStatusBar > section {
+  margin: 0;
+}
+
+.sceneStatusBar [data-codec-card-audit] {
+  position: absolute;
+  z-index: 46;
+  inset: 100% 0 auto auto;
+  width: min(42rem, 100%);
+}
+
+.sceneRail,
+.agentCounts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.85rem;
+  color: rgb(212 212 216);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .sceneRail {
-  display: flex;
-  min-width: 0;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 0.3rem;
-  overflow: hidden;
-  color: rgb(161 161 170);
-  font-size: 0.65rem;
-  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 0.65rem), transparent 100%);
-  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 0.65rem), transparent 100%);
+  margin-right: auto;
 }
-
-.semanticServiceDetails {
-  position: relative;
+.agentCounts strong {
+  color: rgb(103 232 249);
+}
+.agentCounts [data-input] {
+  color: rgb(252 211 77);
 }
 
 .semanticServiceSummary {
@@ -917,217 +954,67 @@
 .portraitReadout {
   position: absolute;
   z-index: 3;
-  left: 1rem;
-  right: 0.25rem;
-  bottom: 1rem;
+  inset: auto 0.45rem 0.45rem;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0.2rem 0.55rem;
-  overflow: hidden;
-  padding: 0.42rem 0.55rem 0.48rem 0.68rem;
-  border: 1px solid rgb(var(--codec-accent) / 0.5);
-  border-left: 3px solid rgb(var(--codec-accent) / 0.95);
-  border-radius: 0.3rem 0.72rem 0.3rem 0.3rem;
-  font-family: var(--font-geist-mono), ui-monospace, monospace;
-  font-size: 0.52rem;
-  font-weight: 650;
-  letter-spacing: 0.06em;
+  gap: 0.14rem;
+  padding: 0.48rem;
+  background: rgb(6 8 14 / 0.92);
+  border-left: 2px solid rgb(var(--codec-accent));
+  border-radius: 0.25rem 0.55rem 0.55rem 0.25rem;
+  font:
+    700 clamp(0.69rem, 6cqi, 0.93rem) / 1.25 var(--font-geist-mono),
+    monospace;
   text-transform: uppercase;
-  color: rgb(244 244 245 / 0.92);
-  background: rgb(5 7 12);
-  box-shadow:
-    0 12px 28px rgb(0 0 0 / 0.46),
-    0 0 20px rgb(var(--codec-accent) / 0.16),
-    inset 0 1px 0 rgb(255 255 255 / 0.06);
-  backdrop-filter: blur(12px) saturate(1.2);
+  letter-spacing: 0.05em;
+  overflow-wrap: anywhere;
 }
 
-.portraitReadout::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    linear-gradient(90deg, rgb(var(--codec-accent) / 0.55), transparent) top left / 42% 1px
-    no-repeat,
-    repeating-linear-gradient(90deg, transparent 0 8px, rgb(var(--codec-accent) / 0.08) 8px 9px);
-  mask-image: linear-gradient(90deg, black, transparent 78%);
-}
-
-.portraitReadoutHeader {
-  position: relative;
+.portraitReadout strong {
   display: flex;
-  min-width: 0;
-  grid-column: 1 / -1;
   align-items: center;
-  gap: 0.32rem;
-  padding-bottom: 0.27rem;
-  border-bottom: 1px solid rgb(var(--codec-accent) / 0.2);
+  gap: 0.36rem;
 }
 
 .portraitReadoutBeacon {
-  width: 0.38rem;
-  height: 0.38rem;
+  width: 0.45rem;
+  height: 0.45rem;
   flex: none;
-  border: 1px solid rgb(var(--codec-accent) / 0.9);
-  border-radius: 999px;
-  background: rgb(var(--codec-accent));
-  box-shadow: 0 0 9px rgb(var(--codec-accent) / 0.88);
+  background: currentColor;
+  border-radius: 50%;
+  color: rgb(161 161 170);
 }
 
-.portraitReadoutKicker {
-  min-width: 0;
-  flex: 1;
-  color: rgb(var(--codec-accent));
-  font-size: 0.43rem;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-  text-overflow: clip;
-  white-space: nowrap;
+[data-activity="working"] .portraitReadout[data-presence="online"] .portraitReadoutBeacon {
+  color: rgb(103 232 249);
+  box-shadow: 0 0 8px currentColor;
 }
 
-.portraitReadoutPresence {
-  flex: none;
-  margin-left: auto;
-  color: rgb(244 244 245 / 0.92);
-  font-size: 0.44rem;
-  font-weight: 800;
-  letter-spacing: 0.12em;
+[data-activity="needs-input"] .portraitReadoutBeacon {
+  color: rgb(252 211 77);
 }
 
-.portraitReadoutExpression {
-  position: relative;
-  min-width: 0;
-  align-self: end;
-  color: rgb(255 255 255);
-  font-size: clamp(0.62rem, 0.8vw, 0.76rem);
-  font-weight: 850;
-  letter-spacing: 0.08em;
-  line-height: 1.05;
-  text-shadow: 0 0 14px rgb(var(--codec-accent) / 0.35);
-  text-overflow: clip;
-  white-space: nowrap;
+.portraitDetail {
+  color: color-mix(in srgb, rgb(var(--codec-accent)) 68%, white);
+  text-transform: capitalize;
+  font-size: 0.9em;
+  letter-spacing: normal;
 }
 
-.portraitReadoutActivity {
-  position: relative;
+.cardHeading {
   display: flex;
-  min-width: 0;
-  grid-column: 1;
-  align-items: baseline;
-  gap: 0.35rem;
-  white-space: nowrap;
+  gap: 0.45rem;
+  justify-content: space-between;
 }
 
-.portraitReadoutActivityLabel {
-  color: rgb(244 244 245 / 0.72);
-  font-size: 0.39rem;
-  letter-spacing: 0.11em;
-}
-
-.portraitReadoutActivityValue {
-  color: rgb(244 244 245 / 0.95);
-  font-size: 0.49rem;
-  font-weight: 760;
-  text-overflow: clip;
-}
-
-.portraitReadoutMeter {
-  position: relative;
-  display: flex;
-  height: 0.76rem;
-  grid-column: 2;
-  grid-row: 2 / span 2;
-  align-self: end;
-  align-items: flex-end;
-  gap: 0.12rem;
-}
-
-.portraitReadoutMeter i {
-  display: block;
-  width: 0.16rem;
-  border-radius: 1px;
-  background: rgb(var(--codec-accent));
-  box-shadow: 0 0 7px rgb(var(--codec-accent) / 0.6);
-}
-
-.portraitReadoutMeter i:nth-child(1) {
-  height: 35%;
-}
-
-.portraitReadoutMeter i:nth-child(2) {
-  height: 65%;
-}
-
-.portraitReadoutMeter i:nth-child(3) {
-  height: 100%;
-}
-
-.portraitReadout[data-presence="unknown"] .portraitReadoutBeacon,
-.portraitReadout[data-presence="offline"] .portraitReadoutBeacon {
-  background: transparent;
-  box-shadow: none;
-}
-
-.portraitReadout[data-presence="unknown"] .portraitReadoutMeter i:nth-child(n + 2),
-.portraitReadout[data-presence="offline"] .portraitReadoutMeter i {
-  opacity: 0.18;
-}
-
-@container (max-width: 8.5rem) {
-  .portraitReadout {
-    left: 0.5rem;
-    right: 0.1rem;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.18rem;
-    padding: 0.36rem 0.42rem 0.4rem 0.52rem;
-  }
-
-  .portraitReadoutHeader {
-    grid-column: 1;
-    gap: 0.25rem;
-  }
-
-  .portraitReadoutKicker {
-    display: none;
-  }
-
-  .portraitReadoutPresence {
-    font-size: 0.4rem;
-    letter-spacing: 0.08em;
-  }
-
-  .portraitReadoutExpression {
-    padding-right: 0.8rem;
-    font-size: 0.54rem;
-    letter-spacing: 0.035em;
-  }
-
-  .portraitReadoutActivity {
-    padding-right: 0.8rem;
-    gap: 0.25rem;
-  }
-
-  .portraitReadoutActivityLabel {
-    font-size: 0.34rem;
-    letter-spacing: 0.06em;
-  }
-
-  .portraitReadoutActivityValue {
-    font-size: 0.43rem;
-  }
-
-  .portraitReadoutMeter {
-    position: absolute;
-    right: 0.42rem;
-    bottom: 0.4rem;
-    height: 0.62rem;
-    gap: 0.09rem;
-  }
-
-  .portraitReadoutMeter i {
-    width: 0.12rem;
-  }
+.cardHeading [data-codec-task] {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+  margin-top: 0.15rem;
+  color: rgb(212 212 216);
 }
 
 .panelBody {
@@ -1135,7 +1022,9 @@
   position: relative;
   z-index: 1;
   min-width: 0;
-  padding: 1rem;
+  padding: 0.8rem;
+  display: flex;
+  flex-direction: column;
 }
 
 :where(.panelGrid[data-codec-card-height="fit-two-rows"])
@@ -1153,7 +1042,13 @@
 
 :where(.panelGrid[data-codec-card-height="fit-two-rows"]) .panelBody {
   min-height: 0;
+}
+
+.cardScroll {
+  min-height: 0;
   overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding-inline-end: 0.15rem;
 }
 
 .panelName {
@@ -1296,23 +1191,24 @@
 }
 
 .intentTooltipTrigger {
+  display: block;
+  width: 100%;
   contain: inline-size paint;
   overflow: hidden;
 }
 
-.runtimeStrip {
-  display: grid;
-  min-width: 0;
-  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.45fr) repeat(2, minmax(0, 1fr));
-  gap: 0.25rem;
-  margin-top: 0.55rem;
-}
-
 .durationStrip {
-  margin-top: 0.25rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 4.25rem), 1fr));
+  margin: 0.45rem 0 0;
+  padding-block: 0.4rem;
+  border-block: 1px solid rgb(255 255 255 / 0.09);
+  gap: 0.35rem;
 }
 
-.runtimeTooltipTrigger {
+.runtimeTooltipTrigger,
+.runtimeField {
+  display: grid;
   width: 100%;
   min-width: 0;
 }
@@ -1321,67 +1217,31 @@
   min-width: 0;
   list-style: none;
 }
-
 .runtimeField {
-  display: grid;
-  width: 100%;
-  min-width: 0;
-  gap: 0.08rem;
-  padding: 0.3rem 0.32rem;
-  overflow: hidden;
-  border: 1px solid rgb(var(--codec-accent) / 0.22);
-  border-radius: 0.4rem;
-  background: rgb(var(--codec-accent) / 0.055);
   text-align: left;
+  font-size: clamp(0.69rem, 1.6cqi, 0.84rem);
 }
-
 .runtimeField:focus-visible {
-  border-color: rgb(var(--codec-accent) / 0.72);
-  outline: 2px solid rgb(var(--codec-accent) / 0.28);
-  outline-offset: 1px;
+  outline: 2px solid rgb(var(--codec-accent));
 }
-
 .runtimeLabel {
-  color: rgb(var(--codec-accent));
-  font-family: var(--font-geist-mono), ui-monospace, monospace;
-  font-size: 0.46rem;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-  line-height: 1.1;
-  text-transform: uppercase;
+  color: rgb(180 185 201);
+  text-transform: capitalize;
 }
-
 .runtimeValue {
-  min-width: 0;
-  overflow: hidden;
-  color: rgb(228 228 231);
-  font-family: var(--font-geist-mono), ui-monospace, monospace;
-  font-size: 0.53rem;
-  font-weight: 650;
-  line-height: 1.25;
-  white-space: nowrap;
-  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 0.8rem), transparent 100%);
+  font-variant-numeric: tabular-nums;
+  color: rgb(244 244 245);
 }
-
-.durationStrip .runtimeLabel {
-  color: color-mix(in srgb, rgb(var(--codec-accent)) 72%, white);
-}
-
-.durationStrip .runtimeValue {
-  line-height: 1.5;
-}
-
-.runtimeField[data-runtime-missing="true"] {
-  border-style: dashed;
-  opacity: 0.72;
-}
-
 .statusRail {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
-  margin-top: 0.85rem;
+  gap: 0.35rem;
+  margin-top: 0.45rem;
+}
+
+.statusRail:empty {
+  display: none;
 }
 
 .operationCue {
@@ -1415,12 +1275,6 @@
   opacity: 0.55;
 }
 
-.operationCuePlaceholder {
-  border-style: dashed;
-  color: rgb(161 161 170);
-  background: rgb(24 24 31 / 0.34);
-}
-
 .operationIcon {
   grid-row: 1 / span 2;
   width: 0.9rem;
@@ -1430,21 +1284,21 @@
 
 .operationLabel {
   min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   overflow: hidden;
+  overflow-wrap: anywhere;
   font-weight: 600;
-  line-height: 1.25;
-  white-space: nowrap;
-  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 1rem), transparent 100%);
-  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 1rem), transparent 100%);
+  line-height: 1.35;
 }
 
 .operationState {
   min-width: 0;
-  overflow: hidden;
-  color: var(--muted-foreground);
-  font-size: 0.64rem;
-  line-height: 1.25;
-  white-space: nowrap;
+  color: rgb(195 197 210);
+  font-size: 0.68rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .semanticRead {
@@ -1453,11 +1307,6 @@
   border: 1px solid rgb(var(--codec-accent) / 0.3);
   border-radius: 0.45rem;
   background: linear-gradient(90deg, rgb(var(--codec-accent) / 0.09), rgb(24 24 31 / 0.46));
-}
-
-.semanticReadMuted {
-  border-style: dashed;
-  background: rgb(24 24 31 / 0.62);
 }
 
 .semanticSummaryLine {
@@ -1508,10 +1357,6 @@
   gap: 0.42rem;
   border-top: 1px solid rgb(var(--codec-accent) / 0.1);
   padding-top: 0.18rem;
-}
-
-.semanticBriefLine[data-missing="true"] {
-  opacity: 0.92;
 }
 
 .semanticBriefLabel {
@@ -1656,103 +1501,83 @@
   text-wrap: pretty;
 }
 
-.intentHistory {
+.intentHistory,
+.actions {
+  margin-top: 0.6rem;
   min-width: 0;
-  margin-top: 0.65rem;
-  overflow: hidden;
-  border: 1px solid rgb(var(--codec-accent) / 0.25);
-  border-radius: 0.55rem;
-  padding: 0.42rem 0.5rem;
-  background:
-    linear-gradient(90deg, rgb(var(--codec-accent) / 0.08), transparent 70%), rgb(7 9 14 / 0.72);
+}
+
+.intentHistory h3,
+.actions summary {
+  color: color-mix(in srgb, rgb(var(--codec-accent)) 66%, white);
+  font-size: clamp(0.68rem, 1.45cqi, 0.8rem);
+  font-weight: 600;
 }
 
 .intentHistory ol {
   display: grid;
-  min-width: 0;
-  gap: 0.18rem;
+  gap: 0.22rem;
+  margin-top: 0.2rem;
 }
-
 .intentHistory li {
   min-width: 0;
-  opacity: 1;
 }
-
-.intentHistory li[data-depth="2"] {
-  opacity: 0.74;
-}
-
-.intentHistory li[data-depth="3"] {
-  opacity: 0.56;
-}
-
-.intentLine,
-.intentEmpty {
-  display: block;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  overflow: hidden;
-  font-family: var(--font-geist-mono), ui-monospace, monospace;
-  font-size: 0.58rem;
-  line-height: 1.35;
-  white-space: nowrap;
-  color: rgb(228 228 231);
-}
-
 .intentLine {
-  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 1.1rem), transparent 100%);
-  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 1.1rem), transparent 100%);
-}
-
-.intentEmpty {
-  opacity: 0.72;
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 1.4;
+  font-size: clamp(0.73rem, 1.6cqi, 0.9rem);
+  color: rgb(212 212 221);
 }
 
 .focusText {
   min-width: 0;
   flex: 1 1 100%;
   overflow-wrap: anywhere;
-  white-space: normal;
 }
 
 .actionTrail {
   display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-top: 0.75rem;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-top: 0.35rem;
 }
-
 .actionIcon {
-  display: grid;
-  width: 1.8rem;
-  height: 1.8rem;
-  place-items: center;
-  border: 1px solid rgb(var(--codec-accent) / 0.34);
-  border-radius: 0.48rem;
-  color: rgb(var(--codec-accent));
-  background: rgb(var(--codec-accent) / 0.08);
-  box-shadow: inset 0 0 12px rgb(var(--codec-accent) / 0.06);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.75rem;
+}
+.actions summary {
+  cursor: pointer;
 }
 
-.actionTrailLive .actionIcon {
-  border-color: rgb(var(--codec-accent) / 0.52);
-}
-
-/* Sparse desktop grids deliberately let cards consume the available stage.
- * Scale their information density from the card itself, not the viewport, so
- * a roomy two-card layout reads like a command display while 4-up grids and
- * the separate mobile composition retain their compact proportions. */
-@container codec-card (min-width: 46rem) {
+@container codec-card (max-width: 32rem) {
   .portraitColumn {
-    padding: clamp(0.8rem, 1.15cqi, 1.1rem) 0 clamp(0.8rem, 1.15cqi, 1.1rem)
-      clamp(0.8rem, 1.15cqi, 1.1rem);
+    padding: 0.5rem 0 0.5rem 0.5rem;
   }
-
   .panelBody {
-    padding: clamp(1.05rem, 1.65cqi, 1.55rem);
+    padding: 0.6rem;
   }
+  .cardUtilities {
+    gap: 0.15rem;
+  }
+  .cardHeading {
+    flex-wrap: wrap;
+  }
+  .durationStrip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .runtimeField {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 0.3rem;
+  }
+}
 
+@container codec-card (min-width: 46rem) {
   .panelName {
     font-size: clamp(1.2rem, 2cqi, 1.75rem);
   }
@@ -1787,25 +1612,6 @@
 
   .contextGaugeCaption {
     font-size: clamp(0.48rem, 0.62cqi, 0.56rem);
-  }
-
-  .runtimeStrip {
-    gap: clamp(0.3rem, 0.48cqi, 0.46rem);
-    margin-top: clamp(0.62rem, 0.9cqi, 0.84rem);
-  }
-
-  .runtimeField {
-    gap: clamp(0.08rem, 0.14cqi, 0.13rem);
-    padding: clamp(0.34rem, 0.55cqi, 0.5rem) clamp(0.36rem, 0.62cqi, 0.56rem);
-    border-radius: clamp(0.4rem, 0.58cqi, 0.55rem);
-  }
-
-  .runtimeLabel {
-    font-size: clamp(0.5rem, 0.68cqi, 0.63rem);
-  }
-
-  .runtimeValue {
-    font-size: clamp(0.58rem, 0.78cqi, 0.72rem);
   }
 
   .panelBody [data-codec-focus] {
@@ -1895,22 +1701,6 @@
     font-size: clamp(0.57rem, 0.74cqi, 0.68rem);
   }
 
-  .intentHistory {
-    margin-top: clamp(0.7rem, 0.95cqi, 0.88rem);
-    border-radius: clamp(0.55rem, 0.72cqi, 0.68rem);
-    padding: clamp(0.48rem, 0.68cqi, 0.64rem) clamp(0.58rem, 0.82cqi, 0.76rem);
-  }
-
-  .intentHistory ol {
-    gap: clamp(0.18rem, 0.28cqi, 0.26rem);
-  }
-
-  .intentLine,
-  .intentEmpty {
-    font-size: clamp(0.63rem, 0.84cqi, 0.76rem);
-    line-height: 1.42;
-  }
-
   .statusRail {
     gap: clamp(0.5rem, 0.7cqi, 0.65rem);
     margin-top: clamp(0.9rem, 1.2cqi, 1.1rem);
@@ -1926,137 +1716,19 @@
     width: clamp(0.7rem, 0.92cqi, 0.84rem);
     height: clamp(0.7rem, 0.92cqi, 0.84rem);
   }
-
-  .actionTrail {
-    gap: clamp(0.5rem, 0.72cqi, 0.66rem);
-    margin-top: clamp(0.78rem, 1.05cqi, 0.96rem);
-  }
-
-  .actionIcon {
-    width: clamp(1.95rem, 2.75cqi, 2.5rem);
-    height: clamp(1.95rem, 2.75cqi, 2.5rem);
-    border-radius: clamp(0.48rem, 0.65cqi, 0.6rem);
-  }
-
-  .actionIcon svg {
-    width: clamp(0.95rem, 1.3cqi, 1.2rem);
-    height: clamp(0.95rem, 1.3cqi, 1.2rem);
-  }
-
-  .portraitReadout {
-    left: clamp(1rem, 1.5cqi, 1.4rem);
-    right: clamp(0.25rem, 0.5cqi, 0.45rem);
-    bottom: clamp(1rem, 1.45cqi, 1.35rem);
-    gap: clamp(0.2rem, 0.32cqi, 0.3rem) clamp(0.55rem, 0.8cqi, 0.72rem);
-    padding: clamp(0.45rem, 0.65cqi, 0.6rem) clamp(0.58rem, 0.84cqi, 0.78rem)
-      clamp(0.5rem, 0.72cqi, 0.68rem) clamp(0.72rem, 1cqi, 0.92rem);
-    font-size: clamp(0.55rem, 0.73cqi, 0.67rem);
-  }
-
-  .portraitReadoutHeader {
-    gap: clamp(0.32rem, 0.45cqi, 0.42rem);
-    padding-bottom: clamp(0.27rem, 0.4cqi, 0.37rem);
-  }
-
-  .portraitReadoutBeacon {
-    width: clamp(0.38rem, 0.52cqi, 0.48rem);
-    height: clamp(0.38rem, 0.52cqi, 0.48rem);
-  }
-
-  .portraitReadoutKicker,
-  .portraitReadoutPresence {
-    font-size: clamp(0.45rem, 0.59cqi, 0.54rem);
-  }
-
-  .portraitReadoutExpression {
-    font-size: clamp(0.7rem, 0.94cqi, 0.86rem);
-  }
-
-  .portraitReadoutActivityLabel {
-    font-size: clamp(0.42rem, 0.54cqi, 0.5rem);
-  }
-
-  .portraitReadoutActivityValue {
-    font-size: clamp(0.52rem, 0.68cqi, 0.62rem);
-  }
-
-  .portraitReadoutMeter {
-    height: clamp(0.8rem, 1.08cqi, 1rem);
-    gap: clamp(0.12rem, 0.17cqi, 0.16rem);
-  }
-
-  .portraitReadoutMeter i {
-    width: clamp(0.16rem, 0.23cqi, 0.21rem);
-  }
 }
 
 @container codec-card (min-width: 58rem) {
   .panelBody {
-    padding: 1.55rem;
+    padding: 1.2rem;
   }
-
   .panelName {
-    font-size: 1.75rem;
+    font-size: 1.65rem;
   }
-
-  .panelBody [data-codec-task] {
-    font-size: 1rem;
-  }
-
-  .runtimeField {
-    padding: 0.5rem 0.56rem;
-  }
-
-  .runtimeLabel {
-    font-size: 0.63rem;
-  }
-
-  .runtimeValue {
-    font-size: 0.72rem;
-  }
-
-  .panelBody [data-codec-focus] {
-    font-size: 0.95rem;
-  }
-
+  .panelBody [data-codec-task],
+  .panelBody [data-codec-focus],
   .operationCue {
-    min-height: 4.6rem;
     font-size: 1rem;
-  }
-
-  .operationState {
-    font-size: 0.82rem;
-  }
-
-  .intentLine,
-  .intentEmpty {
-    font-size: 0.76rem;
-  }
-
-  .statusRail [data-slot="badge"] {
-    font-size: 0.82rem;
-  }
-
-  .actionIcon {
-    width: 2.5rem;
-    height: 2.5rem;
-  }
-
-  .portraitReadoutKicker,
-  .portraitReadoutPresence {
-    font-size: 0.54rem;
-  }
-
-  .portraitReadoutExpression {
-    font-size: 0.86rem;
-  }
-
-  .portraitReadoutActivityLabel {
-    font-size: 0.5rem;
-  }
-
-  .portraitReadoutActivityValue {
-    font-size: 0.62rem;
   }
 }
 
@@ -2134,332 +1806,46 @@
   }
 }
 
-/* A ping keeps both endpoints unmistakable for the whole trip. The labels are
- * the static/reduced-motion equivalent; motion only adds charge and impact. */
+/* The same sender and recipient labels stay legible with motion disabled. */
 .pingIdle {
   outline: 2px solid transparent;
-  outline-offset: 2px;
-  transition:
-    outline-color 1.8s ease-out,
-    box-shadow 1.8s ease-out;
+  transition: outline-color 220ms ease-out;
 }
-
 .pingSource,
 .pingDestination {
-  outline-offset: 5px;
+  outline: 1px solid rgb(103 232 249);
+  outline-offset: 1px;
 }
-
-.pingSource {
-  outline: 3px solid rgb(250 204 21 / 0.88);
-  box-shadow:
-    0 0 0 1px rgb(255 255 255 / 0.22),
-    0 0 30px 8px rgb(250 204 21 / 0.28),
-    0 20px 60px rgb(0 0 0 / 0.42),
-    inset 0 0 28px rgb(250 204 21 / 0.07);
-}
-
-.pingDestination {
-  outline: 3px solid rgb(103 232 249 / 0.9);
-  box-shadow:
-    0 0 0 1px rgb(255 255 255 / 0.22),
-    0 0 32px 8px rgb(56 189 248 / 0.32),
-    0 20px 60px rgb(0 0 0 / 0.42),
-    inset 0 0 30px rgb(56 189 248 / 0.08);
-}
-
 .pingDestinationImpact {
-  outline-color: rgb(255 255 255 / 1);
-  box-shadow:
-    0 0 0 7px rgb(165 243 252 / 0.48),
-    0 0 48px 16px rgb(56 189 248 / 0.56),
-    0 20px 60px rgb(0 0 0 / 0.42),
-    inset 0 0 38px rgb(165 243 252 / 0.16);
+  outline-width: 2px;
 }
-
 .pingEndpointCue {
   position: absolute;
-  z-index: 24;
-  top: 0.72rem;
-  left: 0.72rem;
-  display: inline-flex;
-  max-width: calc(100% - 1.44rem);
+  z-index: 6;
+  inset: 0.65rem auto auto 0.65rem;
+  display: flex;
   align-items: center;
-  gap: 0.36rem;
-  padding: 0.38rem 0.58rem;
-  border: 1px solid rgb(255 255 255 / 0.72);
-  border-radius: 999px;
-  font-family: var(--font-mono), monospace;
-  font-size: 0.76rem;
-  font-weight: 850;
-  letter-spacing: 0.055em;
-  line-height: 1;
-  text-transform: uppercase;
-  white-space: nowrap;
-  backdrop-filter: blur(12px);
-  box-shadow: 0 8px 28px rgb(0 0 0 / 0.5);
+  gap: 0.38rem;
+  max-width: calc(100% - 1.3rem);
+  padding: 0.38rem 0.6rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border: 1px solid currentColor;
+  border-radius: 0.45rem;
+  background: rgb(8 13 22 / 0.97);
+  box-shadow: 0 3px 12px rgb(0 0 0 / 0.45);
+  pointer-events: none;
 }
-
 .pingEndpointCue svg {
-  width: 0.82rem;
-  height: 0.82rem;
-  flex: 0 0 auto;
+  width: 1rem;
+  height: 1rem;
+  flex: none;
 }
-
-.pingEndpointCue > :last-child {
-  overflow: hidden;
-  max-width: 8rem;
-  text-overflow: ellipsis;
-}
-
 .pingEndpointSource {
-  color: rgb(254 249 195);
-  background: rgb(66 50 4 / 0.94);
-  box-shadow:
-    0 0 0 2px rgb(250 204 21 / 0.34),
-    0 8px 30px rgb(250 204 21 / 0.28);
+  color: rgb(165 243 252);
 }
-
 .pingEndpointDestination {
-  color: rgb(236 254 255);
-  background: rgb(8 47 73 / 0.95);
-  box-shadow:
-    0 0 0 2px rgb(103 232 249 / 0.36),
-    0 8px 30px rgb(56 189 248 / 0.34);
-}
-
-.effectEndpointEnergy {
-  color: rgb(236 254 255);
-  background: rgb(8 47 73 / 0.95);
-  box-shadow:
-    0 0 0 2px rgb(34 211 238 / 0.38),
-    0 8px 30px rgb(168 85 247 / 0.3);
-}
-
-.effectEndpointPowerUp {
-  color: rgb(254 249 195);
-  background: rgb(66 32 6 / 0.95);
-  box-shadow:
-    0 0 0 2px rgb(250 204 21 / 0.42),
-    0 8px 30px rgb(249 115 22 / 0.32);
-}
-
-.effectEndpointHealing {
-  color: rgb(236 253 245);
-  background: rgb(6 78 59 / 0.95);
-  box-shadow:
-    0 0 0 2px rgb(52 211 153 / 0.42),
-    0 8px 30px rgb(16 185 129 / 0.32);
-}
-
-.effectEnergy,
-.effectPowerUp,
-.effectHealing {
-  outline-offset: 5px;
-}
-
-.effectEnergy {
-  outline: 3px solid rgb(34 211 238 / 0.82);
-  box-shadow:
-    0 0 0 4px rgb(168 85 247 / 0.16),
-    0 0 52px 14px rgb(34 211 238 / 0.3),
-    0 20px 60px rgb(0 0 0 / 0.42),
-    inset 0 0 42px rgb(34 211 238 / 0.09);
-}
-
-.effectPowerUp {
-  outline: 4px solid rgb(250 204 21 / 0.92);
-  box-shadow:
-    0 0 0 7px rgb(249 115 22 / 0.2),
-    0 0 66px 18px rgb(250 204 21 / 0.42),
-    0 20px 60px rgb(0 0 0 / 0.42),
-    inset 0 0 48px rgb(250 204 21 / 0.13);
-}
-
-.effectHealing {
-  outline: 4px solid rgb(52 211 153 / 0.92);
-  box-shadow:
-    0 0 0 8px rgb(16 185 129 / 0.2),
-    0 0 68px 20px rgb(52 211 153 / 0.42),
-    0 20px 60px rgb(0 0 0 / 0.42),
-    inset 0 0 52px rgb(52 211 153 / 0.14);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .pingSource {
-    animation: codec-ping-source 5.2s ease-out both;
-  }
-
-  .pingDestination {
-    animation: codec-ping-destination-wait 5.2s ease-in-out both;
-  }
-
-  .pingDestinationImpact {
-    animation: codec-ping-destination-impact 1.1s cubic-bezier(0.12, 0.82, 0.18, 1) both;
-  }
-
-  .pingEndpointSource svg {
-    animation: codec-ping-icon-charge 0.9s ease-in-out infinite alternate;
-  }
-
-  .pingEndpointDestination svg {
-    animation: codec-ping-icon-receive 1.2s ease-in-out infinite;
-  }
-
-  .effectEnergy {
-    animation: codec-effect-energy-card 2.1s ease-out both;
-  }
-
-  .effectPowerUp {
-    animation: codec-effect-power-card 2.8s cubic-bezier(0.16, 0.8, 0.2, 1) both;
-  }
-
-  .effectHealing {
-    animation: codec-effect-healing-card 3s ease-out both;
-  }
-
-  @keyframes codec-ping-source {
-    0% {
-      outline-color: rgb(250 204 21 / 0);
-      box-shadow:
-        0 0 0 0 rgb(250 204 21 / 0),
-        0 0 0 0 rgb(250 204 21 / 0),
-        0 20px 60px rgb(0 0 0 / 0.36),
-        inset 0 1px 0 rgb(255 255 255 / 0.06);
-    }
-    10%,
-    24% {
-      outline-color: rgb(254 240 138 / 1);
-      box-shadow:
-        0 0 0 6px rgb(250 204 21 / 0.28),
-        0 0 42px 12px rgb(250 204 21 / 0.42),
-        0 20px 60px rgb(0 0 0 / 0.36),
-        inset 0 0 32px rgb(250 204 21 / 0.12);
-    }
-    100% {
-      outline-color: rgb(250 204 21 / 0.22);
-      box-shadow:
-        0 0 0 12px rgb(250 204 21 / 0),
-        0 0 18px 4px rgb(250 204 21 / 0.09),
-        0 20px 60px rgb(0 0 0 / 0.36),
-        inset 0 1px 0 rgb(255 255 255 / 0.06);
-    }
-  }
-
-  @keyframes codec-ping-destination-wait {
-    0%,
-    100% {
-      outline-color: rgb(103 232 249 / 0.48);
-      box-shadow:
-        0 0 0 2px rgb(103 232 249 / 0.12),
-        0 0 26px 6px rgb(56 189 248 / 0.2),
-        0 20px 60px rgb(0 0 0 / 0.42),
-        inset 0 0 28px rgb(56 189 248 / 0.06);
-    }
-    50% {
-      outline-color: rgb(165 243 252 / 1);
-      box-shadow:
-        0 0 0 5px rgb(103 232 249 / 0.26),
-        0 0 38px 10px rgb(56 189 248 / 0.4),
-        0 20px 60px rgb(0 0 0 / 0.42),
-        inset 0 0 30px rgb(56 189 248 / 0.12);
-    }
-  }
-
-  @keyframes codec-ping-destination-impact {
-    0% {
-      outline-color: rgb(103 232 249 / 0.7);
-      transform: scale(1);
-    }
-    16% {
-      outline-color: white;
-      transform: scale(1.015);
-      box-shadow:
-        0 0 0 11px rgb(165 243 252 / 0.52),
-        0 0 64px 22px rgb(56 189 248 / 0.64),
-        0 20px 60px rgb(0 0 0 / 0.42),
-        inset 0 0 46px rgb(255 255 255 / 0.24);
-    }
-    42% {
-      transform: scale(0.995);
-    }
-    100% {
-      outline-color: rgb(103 232 249 / 0.7);
-      transform: scale(1);
-      box-shadow:
-        0 0 0 10px rgb(165 243 252 / 0),
-        0 0 32px 8px rgb(56 189 248 / 0.24),
-        0 20px 60px rgb(0 0 0 / 0.42),
-        inset 0 0 30px rgb(56 189 248 / 0.08);
-    }
-  }
-
-  @keyframes codec-ping-icon-charge {
-    from {
-      transform: scale(0.86);
-      opacity: 0.66;
-    }
-    to {
-      transform: scale(1.16);
-      opacity: 1;
-    }
-  }
-
-  @keyframes codec-ping-icon-receive {
-    0%,
-    100% {
-      transform: scale(0.9);
-      opacity: 0.62;
-    }
-    50% {
-      transform: scale(1.14);
-      opacity: 1;
-    }
-  }
-
-  @keyframes codec-effect-energy-card {
-    0% {
-      outline-color: rgb(34 211 238 / 0);
-      filter: brightness(1);
-    }
-    24% {
-      outline-color: rgb(165 243 252 / 1);
-      filter: brightness(1.12);
-    }
-    100% {
-      outline-color: rgb(34 211 238 / 0.2);
-      filter: brightness(1);
-    }
-  }
-
-  @keyframes codec-effect-power-card {
-    0% {
-      outline-color: rgb(250 204 21 / 0);
-      transform: translateY(4px) scale(0.99);
-    }
-    28% {
-      outline-color: rgb(254 240 138 / 1);
-      transform: translateY(-2px) scale(1.012);
-    }
-    100% {
-      outline-color: rgb(250 204 21 / 0.22);
-      transform: translateY(0) scale(1);
-    }
-  }
-
-  @keyframes codec-effect-healing-card {
-    0% {
-      outline-color: rgb(52 211 153 / 0);
-      filter: saturate(0.72);
-    }
-    32% {
-      outline-color: rgb(167 243 208 / 1);
-      filter: saturate(1.2) brightness(1.1);
-    }
-    100% {
-      outline-color: rgb(52 211 153 / 0.22);
-      filter: saturate(1);
-    }
-  }
+  color: rgb(167 243 208);
 }
 
 /* Completion is an expiring attention channel, so its burst is deliberately
@@ -2553,7 +1939,7 @@
 /* Output flow is a short evidence-backed pulse. Reduced-motion readers keep
  * the same static label and color without animation. */
 .outputFlow {
-  color: rgb(2 132 199);
+  color: rgb(125 211 252);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -2573,11 +1959,6 @@
 
   .operationCueLive::after {
     animation: codec-operation-scan 1.8s ease-in-out infinite;
-  }
-
-  .actionTrailLive .actionIcon {
-    animation: codec-action-sequence 3.4s ease-in-out infinite;
-    animation-delay: calc(var(--trail-index) * 180ms);
   }
 
   .completionBurst {
@@ -2629,19 +2010,6 @@
     50% {
       opacity: 0.9;
       transform: scaleX(1);
-    }
-  }
-
-  @keyframes codec-action-sequence {
-    0%,
-    34%,
-    100% {
-      box-shadow: inset 0 0 12px rgb(var(--codec-accent) / 0.06);
-    }
-    17% {
-      box-shadow:
-        0 0 15px rgb(var(--codec-accent) / 0.28),
-        inset 0 0 12px rgb(var(--codec-accent) / 0.16);
     }
   }
 
@@ -2952,20 +2320,18 @@
 }
 
 .mobileTask {
-  max-height: 2.92rem;
+  overflow-wrap: anywhere;
   overflow: hidden;
   color: rgb(228 228 231);
   font-size: 0.72rem;
   font-weight: 620;
   line-height: 1.35;
-  -webkit-mask-image: linear-gradient(180deg, #000 0, #000 calc(100% - 0.7rem), transparent 100%);
-  mask-image: linear-gradient(180deg, #000 0, #000 calc(100% - 0.7rem), transparent 100%);
 }
 
 .mobileCardDetails {
   display: grid;
   min-width: 0;
-  gap: 0.62rem;
+  gap: 0.42rem;
   padding: 0.72rem 0.82rem 0.84rem;
 }
 
@@ -2992,10 +2358,6 @@
   .codecArena {
     display: block;
     min-height: 0;
-  }
-
-  .sceneStatusBar {
-    grid-template-columns: minmax(0, 1fr) auto;
   }
 
   .headerTitleRow {
@@ -3113,7 +2475,7 @@
   }
 
   .sceneRail > * {
-    font-size: 0.57rem;
+    font-size: 0.74rem;
   }
 
   .replayBanner,
@@ -3152,35 +2514,6 @@
   .remoteFleet ul,
   .machineLanes {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .mobileCardSnapshot .runtimeStrip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    margin-top: 0;
-  }
-
-  .mobileCardSnapshot .focusBubble,
-  .mobileCardSnapshot .operationCue {
-    margin-top: 0;
-  }
-
-  .mobileCardSnapshot .focusBubble {
-    max-height: 3.35rem;
-    overflow: hidden;
-  }
-
-  .mobileCardSnapshot .operationCue {
-    min-height: 3.1rem;
-    padding: 0.4rem 0.48rem;
-    column-gap: 0.4rem;
-  }
-
-  .mobileCardSnapshot .operationLabel {
-    font-size: 0.67rem;
-  }
-
-  .mobileCardSnapshot .operationState {
-    font-size: 0.55rem;
   }
 
   .mobileCardDetails .intentHistory,

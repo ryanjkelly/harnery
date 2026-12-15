@@ -81,6 +81,15 @@ beforeEach(() => {
 });
 
 describe("applySuggestions", () => {
+  test("does not turn an idle agent's recent action into live work", () => {
+    writeSuggestions([GOOD]);
+    const idle = panel();
+    idle.activity.value = "idle";
+    expect(applySuggestions(scene([idle]), [], root)).toBe(0);
+    expect(idle.expression.value).toBe("neutral");
+    expect(idle.focus_bubble).toBeUndefined();
+  });
+
   test("fills neutral expression and missing bubble as inferred/low", () => {
     writeSuggestions([GOOD]);
     const s = scene([panel()]);
