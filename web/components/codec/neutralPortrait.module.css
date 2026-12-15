@@ -84,3 +84,20 @@
     opacity: 1;
   }
 }
+
+/* The stationary image already contains the full portrait. Keep just the
+   eyelids in the overlay on crowded walls and slow displays. */
+[data-codec-light] .plane {
+  filter: none;
+}
+[data-codec-light] .plane use {
+  display: none;
+}
+[data-codec-light] .plane [mask] {
+  mask: none;
+}
+[data-codec-light] .breath,
+[data-codec-light] .tilt {
+  animation: none;
+  clip-path: none;
+}

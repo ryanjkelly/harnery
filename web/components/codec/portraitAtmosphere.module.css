@@ -189,3 +189,13 @@
     }
   }
 }
+
+/* Preserve the operation symbols and short-lived event reactions. */
+[data-codec-light] .instrument[data-codec-atmosphere="idle"] {
+  display: none;
+}
+[data-codec-light] .sweep,
+[data-codec-light] .plate,
+[data-codec-light] .probe {
+  animation: none;
+}

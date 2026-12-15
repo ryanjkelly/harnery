@@ -1,12 +1,25 @@
 "use client";
 
 import { type RefObject, useEffect, useState } from "react";
+import { portraitBudget } from "./portraitBudget";
 
 const portraits = new Map<Element, { inView: boolean; notify: (visible: boolean) => void }>();
 let observer: IntersectionObserver | undefined;
 
+let light = false;
+const sample = portraitBudget((next) => {
+  light = next;
+  for (const node of portraits.keys()) node.toggleAttribute("data-codec-light", next);
+});
+
 function updateVisibility() {
-  for (const { inView, notify } of portraits.values()) notify(inView && !document.hidden);
+  let count = 0;
+  for (const { inView, notify } of portraits.values()) {
+    const visible = inView && !document.hidden;
+    if (visible) count++;
+    notify(visible);
+  }
+  sample(count);
 }
 
 /** One viewport observer and one tab listener serve the whole wall, including
@@ -24,17 +37,20 @@ export function usePortraitVisible(ref: RefObject<Element | null>): boolean {
             const portrait = portraits.get(target);
             if (!portrait) continue;
             portrait.inView = isIntersecting;
-            portrait.notify(isIntersecting && !document.hidden);
           }
+          updateVisibility();
         });
       }
     }
     portraits.set(node, { inView: !observer, notify: setVisible });
+    node.toggleAttribute("data-codec-light", light);
     if (observer) observer.observe(node);
-    else setVisible(!document.hidden);
+    else updateVisibility();
     return () => {
       observer?.unobserve(node);
+      const wasVisible = portraits.get(node)?.inView;
       portraits.delete(node);
+      if (wasVisible) updateVisibility();
       if (!portraits.size) {
         observer?.disconnect();
         observer = undefined;
