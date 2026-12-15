@@ -23,6 +23,8 @@ export interface LiveSignalControllerOptions {
   eventNames: () => string[];
   onEvent: (name: string, event: LiveSignalEvent) => void;
   onFallbackChange: () => void;
+  /** Called after every successful poll, changed or not. */
+  onPollAnswer?: () => void;
   onStatus: (status: LiveSignalStatus) => void;
 }
 
@@ -77,6 +79,7 @@ export function createLiveSignalController(
   const pollOnce = async () => {
     const version = await deps.fetchVersion(options.versionUrl);
     if (cancelled || version === undefined) return;
+    options.onPollAnswer?.();
     if (lastVersion === undefined) {
       lastVersion = version;
     } else if (version !== lastVersion) {

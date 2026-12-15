@@ -169,4 +169,28 @@ describe("live signal controller", () => {
     expect(h.sources[0]?.closed).toBe(true);
     controller.stop();
   });
+
+  test("reports every answered poll, but not a failed one", async () => {
+    const { deps, scheduler, sources, versions } = harness();
+    const changes: string[] = [];
+    let answers = 0;
+    const controller = createLiveSignalController(
+      { ...options([], changes), onPollAnswer: () => answers++ },
+      deps,
+    );
+    controller.start();
+    sources[0]?.onopen?.(new Event("open"));
+    scheduler.advance(5_000); // silent stream, so polling starts; no version yet
+    await Promise.resolve();
+    expect(answers).toBe(0);
+
+    versions.push("a", "a");
+    scheduler.advance(5_000);
+    await Promise.resolve();
+    scheduler.advance(5_000);
+    await Promise.resolve();
+    expect(answers).toBe(2);
+    expect(changes).toEqual([]);
+    controller.stop();
+  });
 });

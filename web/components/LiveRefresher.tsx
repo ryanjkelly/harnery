@@ -87,21 +87,23 @@ export function LiveRefresher() {
     return () => navigation.removeEventListener("navigate", onNavigate);
   }, [recovery]);
 
-  const { events, onChange } = useMemo(() => {
-    const onChange = () => {
-      recovery.serverAnswered();
-      schedulerRef.current?.request();
-    };
-    return {
-      events: { hello: recovery.serverAnswered, ping: recovery.serverAnswered, refresh: onChange },
-      onChange,
-    };
-  }, [recovery]);
+  const events = useMemo(
+    () => ({
+      hello: recovery.serverAnswered,
+      ping: recovery.serverAnswered,
+      refresh: () => {
+        recovery.serverAnswered();
+        schedulerRef.current?.request();
+      },
+    }),
+    [recovery],
+  );
 
   const status = useLiveSignal({
     streamUrl: "/api/stream",
     events,
-    onFallbackChange: onChange,
+    onFallbackChange: () => schedulerRef.current?.request(),
+    onPollAnswer: recovery.serverAnswered,
   });
 
   const isLive = status === "live";

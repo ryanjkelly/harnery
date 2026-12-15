@@ -28,6 +28,9 @@ export interface LiveSignalOptions {
    * for a server-rendered page, or a snapshot fetch for a streaming consumer).
    */
   onFallbackChange: () => void;
+  /** Called after every successful poll in fallback mode, whether or not
+   * anything changed: proof that the server is reachable. */
+  onPollAnswer?: () => void;
   /** Change-detection endpoint polled in fallback mode. */
   versionUrl?: string;
   /** No first event within this long after the stream opens → assume the
@@ -84,6 +87,8 @@ export function useLiveSignal(opts: LiveSignalOptions): LiveStatus {
   eventsRef.current = opts.events;
   const onFallbackRef = useRef(opts.onFallbackChange);
   onFallbackRef.current = opts.onFallbackChange;
+  const onPollAnswerRef = useRef(opts.onPollAnswer);
+  onPollAnswerRef.current = opts.onPollAnswer;
 
   const streamUrl = opts.streamUrl;
   const versionUrl = opts.versionUrl ?? DEFAULT_VERSION_URL;
@@ -108,6 +113,7 @@ export function useLiveSignal(opts: LiveSignalOptions): LiveStatus {
         eventNames: () => Object.keys(eventsRef.current),
         onEvent: (name, event) => eventsRef.current[name]?.(event as MessageEvent),
         onFallbackChange: () => onFallbackRef.current(),
+        onPollAnswer: () => onPollAnswerRef.current?.(),
         onStatus: setStatus,
       },
       {
