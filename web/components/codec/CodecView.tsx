@@ -960,7 +960,6 @@ function MobileCodecPanel({
         unknownPresence && styles.panelStale,
       )}
     >
-      {effect && <EffectEndpointCue effect={effect} />}
       <header className={styles.mobileCardHeader}>
         <div>
           <p className={styles.mobileCardOrdinal}>
@@ -1491,7 +1490,6 @@ const CodecPanel = memo(function CodecPanel({
         unknownPresence && styles.panelStale,
       )}
     >
-      {effect && <EffectEndpointCue effect={effect} />}
       <div className={styles.portraitColumn}>
         <PortraitSurface panel={panel} effect={effect} />
       </div>
@@ -1660,6 +1658,7 @@ function PortraitSurface({
     >
       <div data-codec-portrait-surface className={styles.portraitTooltipSurface}>
         <Portrait panel={panel} />
+        {effect && <EffectEndpointCue effect={effect} />}
         {effect && effect.kind !== "ping" && <CodecStatusArt effect={effect} />}
         <div
           data-codec-portrait-readout

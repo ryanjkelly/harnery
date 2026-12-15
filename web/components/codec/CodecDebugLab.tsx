@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { type CSSProperties, useCallback, useEffect, useMemo, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CodecScene } from "@/lib/codec/contracts";
 import {
   buildCodecDebugScene,
@@ -127,6 +127,20 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
       setEffectTarget(visibleAgents.find((agent) => agent.id !== effectFrom)?.id ?? first);
     }
   }, [effectFrom, effectKind, effectTarget, selectedId, visibleAgents, visibleIds]);
+
+  const stage = useRef<HTMLDivElement>(null);
+  // A phone can show just one portrait and its controls live above the deck.
+  // Move only on a deliberate preview request, never on a timer or a live event.
+  const revealTarget = () => {
+    const target = Array.from(
+      stage.current?.querySelectorAll<HTMLElement>("[data-codec-effect-anchor]") ?? [],
+    ).find(
+      (node) => node.dataset.codecEffectAnchor === effectTarget && node.getClientRects().length,
+    );
+    target
+      ?.querySelector("[data-codec-portrait-surface]")
+      ?.scrollIntoView({ behavior: "instant", block: "nearest", inline: "nearest" });
+  };
 
   // A selection change should never trigger an effect. Store only explicit
   // requests and keep IDs increasing across resets for runtime deduplication.
@@ -425,7 +439,10 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                   data-codec-trigger-effect
                   data-codec-trigger-ping={effectKind === "ping" ? "true" : undefined}
                   disabled={tour || effectDisabled}
-                  onClick={() => triggerEffect()}
+                  onClick={() => {
+                    revealTarget();
+                    triggerEffect();
+                  }}
                 >
                   Preview effect
                 </button>
@@ -435,6 +452,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                   disabled={!visibleIds.has(effectTarget)}
                   onClick={() => {
                     setAutoEffect(false);
+                    if (!tour) revealTarget();
                     setTour(!tour);
                   }}
                 >
@@ -652,7 +670,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
             data-simulated={simulatedViewport ? "true" : "false"}
             style={viewportStyle}
           >
-            <div className={codecStyles.codecStage} data-codec-debug-stage>
+            <div ref={stage} className={codecStyles.codecStage} data-codec-debug-stage>
               <CodecView
                 initialScene={scene}
                 mode="debug"

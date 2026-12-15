@@ -1767,11 +1767,13 @@
 .pingEndpointCue {
   position: absolute;
   z-index: 6;
-  inset: 0.95rem auto auto 1rem;
+  inset: 0.3rem auto auto 0.3rem;
   display: flex;
   align-items: center;
   gap: 0.38rem;
-  max-width: calc(100% - 2rem);
+  max-width: calc(100% - 0.6rem);
+  line-height: 1.18;
+  overflow-wrap: anywhere;
   padding: 0.42rem 0.72rem;
   font-size: 0.8rem;
   font-weight: 640;
@@ -2197,8 +2199,20 @@
     inset 0 1px 0 rgb(255 255 255 / 0.06);
 }
 
-.mobileCodecCard .pingEndpointCue {
-  top: 4.7rem;
+@container (max-width: 205px) {
+  .pingEndpointCue {
+    border-radius: 0.65rem;
+    padding: 0.32rem 0.4rem;
+    gap: 0.28rem;
+    font-size: 0.73rem;
+  }
+  .pingEndpointCue svg {
+    width: 0.86rem;
+    height: 0.86rem;
+  }
+  .pingEndpointCue[data-effect-kind="ping"] {
+    flex-wrap: wrap;
+  }
 }
 
 .mobileCodecCard::before {
