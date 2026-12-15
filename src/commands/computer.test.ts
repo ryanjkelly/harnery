@@ -420,7 +420,7 @@ function fakeGuard(
   opts: {
     refuse?: (call: BrowserCall) => GuardDecision | undefined;
     observeThrows?: boolean;
-    work?: { sessions: string[]; windows: WindowRef[] };
+    work?: { sessions: string[]; windows: (WindowRef & { holds_tabs?: boolean })[] };
     list?: GuardWindow[];
     /** The driver is recorded as attached; reported idle once this owner's work is cleared. */
     attached?: boolean;
@@ -435,7 +435,7 @@ function fakeGuard(
       observation: BrowserObservation;
       personWindow?: boolean;
     }[],
-    recorded: [] as (WindowRef & { session: string })[],
+    recorded: [] as (WindowRef & { session: string; holds_tabs?: boolean })[],
     cleared: 0,
     forgot: 0,
     ops: [] as string[],
@@ -458,7 +458,7 @@ function fakeGuard(
       log.observed.push({ call, observation, personWindow: o?.personWindow });
     },
     work: () => {
-      const recorded = log.recorded.map((w) => ({ pid: w.pid, window_id: w.window_id }));
+      const recorded = log.recorded.map(({ session: _session, ...window }) => window);
       return {
         sessions: [...new Set([...work.sessions, ...log.recorded.map((w) => w.session)])],
         windows: [...work.windows, ...recorded],
@@ -2649,8 +2649,8 @@ describe("computer with a background-tab driver (ADR 0276)", () => {
       ...quiet,
     });
     expect(cap.exitCode()).toBe(0);
-    // Initial acquire plus post-daemon-start refresh before the call.
-    expect(leaseApi.acquired).toHaveLength(2);
+    // One acquire: the driver's server starts before the lease is taken.
+    expect(leaseApi.acquired).toHaveLength(1);
     expect(released).toBe(1);
   });
 
@@ -2690,6 +2690,174 @@ describe("computer with a background-tab driver (ADR 0276)", () => {
       const cap = await run(argv, { driver, config: attachOn });
       expect(driver.ended).toEqual(["agent-Me"]);
       expect(cap.text.join("\n")).toContain("Closed 1 tab for agent-Me.");
+    }
+  });
+});
+
+describe("an agent's own window for its first tab (ADR 0298)", () => {
+  const attachOn = () => cfg("on", { browser_attach: true });
+  const quiet = { personIdleMs: () => 60_000, sleep: async () => {}, now: () => NOW };
+
+  const own = { pid: 700, window_id: 55, holds_tabs: true };
+
+  /** A background-tab driver and a desktop driver that opens, places, shows and closes windows. */
+  function pair(opts: { openFails?: boolean; firstTab?: boolean; callExit?: number } = {}) {
+    const order: string[] = [];
+    const opened: unknown[] = [];
+    const frames: Partial<Rect>[] = [];
+    const shown: unknown[][] = [];
+    const tabs = fakeDriver({ id: "tabs" });
+    (tabs as { usesDesktop?: boolean }).usesDesktop = false;
+    tabs.attachesPersonBrowser = () => true;
+    tabs.takesForeground = () => opts.firstTab !== false;
+    tabs.opensFirstTab = () => (opts.firstTab === false ? undefined : { profile: "Profile 4" });
+    tabs.tabToShow = (tool, _stdout, firstTab) =>
+      firstTab ? 0 : tool === "switch" ? 1 : undefined;
+    tabs.endAgentWork = () => {
+      order.push("close tabs");
+      return ["Closed 1 tab."];
+    };
+    const call = tabs.call;
+    tabs.call = (host, tool, args) => {
+      order.push("call");
+      const result = call(host, tool, args);
+      return opts.callExit ? { ...result, exitCode: opts.callExit } : result;
+    };
+    const desk = fakeDriver({ id: "desk" });
+    desk.frontWindow = () => 900;
+    desk.openBrowserWindow = async (_host, o) => {
+      order.push("open");
+      opened.push(o);
+      if (opts.openFails) throw new Error("no browser is open");
+      return { pid: 700, window_id: 55 };
+    };
+    desk.setWindowFrame = (_host, _window, frame) => {
+      if (frame.width !== undefined) order.push("place");
+      frames.push(frame);
+      return { x: 0, y: 0, width: 1600, height: 1000, ...frame };
+    };
+    desk.showTab = (_host, window, session, index, options) => {
+      order.push("show");
+      shown.push([window.window_id, session, index, options]);
+      return true;
+    };
+    desk.closeWindow = () => {
+      order.push("close window");
+      return true;
+    };
+    desk.browserCalls = () => [];
+    return { tabs, desk, drivers: [tabs, desk], order, opened, frames, shown };
+  }
+
+  test("opens and places a window, then calls, then shows the tab and gives the front back", async () => {
+    const p = pair();
+    const guard = fakeGuard();
+    const cap = await run(["call", "browser_navigate", "{}"], {
+      drivers: p.drivers,
+      browserGuard: () => guard,
+      config: attachOn,
+      ...quiet,
+    });
+    expect(cap.exitCode()).toBe(0);
+    expect(p.order).toEqual(["open", "place", "call", "show"]);
+    expect(p.opened).toEqual([{ profile: "Profile 4" }]);
+    // A page needs room: never the smallest size the cua route starts from.
+    expect(p.frames[0]).toMatchObject({ width: 1600, height: 1000 });
+    expect(p.shown).toEqual([[55, "agent-Me", 0, { returnTo: 900, opened: true }]]);
+    expect(guard.log.recorded).toEqual([
+      { pid: 700, window_id: 55, session: "agent-Me", holds_tabs: true },
+    ]);
+  });
+
+  test("a later call opens nothing and shows a tab only when the current one changed", async () => {
+    const p = pair({ firstTab: false });
+    const guard = fakeGuard({ work: { sessions: [], windows: [own] } });
+    const over = { drivers: p.drivers, browserGuard: () => guard, config: attachOn, ...quiet };
+    await run(["call", "browser_snapshot", "{}"], over);
+    expect(p.order).toEqual(["call"]);
+    await run(["call", "switch", "{}"], over);
+    expect(p.order).toEqual(["call", "call", "show"]);
+    expect(p.shown).toEqual([[55, "agent-Me", 1, {}]]);
+  });
+
+  test("a click that may open a tab gives the front back, unless the person is in the window", async () => {
+    for (const [front, options] of [
+      [900, { returnTo: 900 }],
+      [55, {}],
+    ] as const) {
+      const p = pair({ firstTab: false });
+      p.tabs.mayOpenTab = (tool) => tool === "switch";
+      p.desk.frontWindow = () => front;
+      await run(["call", "switch", "{}"], {
+        drivers: p.drivers,
+        browserGuard: () => fakeGuard({ work: { sessions: [], windows: [own] } }),
+        config: attachOn,
+        ...quiet,
+      });
+      expect(p.shown).toEqual([[55, "agent-Me", 1, options]]);
+    }
+  });
+
+  test("never shows a tab for an agent without a window of its own", async () => {
+    const p = pair({ firstTab: false });
+    await run(["call", "switch", "{}"], {
+      drivers: p.drivers,
+      browserGuard: () => fakeGuard(),
+      config: attachOn,
+      ...quiet,
+    });
+    expect(p.order).toEqual(["call"]);
+  });
+
+  test("still makes the call, and says where the tab went, when no window opens", async () => {
+    const p = pair({ openFails: true });
+    const cap = await run(["call", "browser_navigate", "{}"], {
+      drivers: p.drivers,
+      browserGuard: () => fakeGuard(),
+      config: attachOn,
+      ...quiet,
+    });
+    expect(cap.exitCode()).toBe(0);
+    expect(p.order).toEqual(["open", "call"]);
+    expect(cap.stderr.join("")).toContain("the person used last");
+    expect(cap.stderr.join("")).toContain("no browser is open");
+  });
+
+  test("gives the front back even when the first call fails", async () => {
+    const p = pair({ callExit: 1 });
+    await run(["call", "browser_navigate", "{}"], {
+      drivers: p.drivers,
+      browserGuard: () => fakeGuard(),
+      config: attachOn,
+      ...quiet,
+    });
+    expect(p.order).toEqual(["open", "place", "call", "show"]);
+  });
+
+  test("cleanup closes the agent's tabs before its window", async () => {
+    for (const argv of [["done"], ["lease", "release"], ["browser", "close"]]) {
+      const p = pair();
+      p.desk.tabCount = () => 1;
+      await run(argv, {
+        drivers: p.drivers,
+        browserGuard: () => fakeGuard({ work: { sessions: [], windows: [own] } }),
+        config: attachOn,
+      });
+      expect(p.order).toEqual(["close tabs", "close window"]);
+    }
+  });
+
+  test("cleanup leaves the window open when another tab is in it or it cannot be read", async () => {
+    for (const count of [2, undefined]) {
+      const p = pair();
+      p.desk.tabCount = () => count;
+      const cap = await run(["done"], {
+        drivers: p.drivers,
+        browserGuard: () => fakeGuard({ work: { sessions: [], windows: [own] } }),
+        config: attachOn,
+      });
+      expect(p.order).toEqual(["close tabs"]);
+      expect(cap.text.join("\n")).toContain("may hold a tab the person opened");
     }
   });
 });

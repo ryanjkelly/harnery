@@ -177,11 +177,16 @@ export interface PlaywrightDeps {
   pickPort?: () => number;
 }
 
+/** How many visited addresses a session keeps. */
+const VISITED_LIMIT = 200;
+
 /** One agent's MCP session, kept between `call` processes. */
 export interface PlaywrightSession {
   sid: string;
   /** The agent typed since its last snapshot. */
   typed?: boolean;
+  /** Addresses the agent's own calls left a tab at, newest last (ADR 0298). */
+  visited?: string[];
   started_at: string;
 }
 
@@ -275,6 +280,39 @@ export function parseTabIndexes(text: string): number[] {
     if (match) indexes.push(Number(match[1]));
   }
   return indexes;
+}
+
+/** Each tab of a `browser_tabs` result with its address. */
+export function parseTabs(text: string): { index: number; current: boolean; url: string }[] {
+  const tabs: { index: number; current: boolean; url: string }[] = [];
+  for (const line of text.split("\n")) {
+    const match = /^\s*-\s*(\d+):\s*(\(current\))?.*\]\((.*)\)\s*$/.exec(line);
+    if (match)
+      tabs.push({ index: Number(match[1]), current: match[2] !== undefined, url: match[3] ?? "" });
+  }
+  return tabs;
+}
+
+/**
+ * The address one call left the agent's tab at. Listing or closing tabs is not
+ * a visit: after a close, the current tab can be one the person opened.
+ */
+export function visitedAddress(
+  tool: string,
+  args: Record<string, unknown>,
+  text: string,
+): string | undefined {
+  if (tool === "browser_tabs")
+    return args.action === "new" || args.action === "select"
+      ? parseTabs(text).find((tab) => tab.current)?.url
+      : undefined;
+  return /^- Page URL: (\S+)/m.exec(text)?.[1];
+}
+
+/** The index a `browser_tabs` result marks as current, if any. */
+export function parseCurrentTab(text: string): number | undefined {
+  const match = /^\s*-\s*(\d+):\s*\(current\)/m.exec(text);
+  return match ? Number(match[1]) : undefined;
 }
 
 /** The text an agent reads from one tool result: text blocks, with images described. */
@@ -898,6 +936,18 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
         updateSession(host, label, (s) => (s ? { ...s, typed: false } : s));
     }
     const text = renderToolResult(result);
+    const address = visitedAddress(tool, args, text);
+    if (address !== undefined)
+      updateSession(host, label, (s) =>
+        s
+          ? {
+              ...s,
+              visited: [...(s.visited ?? []).filter((v) => v !== address), address].slice(
+                -VISITED_LIMIT,
+              ),
+            }
+          : s,
+      );
     return {
       exitCode: failed ? 1 : 0,
       stdout: text.endsWith("\n") ? text : `${text}\n`,
@@ -976,10 +1026,18 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
         return [];
       }
       let closed = 0;
+      let kept = 0;
       try {
         const listed = callTool(host, label, "browser_tabs", { action: "list" });
-        const indexes = parseTabIndexes(renderToolResult(listed.result)).sort((a, b) => b - a);
-        for (const index of indexes) {
+        const tabs = parseTabs(renderToolResult(listed.result)).sort((a, b) => b.index - a.index);
+        // The extension also claims a tab the person opens from the agent's
+        // window. One the agent never worked in is treated as theirs.
+        const own = new Set(["about:blank", ...(session.visited ?? [])]);
+        for (const { index, url } of tabs) {
+          if (!own.has(url)) {
+            kept++;
+            continue;
+          }
           const r = callTool(host, label, "browser_tabs", { action: "close", index });
           if (r.result && (r.result as { isError?: boolean }).isError !== true) closed++;
         }
@@ -994,22 +1052,53 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
       updateSession(host, label, () => undefined);
       return [
         `Closed ${closed} Playwright tab${closed === 1 ? "" : "s"} and ended the Playwright session for ${label}.`,
+        ...(kept > 0
+          ? [
+              `Left ${kept} tab${kept === 1 ? "" : "s"} open that you never worked in; the person may have opened ${kept === 1 ? "it" : "them"}, so tell them.`,
+            ]
+          : []),
       ];
     } catch {
       return [];
     }
   }
 
-  function takesForeground(tool: string, args: Record<string, unknown>): boolean {
-    // The first call of a session opens the extension's connect page, which
-    // a browser older than Chrome 158 shows in front.
+  function takesForeground(_tool: string, args: Record<string, unknown>): boolean {
+    // The first call of a session opens a window for the agent and the
+    // extension's connect page, whichever tool it is.
     try {
       const host = deps.host?.() ?? detectHost();
       if (host.kind === "unsupported" || !host.desktopStateDir) return false;
-      return readSessions(host)[labelOf(args)] === undefined && tool !== "browser_tabs";
+      return readSessions(host)[labelOf(args)] === undefined;
     } catch {
       return false;
     }
+  }
+
+  function opensFirstTab(
+    host: HostInfo,
+    _tool: string,
+    args: Record<string, unknown>,
+  ): { profile?: string } | undefined {
+    try {
+      if (host.kind === "unsupported" || !host.desktopStateDir) return undefined;
+      if (readSessions(host)[labelOf(args)] !== undefined) return undefined;
+      const profile = extensionProfiles(host).find((x) => x.token)?.dir;
+      return profile ? { profile } : {};
+    } catch {
+      return undefined;
+    }
+  }
+
+  function tabToShow(tool: string, stdout: string, firstTab: boolean): number | undefined {
+    if (tool === "browser_tabs") return parseCurrentTab(stdout) ?? (firstTab ? 0 : undefined);
+    if (firstTab) return 0;
+    // A page's own link can open a tab in front of the agent's current one.
+    return mayOpenTab(tool) ? parseCurrentTab(stdout) : undefined;
+  }
+
+  function mayOpenTab(tool: string): boolean {
+    return POINTING_TOOLS.has(tool) || TYPING_TOOLS.has(tool) || tool === "browser_press_key";
   }
 
   // --------------------------------------------------------------- catalog
@@ -1152,6 +1241,9 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
     usesDesktop: false,
     callTimeoutMs: CALL_TIMEOUT_MS + 10_000,
     takesForeground,
+    opensFirstTab,
+    tabToShow,
+    mayOpenTab,
     attachesPersonBrowser: () => true,
     checkCall,
     endAgentWork,

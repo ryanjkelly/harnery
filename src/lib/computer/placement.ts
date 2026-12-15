@@ -29,3 +29,10 @@ export const DEFAULT_PLACEMENT: WindowPlacement = {
 
 /** The size asked for when a placement names none; programs clamp it to their own minimum. */
 export const SMALLEST_REQUEST = { width: 100, height: 100 } as const;
+
+/**
+ * The size for a window that holds an agent's own tab (ADR 0298) when the
+ * placement names none. At the smallest size a page is about 2 pixels tall
+ * and nothing in it can be clicked.
+ */
+export const PAGE_WINDOW = { width: 1600, height: 1000 } as const;

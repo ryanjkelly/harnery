@@ -6,11 +6,14 @@ import {
   cuaBrowserObservation,
   cuaLaunchedProcess,
   defaultBrowserPattern,
+  newWindowScript,
   PASSWORD_OFFER_PATTERN,
   parseWindowList,
   pickBrowser,
   pickFrontBrowser,
   SENSITIVE_FIELD_PATTERN,
+  showTabScript,
+  tabCountScript,
   windowFrameArgs,
 } from "./cua-browser.ts";
 import type { BrowserCall } from "./types.ts";
@@ -410,5 +413,62 @@ describe("window frame helpers", () => {
     ];
     for (const [tool, stdout, expected] of table)
       expect(cuaLaunchedProcess(tool, stdout)).toEqual(expected);
+  });
+});
+
+describe("newWindowScript", () => {
+  test("opens in a named profile, quoted because its name may hold a space", () => {
+    expect(newWindowScript("C:\\chrome.exe", "about:blank", "Profile 4")).toBe(
+      `Start-Process -FilePath 'C:\\chrome.exe' -ArgumentList '"--profile-directory=Profile 4"','--new-window','about:blank'`,
+    );
+    expect(newWindowScript("C:\\chrome.exe", "about:blank")).not.toContain("profile-directory");
+    expect(() => newWindowScript("x", "about:blank", 'a" --evil')).toThrow("profile directory");
+  });
+});
+
+describe("the tab scripts", () => {
+  const window = { pid: 7, window_id: 42 };
+
+  test("touch only the named window of that process, and raise it without activating it", () => {
+    const script = showTabScript(window, "agent-O'Neil", 1);
+    expect(script).toContain("$h=[IntPtr]42;");
+    expect(script).toContain("if ($p -eq 7)");
+    expect(script).toContain("[H.T]::Show($h,'agent-O''Neil',1)");
+    expect(script).toContain("foreach ($z in -1,-2)");
+    expect(script).toContain("SetWindowPos($h,[IntPtr]$z,0,0,0,0,0x13)");
+    expect(tabCountScript(window)).toContain("if ($p -eq 7)");
+  });
+
+  test("select the tab by its default action, because UI Automation's Select takes the front", () => {
+    const script = showTabScript(window, "a", 0);
+    expect(script).toContain("accDoDefaultAction(0)");
+    expect(script).not.toContain("UIAutomation");
+    expect(script).not.toContain("SelectionItemPattern");
+  });
+
+  test("the call that opened the window always hands the last-used window back", () => {
+    const script = showTabScript(window, "a", 0, { returnTo: 900, opened: true });
+    expect(script).toContain("$f=[IntPtr]900;");
+    expect(script).toContain("if ($now -ne $h) { $f=$now }; if ($f -ne $h)");
+  });
+
+  test("a later call hands the front back only when the agent's window took it", () => {
+    const script = showTabScript(window, "a", 0);
+    expect(script).toContain("$f=[H.T]::GetForegroundWindow();");
+    expect(script).toContain("if ($now -eq $h -and $f -ne $h)");
+    const click = showTabScript(window, "a", 0, { returnTo: 900 });
+    expect(click).toContain("$f=[IntPtr]900;");
+    expect(click).toContain("if ($now -eq $h -and $f -ne $h)");
+  });
+
+  test("keep the C# free of single quotes, which would end the PowerShell string", () => {
+    const source = /-MemberDefinition '([^']*)'; /.exec(showTabScript(window, "a", 0))?.[1] ?? "";
+    expect(source).toContain("HandBack(IntPtr browser, IntPtr agent, IntPtr to)");
+  });
+
+  test("refuse values that are not handles or positions", () => {
+    expect(() => showTabScript(window, "a", -1)).toThrow("index");
+    expect(() => showTabScript(window, "a", 0, { returnTo: 1.5 })).toThrow("returnTo");
+    expect(() => tabCountScript({ pid: 0, window_id: 1 })).toThrow("pid");
   });
 });

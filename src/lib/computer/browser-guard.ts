@@ -32,11 +32,19 @@ export interface GuardWindow extends WindowRef {
   owner_label: string;
   session: string;
   opened_at: string;
+  /**
+   * Opened to hold tabs another driver closes (ADR 0298). A tab still in it
+   * after that is the person's, so the window is then left open.
+   */
+  holds_tabs?: boolean;
 }
 
 export interface BrowserGuard {
   /** Record a window the owner opened for itself. */
-  recordWindow(owner: GuardOwner, window: WindowRef & { session: string }): void;
+  recordWindow(
+    owner: GuardOwner,
+    window: WindowRef & { session: string; holds_tabs?: boolean },
+  ): void;
   /** Decide one call before it is sent. `personWindow` is the caller's explicit override. */
   check(owner: GuardOwner, call: BrowserCall, options?: { personWindow?: boolean }): GuardDecision;
   /** Fold one call's result into the store after it returned. */
@@ -47,7 +55,10 @@ export interface BrowserGuard {
     options?: { personWindow?: boolean },
   ): void;
   /** The owner's browser work: driver sessions to end and windows to close. */
-  work(owner: GuardOwner): { sessions: string[]; windows: WindowRef[] };
+  work(owner: GuardOwner): {
+    sessions: string[];
+    windows: (WindowRef & { holds_tabs?: boolean })[];
+  };
   /** Forget the owner's browser work, after it was ended and closed. */
   clear(owner: GuardOwner): void;
   /** Every recorded window, for status. */
@@ -134,6 +145,7 @@ function parseStore(raw: unknown): GuardStore {
         window_id: w.window_id,
         session: typeof w.session === "string" ? w.session : "",
         opened_at: w.opened_at,
+        ...(w.holds_tabs === true ? { holds_tabs: true } : {}),
       });
     }
   }
@@ -262,6 +274,7 @@ export function createBrowserGuard(options: { dir: string; now?: () => number })
         window_id: window.window_id,
         session: window.session,
         opened_at: stamp(),
+        ...(window.holds_tabs ? { holds_tabs: true } : {}),
       });
       save(store);
     },
@@ -421,7 +434,11 @@ export function createBrowserGuard(options: { dir: string; now?: () => number })
       }
       const windows = store.windows
         .filter((w) => w.owner_id === owner.id)
-        .map((w) => ({ pid: w.pid, window_id: w.window_id }));
+        .map((w) => ({
+          pid: w.pid,
+          window_id: w.window_id,
+          ...(w.holds_tabs ? { holds_tabs: true } : {}),
+        }));
       return { sessions: [...sessions], windows };
     },
 

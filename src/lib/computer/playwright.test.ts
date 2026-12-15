@@ -16,6 +16,7 @@ import {
   renderToolResult,
   rewriteOutputPaths,
   typingTargets,
+  visitedAddress,
 } from "./playwright.ts";
 import type { HostInfo } from "./types.ts";
 
@@ -104,6 +105,16 @@ describe("readExtensionToken", () => {
 });
 
 describe("result helpers", () => {
+  test("visitedAddress reads where a call left the agent's tab", () => {
+    const page = "### Page\n- Page URL: https://a/x\n- Page Title: A";
+    const list = "### Result\n- 0: [A](https://a)\n- 1: (current) [B (1)](https://b/(x))";
+    expect(visitedAddress("browser_click", {}, page)).toBe("https://a/x");
+    expect(visitedAddress("browser_evaluate", {}, "### Result\n1")).toBeUndefined();
+    expect(visitedAddress("browser_tabs", { action: "new" }, list)).toBe("https://b/(x)");
+    expect(visitedAddress("browser_tabs", { action: "list" }, list)).toBeUndefined();
+    expect(visitedAddress("browser_tabs", { action: "close" }, list)).toBeUndefined();
+  });
+
   test("parseTabIndexes reads browser_tabs list lines", () => {
     expect(
       parseTabIndexes("### Result\n- 0: [A](https://a)\n- 1: (current) [B](https://b)"),
@@ -380,9 +391,42 @@ describe("playwright driver", () => {
     ).toBeUndefined();
   });
 
+  /** One navigation by agent-A that ends at `url`. */
+  function visit(d: ReturnType<typeof driver>, url: string) {
+    replies.browser_navigate = () => ({
+      content: [{ type: "text", text: `### Page\n- Page URL: ${url}\n- Page Title: T` }],
+    });
+    d.call(host, "browser_navigate", { url, session: "agent-A" });
+  }
+
+  test("a tab the agent never worked in is left open, and the agent is told", () => {
+    const d = installAndStart();
+    visit(d, "https://a/");
+    const shop = "https://shop.example/orders/1";
+    let open = [
+      { title: "A", url: "https://a/" },
+      { title: "Order (draft) [1]", url: shop },
+    ];
+    replies.browser_tabs = (args) => {
+      if (args.action === "close") open = open.filter((_, i) => i !== args.index);
+      const lines = open.map(
+        (t, i) => `- ${i}: ${i === 0 ? "(current) " : ""}[${t.title}](${t.url})`,
+      );
+      return { content: [{ type: "text", text: `### Result\n${lines.join("\n")}` }] };
+    };
+    // Listing shows the person's tab, and closing makes it current; neither is a visit.
+    d.call(host, "browser_tabs", { action: "list", session: "agent-A" });
+    const lines = d.endAgentWork?.(host, "agent-A") ?? [];
+    expect(open.map((t) => t.url)).toEqual([shop]);
+    expect(lines[0]).toContain("Closed 1 Playwright tab ");
+    expect(lines[1]).toContain("Left 1 tab open that you never worked in");
+    expect(calls.some((c) => c.op === "end")).toBe(true);
+  });
+
   test("ending an agent's work closes its tabs from the last and ends its session", () => {
     const d = installAndStart();
-    d.call(host, "browser_navigate", { url: "https://a", session: "agent-A" });
+    visit(d, "https://a");
+    visit(d, "https://b");
     replies.browser_tabs = (args) =>
       args.action === "list"
         ? {
@@ -418,6 +462,30 @@ describe("playwright driver", () => {
     expect(d.takesForeground?.("browser_navigate", { session: "agent-A" })).toBe(true);
     d.call(host, "browser_navigate", { url: "https://a", session: "agent-A" });
     expect(d.takesForeground?.("browser_snapshot", { session: "agent-A" })).toBe(false);
+  });
+
+  test("any first call waits for quiet and asks for a window in the token's profile", () => {
+    const d = installAndStart();
+    const args = { session: "agent-A" };
+    expect(d.takesForeground?.("browser_tabs", args)).toBe(true);
+    expect(d.opensFirstTab?.(host, "browser_tabs", args)).toEqual({ profile: "Profile 2" });
+    d.call(host, "browser_navigate", { url: "https://a", session: "agent-A" });
+    expect(d.opensFirstTab?.(host, "browser_tabs", args)).toBeUndefined();
+    expect(d.opensFirstTab?.(host, "browser_tabs", { session: "agent-B" })).toBeDefined();
+  });
+
+  test("the tab to show is the first one, then whichever browser_tabs made current", () => {
+    const d = driver();
+    const list = "### Result\n- 0: [A](https://a)\n- 1: (current) [B](https://b)";
+    expect(d.tabToShow?.("browser_navigate", "", true)).toBe(0);
+    expect(d.tabToShow?.("browser_navigate", list, false)).toBeUndefined();
+    expect(d.tabToShow?.("browser_tabs", list, false)).toBe(1);
+    expect(d.tabToShow?.("browser_tabs", "No open tabs.", false)).toBeUndefined();
+    // A click may open a tab in front; its result then lists the tabs.
+    expect(d.tabToShow?.("browser_click", list, false)).toBe(1);
+    expect(d.tabToShow?.("browser_click", "### Page", false)).toBeUndefined();
+    expect(d.mayOpenTab?.("browser_click")).toBe(true);
+    expect(d.mayOpenTab?.("browser_snapshot")).toBe(false);
   });
 
   test("the daemon reports it can attach, so the attach rule never restarts it", () => {

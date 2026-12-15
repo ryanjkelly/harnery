@@ -474,21 +474,30 @@ harn computer done
   agent name. The extension puts that agent's tabs in a tab group named
   `Playwright · <agent>` and refuses it every other tab. A session the server
   forgot is reopened once, automatically.
-- **Lease.** A session's first call opens the extension's connect page, which
-  Chrome may show in front, so that call waits for a quiet keyboard and mouse
-  and holds the desktop lease for itself; it gives the lease back as soon as
-  it returns. Every later call leaves the desktop to other agents.
+- **Window.** On Windows, also from WSL, a session's first call opens a window
+  for the agent, [places it](#agent-window-placement) at 1600 by 1000 unless
+  the placement names a size, and shows the agent's current tab in it. Chrome
+  does not draw a hidden tab, and clicks in one time out. Elsewhere, or when
+  the window cannot open, the tab opens in the window the person used last and
+  the command says so.
+- **Lease.** That first call brings the window forward, so it waits for a
+  quiet keyboard and mouse and holds the desktop lease for itself. It then
+  gives back the lease and the front. Every later call leaves the desktop to
+  other agents.
 - **Guard.** The driver refuses, with exit 4 and nothing sent: typing into a
   password, one-time code or card field (it reads the field's type and names
   first); a click or drag after typing, until a `browser_snapshot`;
   `browser_run_code_unsafe`; and a `browser_evaluate` function that sets
   values, clicks, submits or dispatches events.
-- **Cleanup.** `done`, `lease release` and `browser close` close the agent's
-  tabs, which removes its tab group, and end its session. Chrome shows
+- **Cleanup.** `done`, `lease release` and `browser close` close the tabs the
+  agent worked in, which removes its tab group, end its session, and then
+  close its window. A tab the agent never worked in is treated as the
+  person's: it stays open, with its window, and the command says so. Chrome shows
   "started debugging this browser" while any agent's tab is attached.
 
-Decision record:
-[0276](/decisions/0276-a-third-driver-for-the-persons-chrome-tabs/).
+Decision records:
+[0276](/decisions/0276-a-third-driver-for-the-persons-chrome-tabs/) and
+[0298](/decisions/0298-an-agents-own-window-for-its-first-tab/).
 
 ## computer browser open / close
 

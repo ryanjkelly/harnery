@@ -48,6 +48,7 @@ import {
   cornerPosition,
   type DisplaySnapshot,
   describeDisplay,
+  PAGE_WINDOW,
   pickDisplay,
   probeDisplays,
   readDisplayCache,
@@ -1383,11 +1384,22 @@ export function createComputerCommand(
           // person's own typing would land in it. Hold it until their input
           // has been quiet; the lease covers that wait as well.
           const quiet = foregroundQuiet(config);
+          // A background-tab driver's server never touches the desktop, and
+          // starting it forgets every session, so start it before asking
+          // whether this call opens an agent's first tab (ADR 0298).
+          const startedEarly = driver.usesDesktop === false && driver.hasDaemon;
+          if (startedEarly)
+            await ensureDaemon(driver, host, {
+              browserAttach: wantsBrowserAttach(config, driver),
+              requireGrant: attach,
+              binName: deps.binName,
+            });
           const foreground = quiet.quietMs > 0 && (driver.takesForeground?.(tool, args) ?? false);
           // A driver that works only in its own background tabs leaves the
           // desktop to other agents; it takes the lease only for a call that
           // may come to the front (ADR 0276).
-          const needsLease = driver.usesDesktop !== false || foreground;
+          const firstTab = driver.opensFirstTab?.(host, tool, args);
+          const needsLease = driver.usesDesktop !== false || foreground || firstTab !== undefined;
           // Set when this call took a free desktop only for a moment in front.
           let releaseAfter = false;
           if (needsLease) {
@@ -1407,7 +1419,7 @@ export function createComputerCommand(
             releaseAfter = driver.usesDesktop === false && acquired.fresh;
           }
 
-          if (driver.hasDaemon) {
+          if (driver.hasDaemon && !startedEarly) {
             const beforeEnsure = deps.now();
             const ensured = await ensureDaemon(driver, host, {
               browserAttach: wantsBrowserAttach(config, driver),
@@ -1428,8 +1440,34 @@ export function createComputerCommand(
             }
           }
           if (foreground) await awaitQuietDesktop(deps, host, owner, quiet);
+          let returnTo: number | undefined;
+          if (!firstTab && driver.mayOpenTab?.(tool)) {
+            const own = guard.work(guardOwner(owner)).windows.filter((w) => w.holds_tabs);
+            const front = own.length > 0 ? windowMover(deps, host)?.frontWindow?.(host) : undefined;
+            // Someone working in the agent's window keeps the front there.
+            if (!own.some((w) => w.window_id === front)) returnTo = front;
+          }
+          if (firstTab) {
+            returnTo = await openOwnWindow(deps, config, host, owner, guard, firstTab.profile);
+            await deps.lease.acquire(
+              owner,
+              leaseOptions(
+                deps,
+                host,
+                Math.round(waitSeconds * 1000),
+                callLeaseIdleMs(deps, driver, tool, args),
+              ),
+            );
+          }
           const translated = driver.translateArgsPaths(host, tool, args);
           const result = driver.call(host, tool, translated);
+          if (result.exitCode === 0 || firstTab)
+            showOwnTab(deps, host, owner, guard, driver, {
+              tool,
+              stdout: result.stdout,
+              firstTab: firstTab !== undefined,
+              ...(returnTo !== undefined ? { returnTo } : {}),
+            });
           // A program the call launched opens where the person is working;
           // move its windows to the agent-window corner (ADR 0251).
           if (result.exitCode === 0 && config.agent_window.move_apps && driver.launchedProcess) {
@@ -1640,13 +1678,15 @@ export function createComputerCommand(
       guarded(input, (deps, opts: { json?: boolean }) => {
         const host = requireSupported(deps.host());
         const owner = deps.owner();
+        // Tabs before windows: closing a window with an agent's tab group still
+        // in it makes the browser save that group (ADR 0298).
+        const tabs = endDriverWork(deps, host, owner);
         const cleanup = closeBrowserWork(deps, host, owner) ?? {
           sessions: [],
           closed: [],
           left_open: [],
         };
         const disconnected = disconnectIdleBrowser(deps, host);
-        const tabs = endDriverWork(deps, host, owner);
         if (opts.json) {
           deps.emit.data({
             ...cleanup,
@@ -1724,10 +1764,10 @@ export function createComputerCommand(
         const host = requireSupported(deps.host());
         const owner = deps.owner();
         endOwnTaskApproval(deps, host, owner, "released the desktop");
-        const browser = describeCleanup(closeBrowserWork(deps, host, owner));
+        const browser = endDriverWork(deps, host, owner);
+        browser.push(...describeCleanup(closeBrowserWork(deps, host, owner)));
         const disconnected = disconnectIdleBrowser(deps, host);
         if (disconnected) browser.push(disconnected);
-        browser.push(...endDriverWork(deps, host, owner));
         const released = deps.lease.release(owner, leaseOptions(deps, host));
         if (released) {
           emitLine(
@@ -1856,10 +1896,10 @@ export function createComputerCommand(
         const host = requireSupported(deps.host());
         const owner = deps.owner();
         const ended = endOwnTaskApproval(deps, host, owner, "finished");
-        const browser = describeCleanup(closeBrowserWork(deps, host, owner));
+        const browser = endDriverWork(deps, host, owner);
+        browser.push(...describeCleanup(closeBrowserWork(deps, host, owner)));
         const disconnected = disconnectIdleBrowser(deps, host);
         if (disconnected) browser.push(disconnected);
-        browser.push(...endDriverWork(deps, host, owner));
         const released = deps.lease.release(owner, leaseOptions(deps, host));
         emitLine(
           deps.emit,
@@ -2579,6 +2619,8 @@ export interface BrowserCleanup {
   closed: WindowRef[];
   /** Windows that could not be closed; the person should be told. */
   left_open: WindowRef[];
+  /** Windows left open because they hold a tab the agent did not open. */
+  kept?: WindowRef[];
 }
 
 /**
@@ -2610,6 +2652,22 @@ function closeBrowserWork(
       }
     }
     for (const window of work.windows) {
+      if (window.holds_tabs) {
+        let tabs: number | undefined;
+        try {
+          tabs = driver.tabCount?.(host, window);
+        } catch {
+          tabs = undefined;
+        }
+        // One tab is the blank one the window opened with.
+        if (tabs !== 1) {
+          cleanup.kept = [
+            ...(cleanup.kept ?? []),
+            { pid: window.pid, window_id: window.window_id },
+          ];
+          continue;
+        }
+      }
       let closed = false;
       try {
         closed = driver.closeWindow?.(host, window) ?? false;
@@ -2668,6 +2726,10 @@ function describeCleanup(cleanup: BrowserCleanup | null): string[] {
     const text = done.join(" and ");
     lines.push(`${text.charAt(0).toUpperCase()}${text.slice(1)}.`);
   }
+  if (cleanup.kept && cleanup.kept.length > 0)
+    lines.push(
+      `Left browser ${cleanup.kept.map(describeWindow).join(", ")} open, because it may hold a tab the person opened; tell them it is theirs to close.`,
+    );
   if (cleanup.left_open.length > 0)
     lines.push(
       `Could not close browser ${cleanup.left_open.map(describeWindow).join(", ")}; tell the person it is still open.`,
@@ -2820,7 +2882,12 @@ export function placeWindow(
   deps: ComputerDeps,
   host: SupportedHost,
   window: WindowRef & { frame?: Rect },
-  options: { resize: boolean; fresh?: boolean },
+  options: {
+    resize: boolean;
+    fresh?: boolean;
+    /** Asked for when the placement names no size, instead of the smallest. */
+    size?: { width: number; height: number };
+  },
 ): PlaceResult {
   try {
     const placement: WindowPlacement = deps.config().agent_window;
@@ -2834,13 +2901,14 @@ export function placeWindow(
     const display = deps.displays.pick(snapshot.displays, placement.display);
     if (!display) return { skipped: `no display matches "${placement.display}"` };
     const area = display.work_area ?? display.bounds;
+    const fallback = options.size ?? SMALLEST_REQUEST;
     let size: Rect;
     if (options.resize) {
       const actual = mover.setWindowFrame(host, window, {
         x: area.x,
         y: area.y,
-        width: placement.width ?? SMALLEST_REQUEST.width,
-        height: placement.height ?? SMALLEST_REQUEST.height,
+        width: placement.width ?? Math.min(fallback.width, area.width),
+        height: placement.height ?? Math.min(fallback.height, area.height),
       });
       if (!actual) return { skipped: "the driver could not size the window" };
       size = actual;
@@ -2872,6 +2940,88 @@ export function placeWindow(
     return { display: display.id, frame: moved };
   } catch (err) {
     return { skipped: `placing the window failed: ${(err as Error).message ?? String(err)}` };
+  }
+}
+
+/**
+ * Open a window for the agent's first tab and place it where agent windows go
+ * (ADR 0298). The browser puts that tab in the window used last, which is now
+ * this one instead of the person's. It is recorded as the agent's own, so the
+ * same cleanup closes it. Skipped where a window cannot be closed again, and
+ * best effort: without it the tab opens in the person's window, as before.
+ * Returns the window that was in front before, to give the front back to.
+ */
+async function openOwnWindow(
+  deps: ComputerDeps,
+  config: ComputerProjectConfig,
+  host: SupportedHost,
+  owner: LeaseOwner,
+  guard: BrowserGuard,
+  profile: string | undefined,
+): Promise<number | undefined> {
+  const note = (reason: string) =>
+    deps.writeStderr(
+      `The tab opens in the browser window the person used last, because no window of its own was opened: ${reason}.\n`,
+    );
+  if (host.kind !== "windows" && host.kind !== "wsl") {
+    note("on this system an agent's window cannot be closed again");
+    return undefined;
+  }
+  try {
+    const opener = windowMover(deps, host);
+    if (!opener?.openBrowserWindow || !opener.closeWindow) {
+      note("no installed driver can open and close one");
+      return undefined;
+    }
+    if (opener.hasDaemon)
+      await ensureDaemon(opener, host, {
+        browserAttach: wantsBrowserAttach(config, opener),
+        binName: deps.binName,
+      });
+    const front = opener.frontWindow?.(host);
+    const win = await opener.openBrowserWindow(host, profile !== undefined ? { profile } : {});
+    guard.recordWindow(guardOwner(owner), { ...win, session: owner.label, holds_tabs: true });
+    const placed = placeWindow(deps, host, win, { resize: true, fresh: true, size: PAGE_WINDOW });
+    if ("skipped" in placed)
+      deps.writeStderr(`Left the browser window where it opened: ${placed.skipped}.\n`);
+    return front;
+  } catch (err) {
+    note((err as Error).message ?? String(err));
+    return undefined;
+  }
+}
+
+/**
+ * Show the agent's current tab inside the window opened for it, so the browser
+ * draws the page and clicks land (ADR 0298). Does nothing for an agent without
+ * a window of its own: its tab then sits behind the person's, and must stay
+ * there. Best effort: never throws.
+ */
+function showOwnTab(
+  deps: ComputerDeps,
+  host: SupportedHost,
+  owner: LeaseOwner,
+  guard: BrowserGuard,
+  driver: DesktopDriver,
+  call: { tool: string; stdout: string; firstTab: boolean; returnTo?: number },
+): void {
+  try {
+    const index = driver.tabToShow?.(call.tool, call.stdout, call.firstTab);
+    if (index === undefined) return;
+    const shower = windowMover(deps, host);
+    if (!shower?.showTab) return;
+    const windows = guard.work(guardOwner(owner)).windows.filter((w) => w.holds_tabs);
+    if (windows.length === 0) return;
+    const options = {
+      ...(call.returnTo !== undefined ? { returnTo: call.returnTo } : {}),
+      ...(call.firstTab ? { opened: true } : {}),
+    };
+    if (windows.some((w) => shower.showTab?.(host, w, owner.label, index, options))) return;
+    deps.writeStderr(
+      "Could not show your tab in its window, so clicks and screenshots in it may time out.\n",
+    );
+  } catch {
+    // best effort
   }
 }
 

@@ -411,9 +411,17 @@ export function checkBrowserUrl(url: string | undefined): string {
 
 const psQuote = (value: string): string => `'${value.replace(/'/g, "''")}'`;
 
-/** PowerShell that starts `<exe> --new-window <url>`. */
-export function newWindowScript(executable: string, url: string): string {
-  return `Start-Process -FilePath ${psQuote(executable)} -ArgumentList ${psQuote("--new-window")},${psQuote(url)}`;
+/** PowerShell that starts `<exe> [--profile-directory=<profile>] --new-window <url>`. */
+export function newWindowScript(executable: string, url: string, profile?: string): string {
+  if (profile !== undefined && !/^[\w .-]+$/.test(profile))
+    throw new Error(`Not a browser profile directory name: ${profile}`);
+  // Start-Process joins its arguments with spaces, so a name with one carries its own quotes.
+  const args = [
+    ...(profile !== undefined ? [`"--profile-directory=${profile}"`] : []),
+    "--new-window",
+    url,
+  ];
+  return `Start-Process -FilePath ${psQuote(executable)} -ArgumentList ${args.map(psQuote).join(",")}`;
 }
 
 function requirePositiveInteger(name: string, value: unknown): number {
@@ -444,3 +452,127 @@ export function closeWindowScript(window: WindowRef): string {
     `if ($p -eq ${pid}) { [H.W]::PostMessage([IntPtr]${handle},0x0010,[IntPtr]::Zero,[IntPtr]::Zero) }`
   );
 }
+
+/** Win32 calls the tab scripts share, compiled as `[H.T]`. */
+const TAB_WINDOW_API =
+  "Add-Type -Namespace H -Name T -ReferencedAssemblies Accessibility " +
+  "-UsingNamespace System.Text,System.Collections.Generic,Accessibility -MemberDefinition '" +
+  [
+    "public delegate bool EachWindow(IntPtr h, IntPtr l);",
+    '[DllImport("user32.dll")] static extern bool EnumWindows(EachWindow f, IntPtr l);',
+    '[DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);',
+    '[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);',
+    '[DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);',
+    '[DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);',
+    '[DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);',
+    '[DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();',
+    '[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);',
+    '[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);',
+    '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
+    // The browser window used last: the top-most one of this process that is not `not`.
+    "public static IntPtr Browser(uint pid, IntPtr not) { IntPtr r = IntPtr.Zero; EnumWindows((h, l) => { " +
+      "uint p; GetWindowThreadProcessId(h, out p); if (p != pid || h == not || !IsWindowVisible(h)) return true; " +
+      "var s = new StringBuilder(512); GetWindowText(h, s, 512); " +
+      'if (!System.Text.RegularExpressions.Regex.IsMatch(s.ToString(), " - (Google Chrome|Chromium|Brave|Microsoft.*Edge)$")) return true; ' +
+      "r = h; return false; }, IntPtr.Zero); return r; }",
+    // Windows lets only the front window's own input queue hand the front over.
+    "static void Front(IntPtr h) { uint q, of = GetWindowThreadProcessId(GetForegroundWindow(), out q), me = GetCurrentThreadId(); " +
+      "AttachThreadInput(me, of, true); SetForegroundWindow(h); AttachThreadInput(me, of, false); }",
+    // Make `browser` the one used last, put it back where it was in the stack, and give `to` the
+    // front. The browser can take it once more a moment later, so look until `to` has held it for
+    // half a second. A third window in front is the person's own move and ends this.
+    "public static void HandBack(IntPtr browser, IntPtr agent, IntPtr to) { if (browser != IntPtr.Zero && browser != to) { " +
+      "IntPtr above = GetWindow(browser, 3); Front(browser); System.Threading.Thread.Sleep(150); Front(to); " +
+      "if (above != IntPtr.Zero) SetWindowPos(browser, above, 0, 0, 0, 0, 0x13); } else Front(to); " +
+      "for (int i = 0, held = 0; i < 12 && held < 5; i++) { System.Threading.Thread.Sleep(100); IntPtr now = GetForegroundWindow(); " +
+      "if (now == to) held++; else if (now == browser || now == agent) { held = 0; Front(to); } else return; } }",
+    '[DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid g, [MarshalAs(UnmanagedType.Interface)] out object o);',
+    '[DllImport("oleacc.dll")] static extern int AccessibleChildren(IAccessible a, int s, int n, [Out] object[] c, out int got);',
+    "static int Role(IAccessible a) { try { return Convert.ToInt32(a.get_accRole(0)); } catch { return 0; } }",
+    // 37 is a tab; 15 is a page, whose own content is never read.
+    "static void Walk(IAccessible a, List<IAccessible> found, int depth) { int n = 0, got; " +
+      "try { n = a.accChildCount; } catch { return; } if (n <= 0 || depth > 25) return; " +
+      "var c = new object[n]; if (AccessibleChildren(a, 0, n, c, out got) < 0) return; " +
+      "for (int i = 0; i < got; i++) { var k = c[i] as IAccessible; if (k == null) continue; int r = Role(k); " +
+      "if (r == 37) found.Add(k); else if (r != 15) Walk(k, found, depth + 1); } }",
+    "static List<IAccessible> Tabs(IntPtr h) { var found = new List<IAccessible>(); object o; " +
+      'var g = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71"); ' +
+      "if (AccessibleObjectFromWindow(h, 0, ref g, out o) >= 0 && o is IAccessible) Walk((IAccessible)o, found, 0); return found; }",
+    "public static int Count(IntPtr h) { return Tabs(h).Count; }",
+    // The default action of a tab selects it; state bit 2 says it already is.
+    "public static bool Show(IntPtr h, string session, int index) { foreach (var t in Tabs(h)) { string n; " +
+      'try { n = t.get_accName(0) ?? ""; } catch { continue; } ' +
+      'if (!n.Contains("Playwright") || !n.Contains(session) || index-- > 0) continue; ' +
+      "if ((Convert.ToInt32(t.get_accState(0)) & 2) == 0) t.accDoDefaultAction(0); return true; } return false; }",
+  ].join(" ") +
+  "'; ";
+
+/**
+ * PowerShell that shows one tab of a window, then raises the window without
+ * activating it. The tab is the `index`-th whose accessible name carries its
+ * Playwright tab group and `session`. It is selected through its accessible
+ * default action, which sends no input and leaves the front window alone; UI
+ * Automation's `Select` on the same tab brings the browser forward. Only a
+ * window that still belongs to `pid` is touched.
+ *
+ * Afterwards, if the agent's window has the front, it goes to `returnTo`, or
+ * else to the window that had it when this ran. Handing it back also makes the
+ * person's own browser window the one used last again: the browser opens a link
+ * from another program in the window used last, and in the agent's window it
+ * would join the agent's tabs. `opened` does that even when the person has
+ * already moved to another program. Prints True when the tab was shown.
+ */
+export function showTabScript(
+  window: WindowRef,
+  session: string,
+  index: number,
+  options: { returnTo?: number; opened?: boolean } = {},
+): string {
+  const pid = requirePositiveInteger("pid", window.pid);
+  const handle = requirePositiveInteger("window_id", window.window_id);
+  if (!Number.isInteger(index) || index < 0)
+    throw new Error(`index must be a whole number, got ${String(index)}.`);
+  const { returnTo, opened } = options;
+  const front =
+    returnTo !== undefined
+      ? `[IntPtr]${requirePositiveInteger("returnTo", returnTo)}`
+      : "[H.T]::GetForegroundWindow()";
+  return (
+    TAB_WINDOW_API +
+    `$p=0; $h=[IntPtr]${handle}; $f=${front}; [void][H.T]::GetWindowThreadProcessId($h,[ref]$p); ` +
+    `if ($p -eq ${pid}) { $b=[H.T]::Browser($p,$h); ` +
+    // The extension groups a new tab a moment after it opens.
+    "for ($i=0; $i -lt 8; $i++) { " +
+    `if ([H.T]::Show($h,${psQuote(session)},${index})) { ` +
+    // Windows ignores a plain raise from a program that is not in front, so make
+    // the window topmost and at once normal again. 0x13: no size, move or activation.
+    "foreach ($z in -1,-2) { [void][H.T]::SetWindowPos($h,[IntPtr]$z,0,0,0,0,0x13) }; $true; break }; " +
+    "Start-Sleep -Milliseconds 250 }; " +
+    // A tab the browser just opened can bring its window forward a moment later.
+    "Start-Sleep -Milliseconds 300; $now=[H.T]::GetForegroundWindow(); " +
+    (opened
+      ? "if ($now -ne $h) { $f=$now }; if ($f -ne $h) { [H.T]::HandBack($b,$h,$f) } }"
+      : "if ($now -eq $h -and $f -ne $h) { [H.T]::HandBack($b,$h,$f) } }")
+  );
+}
+
+/**
+ * PowerShell that prints how many tabs a window holds, waiting up to 1.5 s for
+ * tabs that are closing until one is left. Prints nothing when the window is
+ * gone or belongs to another process.
+ */
+export function tabCountScript(window: WindowRef): string {
+  const pid = requirePositiveInteger("pid", window.pid);
+  const handle = requirePositiveInteger("window_id", window.window_id);
+  return (
+    TAB_WINDOW_API +
+    `$p=0; $h=[IntPtr]${handle}; [void][H.T]::GetWindowThreadProcessId($h,[ref]$p); ` +
+    `if ($p -eq ${pid}) { for ($i=0; $i -lt 6; $i++) { $k=[H.T]::Count($h); if ($k -eq 1) { break }; Start-Sleep -Milliseconds 250 }; $k }`
+  );
+}
+
+/** PowerShell that prints the handle of the window in front. */
+export const FRONT_WINDOW_SCRIPT =
+  "Add-Type -Namespace H -Name F -MemberDefinition '" +
+  '[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();' +
+  "'; [int64][H.F]::GetForegroundWindow()";

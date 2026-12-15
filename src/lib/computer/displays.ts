@@ -33,6 +33,7 @@ export {
   CORNERS,
   type Corner,
   DEFAULT_PLACEMENT,
+  PAGE_WINDOW,
   SMALLEST_REQUEST,
   type WindowPlacement,
 } from "./placement.ts";

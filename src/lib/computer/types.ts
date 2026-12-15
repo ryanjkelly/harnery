@@ -279,6 +279,28 @@ export interface DesktopDriver {
    */
   endAgentWork?(host: HostInfo, session: string): string[];
   /**
+   * Set when this call opens the agent's first tab, which the browser puts in
+   * the window the person used last. The command then opens a window for the
+   * agent first and places it, so the tab lands there (ADR 0298). `profile` is
+   * the browser profile directory the tab opens in. Undefined for every other
+   * call. Never throws.
+   */
+  opensFirstTab?(
+    host: HostInfo,
+    tool: string,
+    args: Record<string, unknown>,
+  ): { profile?: string } | undefined;
+  /**
+   * The agent's tab to show after this call: its position among the agent's
+   * own tabs, when the call opened the first one, changed which is current, or
+   * may have opened another in front of it.
+   * A browser stops drawing a tab that is not showing, and clicks and
+   * screenshots then time out (ADR 0298). Undefined when nothing changed.
+   */
+  tabToShow?(tool: string, stdout: string, firstTab: boolean): number | undefined;
+  /** True when this call may open a tab, which brings the agent's window forward. */
+  mayOpenTab?(tool: string): boolean;
+  /**
    * The browser calls inside one driver call (itself, or its nested steps),
    * for the browser guard. Empty when the call touches no browser.
    */
@@ -288,11 +310,36 @@ export interface DesktopDriver {
   /**
    * Open a new window in the person's running browser and return it. `pid`
    * picks the browser process; without it the driver picks the person's
-   * front-most supported browser. Brings that window forward.
+   * front-most supported browser. `profile` opens it in that profile
+   * directory instead of the last used one. Brings that window forward.
    */
-  openBrowserWindow?(host: HostInfo, options: { url?: string; pid?: number }): Promise<WindowRef>;
+  openBrowserWindow?(
+    host: HostInfo,
+    options: { url?: string; pid?: number; profile?: string },
+  ): Promise<WindowRef>;
   /** Close one window without bringing anything forward. False when it could not. */
   closeWindow?(host: HostInfo, window: WindowRef): boolean;
+  /**
+   * Show one agent's tab inside a window without taking the keyboard or
+   * mouse, and raise that window above the others so the browser draws it.
+   * `index` counts the tabs whose tab group names `session`. If the agent's
+   * window has the front afterwards, it goes to `returnTo` (a handle from
+   * `frontWindow`), or else to the window that had it before this ran. Set
+   * `opened` on the call that opened the window: the person's own browser
+   * window then always becomes the one used last again. False when the tab
+   * could not be shown (ADR 0298).
+   */
+  showTab?(
+    host: HostInfo,
+    window: WindowRef,
+    session: string,
+    index: number,
+    options?: { returnTo?: number; opened?: boolean },
+  ): boolean;
+  /** The handle of the window in front now, so it can be given the front back. */
+  frontWindow?(host: HostInfo): number | undefined;
+  /** How many tabs a browser window holds; undefined when it cannot be read. */
+  tabCount?(host: HostInfo, window: WindowRef): number | undefined;
   /**
    * Move and/or resize one window without bringing it forward; omitted
    * fields keep their value. Returns the frame read back afterwards (the

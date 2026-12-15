@@ -36,11 +36,14 @@ import {
   cuaLaunchedProcess,
   DEFAULT_BROWSER_SCRIPT,
   defaultBrowserPattern,
+  FRONT_WINDOW_SCRIPT,
   isCuaRefusal,
   newWindowScript,
   parseWindowList,
   pickBrowser,
   processPathScript,
+  showTabScript,
+  tabCountScript,
   windowFrameArgs,
 } from "./cua-browser.ts";
 import {
@@ -851,7 +854,7 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
 
   async function openBrowserWindow(
     host: HostInfo,
-    options: { url?: string; pid?: number },
+    options: { url?: string; pid?: number; profile?: string },
   ): Promise<WindowRef> {
     const url = checkBrowserUrl(options.url);
     if (options.pid !== undefined && (!Number.isInteger(options.pid) || options.pid <= 0))
@@ -863,7 +866,7 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
     if (host.kind === "windows" || host.kind === "wsl") {
       const result = run(
         windowsExecutable("powershell.exe"),
-        ["-NoProfile", "-Command", newWindowScript(exe, url)],
+        ["-NoProfile", "-Command", newWindowScript(exe, url, options.profile)],
         { timeout: 30_000, env: baseEnv() },
       );
       if (result.status !== 0)
@@ -875,7 +878,15 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
             .slice(0, 400)}`,
         );
     } else {
-      (deps.spawnDetached ?? defaultSpawnDetached)(exe, ["--new-window", url], baseEnv());
+      (deps.spawnDetached ?? defaultSpawnDetached)(
+        exe,
+        [
+          ...(options.profile ? [`--profile-directory=${options.profile}`] : []),
+          "--new-window",
+          url,
+        ],
+        baseEnv(),
+      );
     }
     const deadline = now() + OPEN_WINDOW_DEADLINE_MS;
     while (now() < deadline) {
@@ -898,6 +909,44 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
       env: baseEnv(),
     });
     return result.status === 0 && normalize(result.stdout).trim() === "True";
+  }
+
+  function showTab(
+    host: HostInfo,
+    window: WindowRef,
+    session: string,
+    index: number,
+    options?: { returnTo?: number; opened?: boolean },
+  ): boolean {
+    if (host.kind !== "windows" && host.kind !== "wsl") return false;
+    const result = run(
+      windowsExecutable("powershell.exe"),
+      ["-NoProfile", "-Command", showTabScript(window, session, index, options)],
+      { timeout: 30_000, env: baseEnv() },
+    );
+    return result.status === 0 && normalize(result.stdout).trim() === "True";
+  }
+
+  function tabCount(host: HostInfo, window: WindowRef): number | undefined {
+    if (host.kind !== "windows" && host.kind !== "wsl") return undefined;
+    const result = run(
+      windowsExecutable("powershell.exe"),
+      ["-NoProfile", "-Command", tabCountScript(window)],
+      { timeout: 30_000, env: baseEnv() },
+    );
+    const text = normalize(result.stdout).trim();
+    return result.status === 0 && /^\d+$/.test(text) ? Number(text) : undefined;
+  }
+
+  function frontWindow(host: HostInfo): number | undefined {
+    if (host.kind !== "windows" && host.kind !== "wsl") return undefined;
+    const result = run(
+      windowsExecutable("powershell.exe"),
+      ["-NoProfile", "-Command", FRONT_WINDOW_SCRIPT],
+      { timeout: 30_000, env: baseEnv() },
+    );
+    const handle = Number(normalize(result.stdout).trim());
+    return result.status === 0 && Number.isInteger(handle) && handle > 0 ? handle : undefined;
   }
 
   function windowsOf(host: HostInfo, pid: number): (WindowRef & { frame?: Rect })[] {
@@ -977,6 +1026,9 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
     browserCalls: cuaBrowserCalls,
     browserObservation: cuaBrowserObservation,
     openBrowserWindow,
+    showTab,
+    frontWindow,
+    tabCount,
     closeWindow,
     setWindowFrame,
     windowsOf,

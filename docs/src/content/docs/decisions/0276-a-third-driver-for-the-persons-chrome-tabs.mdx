@@ -3,7 +3,7 @@ title: "0276: A third driver for the person's Chrome tabs"
 description: "ADR: `computer` gains a pinned Playwright driver that works in background tabs of the person's running Chrome through the Playwright Extension. Each agent gets its own session and tab group, calls leave the desktop lease free except a session's first, the driver applies the browser guard's rules itself, and finishing closes the agent's tabs."
 ---
 
-**Status:** accepted (2026-11-23) · **Scope:** product tier (`commands/computer`, `lib/computer`, the opt-in skill)
+**Status:** accepted (2026-11-23); amended by [ADR 0298](/decisions/0298-an-agents-own-window-for-its-first-tab/), which gives each agent its own window · **Scope:** product tier (`commands/computer`, `lib/computer`, the opt-in skill)
 
 ## Context
 

@@ -561,9 +561,12 @@ Look up a tool's arguments with \`${b} computer describe --driver playwright <to
 
 1. \`browser_navigate\` with \`{"url": "..."}\` opens your own tab, in a tab
    group named after you, and loads the page. Later navigations reuse that
-   tab; \`browser_tabs\` with \`{"action": "new"}\` opens another. Your first call may bring the
-   browser forward for a moment, so it waits for a quiet keyboard and mouse.
-   Later calls stay in the background and leave the desktop free.
+   tab; \`browser_tabs\` with \`{"action": "new"}\` opens another. On Windows
+   your first call also opens a window of your own where
+   \`${b} computer window\` places agent windows, so your tabs stay out of
+   the person's window. That call comes to the front for a moment, so it
+   waits for a quiet keyboard and mouse, then gives the front back. Later
+   calls leave the person's focus and the desktop alone.
 2. \`browser_snapshot\` reads the page as an accessibility tree with refs
    such as \`e12\`. A page still showing a loading state needs
    \`browser_wait_for\` (\`{"text": "..."}\` or \`{"time": 2}\`) and a fresh snapshot. Act on a ref with \`browser_click\`, \`browser_type\` or
@@ -577,24 +580,28 @@ Look up a tool's arguments with \`${b} computer describe --driver playwright <to
    values, clicks or submits is refused, and so is \`browser_run_code_unsafe\`.
 3. Never type into a password, code or card field; \`call\` checks the field
    first and refuses (exit 4). Tell the person, or use the sign-in route below.
-4. Your tab stays hidden behind the person's own tab, and some web apps
-   stop responding while hidden: every click and screenshot times out, and
-   \`browser_evaluate\` reads \`document.visibilityState\` as \`hidden\`. Never
-   bring the tab forward with \`browser_tabs\` \`{"action": "select"}\`: it
-   puts your tab in front of the person in their own window, wherever they
-   are working. Run \`${b} computer done\` to close your tabs, then switch to
-   the cua route below with \`--driver cua\`, which opens a window of your
-   own where \`${b} computer window\` places it. That window is attached
-   through the DevTools protocol, so if the page asks for a sign-in there,
-   stop and use the sign-in route below.
-5. \`${b} computer done\` closes your tabs, which removes your tab group, and
-   ends your session. Subagents share their parent's name, so they share its
+4. Clicks and screenshots work only while your tab is drawn, and the command
+   keeps your current tab showing in your window. When they time out, read
+   \`document.visibilityState\` with \`browser_evaluate\`. If it says
+   \`hidden\`, something covers your window: \`browser_tabs\` with
+   \`{"action": "select", "index": <current>}\` raises it without taking
+   focus. If your first call printed that the tab opened in the window the
+   person used last, you have no window of your own and your tab stays
+   hidden: read and navigate there, but for clicks run
+   \`${b} computer done\` and use the cua route below with \`--driver cua\`.
+   That window is attached through the DevTools protocol, so if the page
+   asks for a sign-in there, stop and use the sign-in route below.
+   A tab in your list that you did not open is the person's, from a link
+   they clicked: never select, read or close it.
+5. \`${b} computer done\` closes the tabs you worked in, which removes your
+   tab group, ends your session and closes your window. If it says it left a
+   tab or window open, tell the person. Subagents share their parent's name, so they share its
    tab group, and one subagent's \`done\` closes the whole group: let one
    agent of a group do the browser work at a time. Chrome shows "started debugging this browser" while any
    agent's tab is open; it clears when the last one closes.
 
 **The cua route** is the fallback when the Playwright driver is not set up,
-or when a page stalls in a hidden Playwright tab:
+or when you need to click and your Playwright tab has no window of its own:
 
 1. Run \`${b} computer browser open --driver cua <url>\`. It waits for a quiet keyboard
    and mouse, opens a new window for you in their default browser,

@@ -89,6 +89,11 @@ describe("check: attach", () => {
     expect(g.check(A, attach(10, 1)).ok).toBe(true);
   });
 
+  test("a window that holds another driver's tabs keeps that mark in the store", () => {
+    guard().recordWindow(A, { pid: 10, window_id: 1, session: "s1", holds_tabs: true });
+    expect(guard().work(A).windows).toEqual([{ pid: 10, window_id: 1, holds_tabs: true }]);
+  });
+
   test("an unrecorded window is refused, and another owner's window too", () => {
     const g = guard();
     g.recordWindow(A, { pid: 10, window_id: 1, session: "s1" });

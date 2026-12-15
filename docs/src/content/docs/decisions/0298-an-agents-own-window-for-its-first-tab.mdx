@@ -1,0 +1,108 @@
+---
+title: "ADR 0298: An agent's own window for its first tab"
+description: "ADR: the Playwright driver's first call opens a window for the agent, places it where agent windows go, and shows the agent's current tab in it, so the tab stays out of the person's window and the browser draws the page."
+sidebar:
+  order: 298
+---
+
+**Date:** 2026-12-15
+
+**Status:** Accepted. Amends [ADR 0276](/decisions/0276-a-third-driver-for-the-persons-chrome-tabs/).
+
+## Context
+
+ADR 0276 put each agent's tab in the background of the window the person used
+last. Use on a two-display Windows desktop showed two problems:
+
+- The tab opens in the person's own window, usually on the display they are
+  working on. ADR 0251 already places every other agent window elsewhere.
+- Chrome does not draw a hidden tab. Playwright waits for drawn frames before
+  it clicks, so every click timed out, even on a plain page. Navigation,
+  snapshots and evaluation worked, which hid the problem.
+
+The extension opens its tab in the last used window and has no setting for
+another one. With `--background`, it also never makes its tab the active one.
+
+## Decision
+
+1. **A session's first call opens a window.** Before that call, the command
+   opens a new window through the desktop driver, in the profile that holds the
+   extension's token, and places it by the rules of ADR 0251. The tab then
+   lands there, and the extension keeps the agent's later tabs with its tab
+   group. Nothing attaches to the browser's debugging port.
+2. **The window has room for a page.** When the placement names no size it asks
+   for 1600 by 1000. At the smallest size a page was 2 pixels tall.
+3. **The agent's current tab is shown.** After the first call, after each
+   `browser_tabs` call and after an action that may open a tab, the tab is
+   selected through its accessible default action. That sends no input and
+   leaves the front window alone. The window is raised without being activated,
+   because Chrome also stops drawing a window that others cover. Windows
+   ignores a plain raise from a background program, so the window is made
+   topmost and at once normal again.
+4. **The front goes back, and so does "last used".** Opening a window brings it
+   forward, and so can a click that opens a tab. The front then returns to the
+   window that had it, and the command checks for up to about a second that it
+   stayed there. If the person has moved to a third window, it stops.
+   The person's own browser window is also made the last used one again.
+   Chrome opens a link from another program in the window used last, and the
+   extension adds a tab opened there to the agent's tabs. In testing, a link
+   the person clicked elsewhere landed among the agent's tabs that way.
+5. **Cleanup closes only the agent's tabs.** The driver records each address
+   the agent's calls left a tab at. At the end it closes the tabs at those
+   addresses, leaves any other tab open, and says so.
+6. **A window with another tab in it stays open.** After the agent's tabs are
+   closed, only the blank tab the window opened with may be left. Otherwise,
+   or when the tabs cannot be counted, the window is left open and reported.
+7. **Any first call waits for a quiet keyboard and mouse.** `browser_tabs` was
+   exempt before, and it opens a session too.
+8. **Tabs close before windows.** `done`, `lease release` and `browser close`
+   end the driver's tabs first, so Chrome does not save the agent's tab group.
+9. **The driver's server starts first.** Starting it forgets old sessions, so
+   the command starts it before it asks whether a call is a session's first.
+
+## Alternatives rejected
+
+- **Move the tab afterwards.** The extension cannot move a tab between windows,
+  and dragging one takes the mouse.
+- **Select the tab with UI Automation.** `SelectionItemPattern.Select` shows the
+  tab, but the browser takes the front each time. Giving it back afterwards
+  sometimes left the person's browser in front of the program they were using.
+- **Run without `--background`.** The extension would then show its tab itself,
+  but it also takes the focus each time.
+- **Close the window's blank tab instead of selecting the agent's.** The window
+  would close with the agent's last tab, before the cleanup that reports it.
+
+## Consequences
+
+- Opening a window needs the desktop driver installed. Without it, or when the
+  window cannot open, the call still runs, the tab opens in the person's window
+  as before, and a line says so. Clicks then time out while the tab is hidden.
+- Only Windows, also from WSL, opens a window. On macOS and Linux an agent's
+  window cannot be closed again, so the earlier behavior stays.
+- If the person covers the window completely, clicks can time out. Selecting
+  the current tab again raises it.
+- A person who clicks into the agent's window makes it the last used one, so
+  their next link can still open there. Decisions 5 and 6 then keep it open.
+- Ownership goes by address. A tab whose page moved by itself after the
+  agent's last call is left open and reported, which errs toward keeping it.
+- If the server drops a session while it keeps running, the reopened tab lands
+  in the window used last.
+
+## Verification
+
+Tests cover the window, its size, the shown tab, the returned front, the tabs
+closed at cleanup and the window kept for a person's tab.
+
+Checked on 2026-12-15 on a two-display Windows desktop from WSL, with the front
+window read after each step:
+
+- A first call opened the window on the second display, and the front stayed
+  with the program in use.
+- Selecting each of two tabs, opening a third, and a click that opened a fourth
+  left the front alone. The selected page read `visible` each time it was asked.
+- An address opened from another program went to the person's window.
+- Cleanup closed the agent's tabs and window. In a run where the window held a
+  tab the agent had not worked in, it left both open and said so.
+- The browser's debugging port had no connections afterwards.
+
+macOS and Linux were not checked; they keep the earlier behavior.
