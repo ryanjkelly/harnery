@@ -6,7 +6,7 @@ import { createLiveSignalController, type LiveSignalStatus } from "./live-signal
 
 export type LiveStatus = LiveSignalStatus;
 
-export interface LiveSignalOptions {
+interface LiveSignalSettings {
   /**
    * SSE endpoint to subscribe to. When it changes the hook re-subscribes;
    * consumers that vary the URL at runtime (e.g. an agent filter) should fold
@@ -22,17 +22,6 @@ export interface LiveSignalOptions {
    * handler, if present, runs in addition to the hook's own reconnect.
    */
   events: Record<string, (ev: MessageEvent) => void>;
-  /**
-   * Called when, in polling-fallback mode, the version endpoint reports a
-   * change. The consumer refetches/refreshes its own data here (router.refresh
-   * for a server-rendered page, or a snapshot fetch for a streaming consumer).
-   */
-  onFallbackChange: () => void;
-  /** Called after every successful poll in fallback mode, whether or not
-   * anything changed: proof that the server is reachable. */
-  onPollAnswer?: () => void;
-  /** Change-detection endpoint polled in fallback mode. */
-  versionUrl?: string;
   /** No first event within this long after the stream opens → assume the
    * transport is buffering (the Cloudflare `harn tunnel` case) → poll. */
   watchdogMs?: number;
@@ -46,6 +35,17 @@ export interface LiveSignalOptions {
   /** Skip the stream + polling entirely when false (e.g. a server-rendered
    * table with no SSE source). Defaults to true. */
   enabled?: boolean;
+}
+
+interface VersionPolling {
+  /** Refresh the consumer's data when the version endpoint reports a change. */
+  onFallbackChange: () => void;
+  pollSnapshot?: never;
+  /** Called after every successful poll in fallback mode, whether or not
+   * anything changed: proof that the server is reachable. */
+  onPollAnswer?: () => void;
+  /** Change-detection endpoint polled in fallback mode. */
+  versionUrl?: string;
   /** Run onFallbackChange once on entering polling mode (before baselining).
    * For consumers with no server-rendered seed data (empty initial snapshot)
    * so the view populates on fallback instead of staying empty until the first
@@ -53,6 +53,18 @@ export interface LiveSignalOptions {
    * Default false. */
   fetchOnFallbackStart?: boolean;
 }
+
+interface SnapshotPolling {
+  /** Replace the version check with one conditional snapshot request per
+   * fallback tick. Ignore aborted responses and handle request failures. */
+  pollSnapshot: (signal: AbortSignal) => Promise<void>;
+  onFallbackChange?: never;
+  onPollAnswer?: never;
+  versionUrl?: never;
+  fetchOnFallbackStart?: never;
+}
+
+export type LiveSignalOptions = LiveSignalSettings & (VersionPolling | SnapshotPolling);
 
 const DEFAULT_VERSION_URL = "/api/coord-version";
 const DEFAULT_WATCHDOG_MS = 5_000;
@@ -87,6 +99,9 @@ export function useLiveSignal(opts: LiveSignalOptions): LiveStatus {
   eventsRef.current = opts.events;
   const onFallbackRef = useRef(opts.onFallbackChange);
   onFallbackRef.current = opts.onFallbackChange;
+  const pollSnapshotRef = useRef(opts.pollSnapshot);
+  pollSnapshotRef.current = opts.pollSnapshot;
+  const hasSnapshotPoll = Boolean(opts.pollSnapshot);
   const onPollAnswerRef = useRef(opts.onPollAnswer);
   onPollAnswerRef.current = opts.onPollAnswer;
 
@@ -112,15 +127,18 @@ export function useLiveSignal(opts: LiveSignalOptions): LiveStatus {
         fetchOnFallbackStart,
         eventNames: () => Object.keys(eventsRef.current),
         onEvent: (name, event) => eventsRef.current[name]?.(event as MessageEvent),
-        onFallbackChange: () => onFallbackRef.current(),
+        onFallbackChange: () => onFallbackRef.current?.(),
+        pollSnapshot: hasSnapshotPoll
+          ? async (signal) => pollSnapshotRef.current?.(signal)
+          : undefined,
         onPollAnswer: () => onPollAnswerRef.current?.(),
         onStatus: setStatus,
       },
       {
         createSource: (url) => new EventSource(url),
-        fetchVersion: async (url) => {
+        fetchVersion: async (url, signal) => {
           try {
-            const response = await fetch(url, { cache: "no-store" });
+            const response = await fetch(url, { cache: "no-store", signal });
             if (!response.ok) return undefined;
             const body = (await response.json()) as { v?: unknown };
             return typeof body.v === "string" ? body.v : undefined;
@@ -150,6 +168,7 @@ export function useLiveSignal(opts: LiveSignalOptions): LiveStatus {
     maxRetries,
     enabled,
     fetchOnFallbackStart,
+    hasSnapshotPoll,
   ]);
 
   return status;

@@ -28,6 +28,13 @@ function panel(name: string, id: string, updatedAt: string, machine?: string): C
   };
 }
 
+test("numeric id ties keep the same order when the newest heartbeat changes", () => {
+  const panels = [panel("A", "a2", ""), panel("a", "a02", "")];
+  for (const order of [panels, [...panels].reverse()]) {
+    expect(stableCodecPanelOrder(order).map((item) => item.instance_id)).toEqual(["a02", "a2"]);
+  }
+});
+
 test("stable panel order ignores activity timestamps and keeps remote panels grouped", () => {
   const first = panel("Zoe", "inst-z", "2026-08-21T15:00:09.000Z");
   const second = panel("Ada", "inst-a", "2026-08-21T15:00:01.000Z");

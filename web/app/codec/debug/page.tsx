@@ -1,9 +1,7 @@
 /** Interactive synthetic harness for testing the real Codec view. */
 
-import { AgentChipProvider } from "@/components/AgentChip";
 import { CodecDebugLab } from "@/components/codec/CodecDebugLab";
 import codecStyles from "@/components/codec/codec.module.css";
-import { buildAgentSummaryMap } from "@/lib/agent-summary";
 import { FALLBACK_PACK } from "@/lib/codec/contracts";
 import type { CodecDebugAgent } from "@/lib/codec/debug-scene";
 import { listPacks } from "@/lib/codec/packs";
@@ -23,14 +21,11 @@ export default function CodecDebugPage() {
       packVersion: pack.pack_version,
     };
   });
-  const summaries = buildAgentSummaryMap(agents.map((agent) => agent.name));
 
   return (
-    <AgentChipProvider summaries={summaries}>
-      <main className={codecStyles.codecPage} data-codec-debug-page>
-        <div className={codecStyles.pageGrid} aria-hidden />
-        <CodecDebugLab agents={agents} />
-      </main>
-    </AgentChipProvider>
+    <main className={codecStyles.codecPage} data-codec-debug-page>
+      <div className={codecStyles.pageGrid} aria-hidden />
+      <CodecDebugLab agents={agents} />
+    </main>
   );
 }

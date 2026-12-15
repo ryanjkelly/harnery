@@ -112,6 +112,106 @@ function options(statuses: string[], changes: string[]) {
 }
 
 describe("live signal controller", () => {
+  test("a connection with no headers falls back and ignores late events", async () => {
+    const h = harness();
+    const statuses: string[] = [];
+    const changes: string[] = [];
+    const controller = createLiveSignalController(options(statuses, changes), h.deps);
+    controller.start();
+    const old = h.sources[0]!;
+    h.scheduler.advance(60_000);
+    await Promise.resolve();
+    expect(statuses.at(-1)).toBe("polling");
+    expect(old.closed).toBe(true);
+    old.onopen?.(new Event("open"));
+    old.emit("change");
+    old.onerror?.(new Event("error"));
+    expect(statuses).toEqual(["polling"]);
+    expect(changes).toEqual([]);
+    controller.stop();
+    expect(h.scheduler.jobs.size).toBe(0);
+  });
+
+  test("repeated stale-only connections exhaust retries without reporting live", () => {
+    const h = harness();
+    const statuses: string[] = [];
+    const changes: string[] = [];
+    const controller = createLiveSignalController(
+      {
+        ...options(statuses, changes),
+        eventNames: () => ["stale", "snapshot"],
+      },
+      h.deps,
+    );
+    controller.start();
+    h.sources[0]!.emit("stale");
+    h.scheduler.advance(2_000);
+    h.sources[1]!.emit("stale");
+    expect(changes).toEqual(["stale", "stale"]);
+    expect(statuses).not.toContain("live");
+    expect(statuses.at(-1)).toBe("polling");
+    controller.stop();
+  });
+
+  test("conditional snapshots replace version polls, bound slow requests and stop when hidden", () => {
+    const h = harness();
+    const changes: string[] = [];
+    const requests: AbortSignal[] = [];
+    h.versions.push("unused");
+    const controller = createLiveSignalController(
+      {
+        ...options([], changes),
+        staleMs: 15_000,
+        pollSnapshot: (signal) => {
+          requests.push(signal);
+          return new Promise<void>(() => {});
+        },
+      },
+      h.deps,
+    );
+    controller.start();
+    h.sources[0]!.onopen?.(new Event("open"));
+    h.scheduler.advance(5_000);
+    expect(requests).toHaveLength(1);
+    h.scheduler.advance(10_000);
+    expect(requests).toHaveLength(1);
+    h.scheduler.advance(5_000);
+    expect(requests[0]!.aborted).toBe(true);
+    expect(requests).toHaveLength(2);
+    h.setVisibility("hidden");
+    expect(requests[1]!.aborted).toBe(true);
+    expect(h.scheduler.jobs.size).toBe(0);
+    expect(h.versions).toEqual(["unused"]);
+    expect(changes).toEqual([]);
+    controller.stop();
+  });
+
+  test("a version answer from a previous polling session cannot replace the new baseline", async () => {
+    const h = harness();
+    const changes: string[] = [];
+    let resolve!: (version: string) => void;
+    const delayed = new Promise<string>((done) => {
+      resolve = done;
+    });
+    let count = 0;
+    h.deps.fetchVersion = () => (++count === 1 ? delayed : Promise.resolve("current"));
+    const controller = createLiveSignalController(options([], changes), h.deps);
+    controller.start();
+    h.sources[0]!.onopen?.(new Event("open"));
+    h.scheduler.advance(5_000);
+    h.setVisibility("hidden");
+    h.setVisibility("visible");
+    h.sources[1]!.onopen?.(new Event("open"));
+    h.scheduler.advance(5_000);
+    await Promise.resolve();
+    resolve("old");
+    await Promise.resolve();
+    h.scheduler.advance(5_000);
+    await Promise.resolve();
+    expect(changes).toEqual([]);
+    controller.stop();
+  });
+
   test("a local SSE event marks the transport live and avoids polling", () => {
     const h = harness();
     const statuses: string[] = [];

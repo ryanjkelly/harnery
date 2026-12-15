@@ -1,0 +1,284 @@
+"use client";
+
+import { Expand, ExternalLink, Search, X } from "lucide-react";
+import { createContext, type ReactNode, useContext, useEffect, useRef } from "react";
+import { AgentChip } from "@/components/AgentChip";
+import type { CodecPanelScene, CodecScene } from "@/lib/codec/contracts";
+import styles from "./codecRosterControls.module.css";
+
+export const InspectAgent = createContext<(id: string) => void>(() => {});
+export function InspectName({ panel, className }: { panel: CodecPanelScene; className?: string }) {
+  const inspect = useContext(InspectAgent);
+  return (
+    <button
+      type="button"
+      className={styles.name}
+      aria-haspopup="dialog"
+      aria-label={`Inspect ${panel.identity.display_name} on ${panel.machine ?? "this machine"}`}
+      onClick={() => inspect(panel.instance_id)}
+    >
+      <AgentChip name={panel.identity.display_name} prefix="" className={className} />
+      <Expand aria-hidden />
+    </button>
+  );
+}
+
+export function activityLabel(panel: CodecPanelScene): string {
+  if (panel.presence.value === "offline") return "Offline";
+  if (panel.presence.value === "unknown") return "Signal stale";
+  if (panel.activity.value === "needs-input") return "Needs input";
+  if (panel.activity.value === "working") return "Working";
+  if (panel.lifecycle.value === "done") return "Done";
+  if (panel.lifecycle.value === "blocked") return "Blocked";
+  return panel.activity.value === "idle" ? "Idle" : "Activity unknown";
+}
+
+const filters = [
+  "All",
+  "Working",
+  "Idle",
+  "Needs input",
+  "Blocked",
+  "Done",
+  "Stale",
+  "Offline",
+] as const;
+export type RosterFilter = (typeof filters)[number];
+export function selectRoster(panels: CodecPanelScene[], filter: RosterFilter, query: string) {
+  const words = query.trim().toLowerCase().split(/\s+/);
+  const matches = query.trim()
+    ? panels.filter((panel) => {
+        const runtime = panel.runtime?.value;
+        const haystack = [
+          panel.identity.display_name,
+          panel.identity.task?.value,
+          panel.machine ?? "local",
+          runtime?.harness,
+          runtime?.model,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return words.every((word) => haystack.includes(word));
+      })
+    : panels;
+  const counts = new Map<RosterFilter, number>();
+  let visible = matches;
+  for (const f of filters) {
+    const subset =
+      f === "All"
+        ? matches
+        : matches.filter((panel) => {
+            if (f === "Stale") return panel.presence.value === "unknown";
+            if (f === "Blocked")
+              return panel.presence.value === "online" && panel.lifecycle.value === "blocked";
+            return activityLabel(panel) === f;
+          });
+    counts.set(f, subset.length);
+    if (f === filter) visible = subset;
+  }
+  return { visible, counts };
+}
+
+export function RosterControls({
+  filter,
+  query,
+  counts,
+  onFilter,
+  onQuery,
+}: {
+  filter: RosterFilter;
+  query: string;
+  counts: Map<RosterFilter, number>;
+  onFilter: (f: RosterFilter) => void;
+  onQuery: (value: string) => void;
+}) {
+  return (
+    <div className={styles.controls}>
+      <label className={styles.search}>
+        <Search aria-hidden />
+        <input
+          type="search"
+          aria-label="Find agents by name, task, machine, harness or model"
+          placeholder="Find agent or task"
+          value={query}
+          onChange={(event) => onQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              onQuery("");
+              onFilter("All");
+            }
+          }}
+        />
+      </label>
+      <fieldset aria-label="Filter agents" className={styles.filters}>
+        {filters.map((f) =>
+          f === "All" || counts.get(f) || f === filter ? (
+            <button
+              key={f}
+              type="button"
+              aria-pressed={filter === f}
+              data-filter={f}
+              onClick={() => onFilter(f === filter ? "All" : f)}
+            >
+              {f} <strong>{counts.get(f)}</strong>
+            </button>
+          ) : null,
+        )}
+      </fieldset>
+    </div>
+  );
+}
+
+function stamp(value: string) {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime())
+    ? date.toLocaleString([], {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+    : "Time unavailable";
+}
+export function SessionInspector({
+  panel,
+  scene,
+  live,
+  stale,
+  onClose,
+  children,
+}: {
+  panel: CodecPanelScene;
+  scene: CodecScene;
+  live: boolean;
+  stale: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const inspect = useContext(InspectAgent);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  const usage = panel.context_usage?.value;
+  const op = panel.operation?.value;
+  const history = panel.intent_history ?? [];
+  const linked = scene.relationships.flatMap((edge) => {
+    const outgoing = edge.from_instance_id === panel.instance_id;
+    if (!outgoing && edge.to_instance_id !== panel.instance_id) return [];
+    const peer = scene.panels.find(
+      (p) => p.instance_id === (outgoing ? edge.to_instance_id : edge.from_instance_id),
+    );
+    if (!peer) return [];
+    const relation =
+      edge.kind === "shared-coordination"
+        ? outgoing
+          ? "Delegated to"
+          : "Delegated by"
+        : outgoing
+          ? "Depends on"
+          : "Needed by";
+    return [
+      <button type="button" key={edge.relationship_id} onClick={() => inspect(peer.instance_id)}>
+        {relation} {peer.identity.display_name} · {edge.status}
+      </button>,
+    ];
+  });
+  return (
+    <dialog
+      ref={ref}
+      className={styles.inspector}
+      aria-labelledby="codec-inspect-name"
+      onCancel={onClose}
+      onPointerDown={(event) => {
+        if (event.target === ref.current) onClose();
+      }}
+    >
+      <div>
+        <header>
+          <div>
+            <small>
+              {live ? (panel.machine ?? "This machine") : "Simulation"} ·{" "}
+              {stale ? "Last known · " : ""}
+              {activityLabel(panel)}
+            </small>
+            <h2 id="codec-inspect-name">
+              <AgentChip name={panel.identity.display_name} prefix="" />
+            </h2>
+          </div>
+          <button type="button" aria-label="Close agent details" onClick={onClose}>
+            <X aria-hidden />
+          </button>
+        </header>
+        <p>{panel.identity.task?.value ?? "No task declared"}</p>
+        <small>
+          Updated {stamp(panel.updated_at)} ·{" "}
+          {panel.lifecycle.value === "unknown"
+            ? "Task status unavailable"
+            : `Task ${panel.lifecycle.value}`}
+        </small>
+        {children}
+        {usage && (
+          <p>
+            {usage.remaining_percent}% context left
+            {usage.remaining_tokens !== undefined &&
+              ` · ${usage.remaining_tokens.toLocaleString()} tokens remaining`}
+            {usage.limit_tokens !== undefined && ` of ${usage.limit_tokens.toLocaleString()}`}
+          </p>
+        )}
+        {op && panel.presence.value === "online" && panel.activity.value === "working" && (
+          <section>
+            <h3>
+              {op.label} · {op.state}
+            </h3>
+            <p>{op.intent ?? op.tool_name}</p>
+          </section>
+        )}
+        {linked.length > 0 && (
+          <section>
+            <h3>Team</h3>
+            {linked}
+          </section>
+        )}
+        {history.length > 0 && (
+          <section>
+            <h3>Recent steps</h3>
+            {history.map((item) => (
+              <p key={item.event_id}>
+                <small>
+                  {stamp(item.observed_at)} · {item.tool_name ?? item.category}
+                </small>
+                <br />
+                {item.text}
+              </p>
+            ))}
+          </section>
+        )}
+        {panel.recent_actions.length > 0 && (
+          <section>
+            <h3>Recent actions</h3>
+            {panel.recent_actions.map((item) => (
+              <p key={item.event_id}>
+                {item.category} · {item.outcome} <small>{stamp(item.observed_at)}</small>
+              </p>
+            ))}
+          </section>
+        )}
+        {live && !panel.machine && !panel.remote_source && (
+          <a
+            href={`/agents/${encodeURIComponent(panel.instance_id)}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Open session <ExternalLink aria-hidden />
+          </a>
+        )}
+      </div>
+    </dialog>
+  );
+}

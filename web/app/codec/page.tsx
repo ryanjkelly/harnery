@@ -8,10 +8,8 @@
  * or coordination state (see the host repo's Codec visual-director plan).
  */
 
-import { AgentChipProvider } from "@/components/AgentChip";
 import { CodecView } from "@/components/codec/CodecView";
 import styles from "@/components/codec/codec.module.css";
-import { buildAgentSummaryMap } from "@/lib/agent-summary";
 import { getSharedCodecScene } from "@/lib/codec/scene-service";
 
 export const dynamic = "force-dynamic";
@@ -19,16 +17,13 @@ export const revalidate = 0;
 
 export default async function CodecPage() {
   const scene = await getSharedCodecScene();
-  const summaries = buildAgentSummaryMap(scene.panels.map((p) => p.identity.display_name));
 
   return (
-    <AgentChipProvider summaries={summaries}>
-      <main className={styles.codecPage}>
-        <div className={styles.pageGrid} aria-hidden />
-        <div className={styles.codecStage}>
-          <CodecView initialScene={scene} />
-        </div>
-      </main>
-    </AgentChipProvider>
+    <main className={styles.codecPage}>
+      <div className={styles.pageGrid} aria-hidden />
+      <div className={styles.codecStage}>
+        <CodecView initialScene={scene} />
+      </div>
+    </main>
   );
 }

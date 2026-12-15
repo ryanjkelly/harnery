@@ -206,15 +206,7 @@
   margin: 0;
 }
 
-.sceneStatusBar [data-codec-card-audit] {
-  position: absolute;
-  z-index: 46;
-  inset: 100% 0 auto auto;
-  width: min(42rem, 100%);
-}
-
-.sceneRail,
-.agentCounts {
+.sceneRail {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -227,13 +219,6 @@
 .sceneRail {
   margin-right: auto;
 }
-.agentCounts strong {
-  color: rgb(103 232 249);
-}
-.agentCounts [data-input] {
-  color: rgb(252 211 77);
-}
-
 .semanticServiceSummary {
   cursor: pointer;
   list-style: none;
@@ -448,8 +433,11 @@
   color: rgb(228 228 231);
 }
 
-.remoteFleet > header > small {
-  font-size: 0.65rem;
+.remoteFleet summary {
+  cursor: pointer;
+  margin-top: 0.5rem;
+  padding-block: 0.35rem;
+  font-size: 0.78rem;
   color: rgb(190 190 200);
 }
 
@@ -525,18 +513,7 @@
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
 }
 
-.teamPulse::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, rgb(34 211 238 / 0.72), transparent);
-}
-
-.teamPulseHeader,
-.teamPulseBody {
+.teamPulseHeader {
   display: flex;
   min-width: 0;
   align-items: stretch;
@@ -559,46 +536,6 @@
   font-weight: 720;
   letter-spacing: -0.015em;
   color: rgb(228 228 231);
-}
-
-.relationshipLegend {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  gap: 0.55rem;
-  font-family: var(--font-geist-mono), ui-monospace, monospace;
-  font-size: 0.55rem;
-  color: rgb(212 212 216);
-}
-
-.relationshipLegend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-}
-
-.relationshipLegend span::before {
-  content: "";
-  width: 0.42rem;
-  height: 0.42rem;
-  border-radius: 999px;
-  background: rgb(56 189 248);
-  box-shadow: 0 0 8px rgb(56 189 248 / 0.45);
-}
-
-.relationshipLegend [data-tone="coordination"]::before {
-  background: rgb(167 139 250);
-  box-shadow: 0 0 8px rgb(167 139 250 / 0.45);
-}
-
-.relationshipLegend [data-tone="waiting"]::before {
-  background: rgb(245 158 11);
-  box-shadow: 0 0 8px rgb(245 158 11 / 0.45);
-}
-
-.relationshipLegend [data-tone="blocked"]::before {
-  background: rgb(239 68 68);
-  box-shadow: 0 0 8px rgb(239 68 68 / 0.45);
 }
 
 .machineLanes {
@@ -658,87 +595,53 @@
 }
 
 .machineLane ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.28rem 0.5rem;
   margin-top: 0.35rem;
 }
-
 .machineLane li {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 0.28rem;
-  font-size: 0.58rem;
-  color: rgb(212 212 216);
-}
-
-.machineLane li > span {
-  width: 0.32rem;
-  height: 0.32rem;
-  flex: 0 0 auto;
-  border-radius: 999px;
-  background: rgb(113 113 122);
-}
-
-.machineLane li[data-presence="online"] > span {
-  background: rgb(52 211 153);
-  box-shadow: 0 0 7px rgb(52 211 153 / 0.52);
-}
-
-.machineLane li[data-activity="needs-input"] > span,
-.machineLane li[data-activity="blocked"] > span {
-  background: rgb(245 158 11);
-  box-shadow: 0 0 7px rgb(245 158 11 / 0.52);
-}
-
-.teamMetrics {
   display: grid;
-  width: 100%;
-  grid-template-columns: repeat(2, minmax(3.1rem, 1fr));
-  gap: 0.4rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.12rem 0.4rem;
+  padding-block: 0.52rem;
+  font-size: 0.84rem;
+  font-weight: 650;
+  color: #f4f4f5;
+  align-items: center;
 }
-
-.teamMetrics div {
-  min-width: 3.1rem;
-  border: 1px solid rgb(255 255 255 / 0.08);
-  border-radius: 0.55rem;
-  padding: 0.35rem 0.42rem;
-  text-align: center;
-  background: rgb(24 24 31 / 0.62);
+.machineLane li + li {
+  border-top: 1px solid rgb(255 255 255 / 0.08);
 }
-
-.teamMetrics dt {
-  font-family: var(--font-geist-mono), ui-monospace, monospace;
-  font-size: 0.48rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: rgb(161 161 170);
+.machineLane li small {
+  font-size: 0.72rem;
+  color: #bcbcc9;
+  font-weight: 500;
 }
-
-.teamMetrics dd {
-  margin-top: 0.05rem;
+.machineLane li[data-activity="Working"] small {
+  color: #80e5d8;
+}
+.machineLane li[data-activity="Needs input"] small,
+.machineLane li[data-activity="Blocked"] small {
+  color: #fcd68a;
+}
+.machineLane li small.delegation {
+  color: #c4b5fd;
+  grid-column: 1 / -1;
+}
+.mobileFleet {
+  margin-bottom: 0.6rem;
+  color: #a5f3fc;
   font-size: 0.85rem;
-  font-weight: 800;
-  color: rgb(228 228 231);
 }
-
-.teamMetrics [data-tone="coordination"] dd {
-  color: rgb(196 181 253);
+.mobileFleet summary {
+  cursor: pointer;
+  padding-block: 0.45rem;
 }
-
-.teamMetrics [data-tone="active"] dd {
-  color: rgb(125 211 252);
+.codecArena[data-codec-feed-state="stale"] * {
+  animation-play-state: paused;
 }
-
-.teamMetrics [data-tone="waiting"] dd {
-  color: rgb(252 211 77);
+.codecArena[data-codec-feed-state="stale"] .headerBeacon {
+  background: #fcd68a;
+  box-shadow: none;
 }
-
-.teamMetrics [data-tone="blocked"] dd {
-  color: rgb(252 165 165);
-}
-
 .emptyScene {
   grid-area: cards;
   align-self: center;
@@ -1888,12 +1791,6 @@
   .flowLineBlocked {
     animation: codec-blocked-line 1.4s ease-in-out infinite;
   }
-  .teamPulse::after {
-    animation: codec-team-scan 4.5s ease-in-out infinite;
-  }
-  .machineLane li[data-activity="working"] > span {
-    animation: codec-machine-pulse 1.8s ease-in-out infinite;
-  }
   @keyframes codec-flow {
     from {
       stroke-dashoffset: 12;
@@ -1911,37 +1808,20 @@
       opacity: 1;
     }
   }
-  @keyframes codec-team-scan {
-    0%,
-    100% {
-      opacity: 0.35;
-      transform: translateX(-18%);
-    }
-    50% {
-      opacity: 0.9;
-      transform: translateX(18%);
-    }
-  }
-  @keyframes codec-machine-pulse {
-    0%,
-    100% {
-      transform: scale(0.8);
-    }
-    50% {
-      transform: scale(1.2);
-    }
-  }
 }
 
-/* Team ambience: a quiet shared tint behind the grid, color = meaning. */
+/* A static tint avoids compositing every portrait into one filtered layer. */
 .ambCalm {
-  filter: drop-shadow(0 0 30px rgb(45 212 191 / 0.04));
+  --ambience: rgb(45 212 191 / 0.04);
 }
 .ambBusy {
-  filter: drop-shadow(0 0 40px rgb(56 189 248 / 0.09));
+  --ambience: rgb(56 189 248 / 0.06);
 }
 .ambAlert {
-  filter: drop-shadow(0 0 44px rgb(245 158 11 / 0.12));
+  --ambience: rgb(245 158 11 / 0.09);
+}
+.sceneStatus {
+  background: linear-gradient(90deg, var(--ambience, transparent), transparent 75%);
 }
 
 /* Output flow is a short evidence-backed pulse. Reduced-motion readers keep
@@ -2104,38 +1984,6 @@
   line-height: 1.35;
 }
 
-.mobileMetrics {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.34rem;
-}
-
-.mobileMetrics > div {
-  min-width: 0;
-  border: 1px solid rgb(255 255 255 / 0.08);
-  border-radius: 0.55rem;
-  padding: 0.34rem 0.4rem;
-  text-align: center;
-  background: rgb(24 24 31 / 0.62);
-}
-
-.mobileMetrics dt {
-  overflow: hidden;
-  font-family: var(--font-geist-mono), ui-monospace, monospace;
-  font-size: 0.4rem;
-  letter-spacing: 0.08em;
-  text-overflow: clip;
-  text-transform: uppercase;
-  color: rgb(161 161 170);
-}
-
-.mobileMetrics dd {
-  margin-top: 0.04rem;
-  color: rgb(244 244 245);
-  font-size: 0.82rem;
-  font-weight: 800;
-}
-
 .mobileAgentRail {
   display: flex;
   min-width: 0;
@@ -2167,6 +2015,7 @@
   font-size: 0.68rem;
 }
 
+.mobileAgentRail button[aria-current="true"],
 .mobileAgentRail button:focus-visible {
   border-color: rgb(34 211 238 / 0.8);
   outline: 2px solid rgb(34 211 238 / 0.24);
@@ -2397,24 +2246,14 @@
     grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
   }
 
-  .teamPulseHeader,
-  .teamPulseBody {
+  .teamPulseHeader {
     align-items: center;
     flex-direction: row;
     justify-content: space-between;
   }
 
-  .relationshipLegend {
-    justify-content: flex-end;
-  }
-
   .machineLanes {
     grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
-  }
-
-  .teamMetrics {
-    width: auto;
-    grid-template-columns: repeat(4, minmax(3.1rem, 1fr));
   }
 
   .cardStage {
@@ -2500,23 +2339,13 @@
     margin-left: auto;
   }
 
-  .teamPulseHeader,
-  .teamPulseBody {
+  .teamPulseHeader {
     align-items: stretch;
     flex-direction: column;
   }
 
-  .relationshipLegend {
-    justify-content: flex-start;
-  }
-
   .machineLanes {
     width: 100%;
-  }
-
-  .teamMetrics {
-    width: 100%;
-    grid-template-columns: repeat(2, minmax(3.1rem, 1fr));
   }
 
   .remoteFleet ul,
@@ -2533,10 +2362,6 @@
 @media (max-width: 360px) {
   .mobileOverview {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .mobileMetrics {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .mobileCardTrack {

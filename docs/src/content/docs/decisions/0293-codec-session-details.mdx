@@ -1,0 +1,45 @@
+---
+title: "ADR 0293: follow sessions across Codec views"
+description: Keep agent details, team counts and snapshot comparisons tied to the sessions that produced them.
+sidebar:
+  order: 293
+---
+
+**Date:** 2026-12-15
+
+**Status:** Accepted
+
+## Context
+
+A display name can belong to a local session, a remote session and a
+simulated card. Looking up the name on hover could offer controls for the
+wrong session. An old wait could also follow a name into a new session.
+Even a comparison that counted the right number of cards could miss a
+duplicate alongside a missing agent.
+
+## Alternatives considered
+
+Keeping a separate directory of names for each machine would still leave
+reused names ambiguous. Comparing only the visible cards would make
+searching for one person look like losing the rest of the team. A longer
+timeout would delay the warning after a disconnect and still flag a quiet
+connection eventually.
+
+## Decision
+
+Open details from the selected session in the current scene. Only live
+local cards can link to their session page. Limit activity totals to online
+agents. Search and status filters change the cards and relationships in
+view. A snapshot still compares the whole roster with the local records,
+reports duplicates and omissions, and identifies what it cannot verify.
+
+Reuse session boundaries and context measurements within a bounded window.
+Keep older gaps visible as lower bounds. A new session starts with its own
+evidence. A quiet connection can confirm that a scene is unchanged, and a
+reconnected reader gets a current scene without replaying missed effects.
+
+## Consequences
+
+Remote and simulated cards can show only the details supplied by their
+scene. If a session leaves the roster, its inspector closes. Someone with
+the same name who appears later gets a separate inspector.

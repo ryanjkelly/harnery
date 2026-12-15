@@ -6,7 +6,10 @@ import { createCodecReplayPhases } from "@/lib/codec/replay-scene";
 import { CodecView, createCodecSnapshotLoader } from "./CodecView";
 
 function scene(generatedAt: string): CodecScene {
-  return { schema_version: CODEC_SCHEMA_VERSION, generated_at: generatedAt } as CodecScene;
+  return {
+    ...createCodecReplayPhases()[0]!.scene,
+    generated_at: generatedAt,
+  };
 }
 
 function deferred<T>() {
@@ -34,6 +37,51 @@ function requestQueue() {
     },
   };
 }
+
+test("snapshot polls keep a quiet feed live and retry from the last applied tag", async () => {
+  const tags: Array<string | undefined> = [];
+  const initial = scene("2026-10-26T18:00:02.000Z");
+  const responses = [
+    Response.json(initial, { headers: { ETag: 'W/"one"' } }),
+    Response.json({ schema_version: CODEC_SCHEMA_VERSION }, { headers: { ETag: 'W/"bad"' } }),
+    new Response(null, { status: 304 }),
+    Response.json(initial),
+  ];
+  const events: string[] = [];
+  const loader = createCodecSnapshotLoader(
+    () => events.push("scene"),
+    () => events.push("failed"),
+    async (_, options) => {
+      tags.push(options.headers?.["If-None-Match"]);
+      return responses.shift()!;
+    },
+    () => events.push("unchanged"),
+  );
+  await loader.load();
+  await loader.load();
+  await loader.load();
+  loader.cancel(); // A live stream has replaced the polled snapshot.
+  await loader.load();
+  expect(tags).toEqual([undefined, 'W/"one"', 'W/"one"', undefined]);
+  expect(events).toEqual(["scene", "failed", "unchanged", "scene"]);
+});
+
+test("a hidden tab ignores late snapshot replies even when the request resolves", async () => {
+  const { requests, fetchSnapshot } = requestQueue();
+  const updates: string[] = [];
+  const loader = createCodecSnapshotLoader(
+    () => updates.push("scene"),
+    () => updates.push("failed"),
+    fetchSnapshot,
+  );
+  const controller = new AbortController();
+  const pending = loader.load(controller.signal);
+  controller.abort();
+  expect(requests[0]!.options.signal.aborted).toBe(true);
+  requests[0]!.response.resolve(Response.json(scene("2026-10-26T18:00:01.000Z")));
+  await pending;
+  expect(updates).toEqual([]);
+});
 
 test("a newer poll wins even when the aborted request still returns", async () => {
   const { requests, fetchSnapshot } = requestQueue();

@@ -30,7 +30,9 @@ export function CodecDurationStrip({
 }) {
   const timing = panel.timing;
   if (!timing) return null;
-  const values = liveDurationValues(timing, nowMs);
+  const stale = panel.presence?.value === "unknown";
+  const frozen = stale || panel.presence?.value === "offline";
+  const values = liveDurationValues(timing, frozen ? null : nowMs);
   const sessionOnly = timing.value.current_bucket === "unknown";
 
   return (
@@ -39,7 +41,9 @@ export function CodecDurationStrip({
         const value = values[field];
         if (value === undefined || (sessionOnly && field !== "session")) return null;
         const label =
-          field === "last-turn" && timing.value.last_turn_active ? "this turn" : LABELS[field];
+          field === "last-turn" && !frozen && timing.value.last_turn_active
+            ? "this turn"
+            : LABELS[field];
         const formattedValue = formatCodecDuration(value);
         const isPartialLifecycleDuration =
           timing.value.observed_from !== undefined && (field === "working" || field === "idle");
@@ -57,6 +61,7 @@ export function CodecDurationStrip({
                     {label} · {visibleValue}
                   </p>
                   <p>{DETAILS[field]}</p>
+                  {stale && <p>These times stop at the last signal from the agent.</p>}
                   {isPartialLifecycleDuration && (
                     <p>
                       This is a lower bound because only lifecycle time observed since{" "}
@@ -96,7 +101,10 @@ export function liveDurationValues(
 ): Record<DurationField, number | undefined> {
   const value = timing.value;
   const observedAt = Date.parse(timing.observed_at);
-  const delta = nowMs !== null && Number.isFinite(observedAt) ? Math.max(0, nowMs - observedAt) : 0;
+  const delta =
+    nowMs !== null && Number.isFinite(nowMs) && Number.isFinite(observedAt)
+      ? Math.max(0, nowMs - observedAt)
+      : 0;
   return {
     session: value.session_duration_ms + (value.session_active ? delta : 0),
     "last-turn":

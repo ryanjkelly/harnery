@@ -117,6 +117,75 @@ describe("readRemotePanels", () => {
     ]);
   });
 
+  test("current operations require live activity and a valid digest while explicit waits survive idle", () => {
+    const observed_at = "2026-08-16T11:59:35.000Z";
+    const operation = { category: "test", label: "Testing", event_id: "evt_test", observed_at };
+    const codec = { schema_version: 1, observed_at, operation };
+    writeBlob("peer", {
+      v: 1,
+      machine: "peer",
+      published_at: "2026-08-16T11:59:40.000Z",
+      agents: [
+        agent({ instance_id: "idle", activity: "idle", codec }),
+        agent({
+          instance_id: "stale",
+          codec: { ...codec, observed_at: "2026-08-16T11:54:00.000Z" },
+        }),
+        agent({ instance_id: "unknown", last_heartbeat: "2026-08-16T11:55:00.000Z", codec }),
+        agent({
+          instance_id: "wait",
+          activity: "needs_input",
+          codec: {
+            ...codec,
+            operation: { ...operation, category: "coordinate", label: "Waiting" },
+          },
+        }),
+      ],
+    });
+    const panels = readRemotePanels(NOW, root);
+    expect(panels.filter((panel) => panel.operation).map((panel) => panel.instance_id)).toEqual([
+      "wait",
+    ]);
+    expect(panels[1]?.remote_source?.digest?.value.state).toBe("stale");
+    expect(panels[2]?.presence.value).toBe("unknown");
+  });
+
+  test("malformed receipt times, future clocks and arbitrary operation labels cannot create live cues", () => {
+    const observed_at = "2026-08-16T11:59:35.000Z";
+    const future = "2026-08-17T11:59:35.000Z";
+    const operation = { category: "test", label: "Testing", event_id: "evt_test", observed_at };
+    const codec = { schema_version: 1, observed_at, operation };
+    writeBlob("future", { v: 1, machine: "future", published_at: future, agents: [agent()] });
+    writeBlob("peer", {
+      v: 1,
+      machine: "peer",
+      published_at: observed_at,
+      agents: [
+        agent({ instance_id: "future", last_heartbeat: future, codec }),
+        agent({ instance_id: "clock", codec: { ...codec, observed_at: future } }),
+        agent({
+          instance_id: "malformed",
+          codec: {
+            ...codec,
+            operation: { ...operation, observed_at: "missing" },
+            context: { used_percent: 77, confidence: "exact", event_id: "evt_context" },
+          },
+        }),
+        agent({
+          instance_id: "untrusted",
+          codec: { ...codec, operation: { ...operation, label: "private tool input" } },
+        }),
+      ],
+    });
+    const { machines, panels } = readRemotePresence(NOW, root);
+    expect(machines.map((row) => row.machine)).toEqual(["peer"]);
+    expect(panels[0]?.presence.value).toBe("unknown");
+    expect(panels[1]?.remote_source?.digest).toBeUndefined();
+    expect(panels[2]?.context_usage).toBeUndefined();
+    expect(panels.some((panel) => panel.operation)).toBe(false);
+    expect(JSON.stringify(panels)).not.toContain("private tool input");
+  });
+
   test("an aging blob degrades presence; an old one drops the machine", () => {
     writeBlob("aging", {
       v: 1,

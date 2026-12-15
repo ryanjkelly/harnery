@@ -1,3 +1,4 @@
+import type { AgentsSnapshot } from "@/lib/coord-reader";
 import type { CodecPanelScene, CodecSourceEvidence } from "./contracts";
 
 type CodecTiming = NonNullable<CodecPanelScene["timing"]>;
@@ -9,36 +10,31 @@ function eventTime(event: CodecSourceEvidence): number {
   return Date.parse(event.ts);
 }
 
-function timingBucket(event: CodecSourceEvidence): Exclude<TimingBucket, "stopped"> | undefined {
-  switch (event.event_type) {
-    case "turn.started":
-    case "wait.ended":
-      return "working";
-    case "session.started":
-    case "session.resumed":
-    case "turn.completed":
-    case "wait.started":
-    case "session.ended":
-      return "idle";
-    default:
-      return undefined;
-  }
-}
-
-/**
- * Project session wall-clock accounting from sanitized lifecycle evidence.
- * Working time follows active turns but explicit waits count as idle. The two
- * buckets therefore partition the complete measured session duration.
- */
 export function projectCodecTimings(
   events: readonly CodecSourceEvidence[],
   now: string,
   startedAtByInstance: ReadonlyMap<string, string> = new Map(),
 ): Map<string, CodecTiming> {
+  return projectCodecMeasurements(events, now, startedAtByInstance).timings;
+}
+
+/** Older measurements are joined only to generations represented in the
+ * current snapshot or action tail. They cannot create panels or prove liveness. */
+export function projectCodecMeasurements(
+  events: readonly CodecSourceEvidence[],
+  now: string,
+  startedAtByInstance: ReadonlyMap<string, string>,
+  snapshot?: Pick<AgentsSnapshot, "active" | "stale" | "terminal">,
+  earlierMeasurements?: ReadonlyMap<string, readonly CodecSourceEvidence[]>,
+) {
   const nowMs = Date.parse(now);
-  if (!Number.isFinite(nowMs)) return new Map();
+  const timings = new Map<string, CodecTiming>();
+  const contextByInstance = new Map<string, CodecSourceEvidence>();
+  if (!Number.isFinite(nowMs)) return { timings, contextByInstance };
 
   const byInstance = new Map<string, CodecSourceEvidence[]>();
+  const generations = new Map<string, string>();
+  const staleAt = new Map<string, number>();
   const seen = new Set<string>();
   for (const event of events) {
     const ts = eventTime(event);
@@ -47,103 +43,170 @@ export function projectCodecTimings(
     const rows = byInstance.get(event.instance_id) ?? [];
     rows.push(event);
     byInstance.set(event.instance_id, rows);
+    if (event.generation_id) generations.set(event.instance_id, event.generation_id);
+  }
+  if (snapshot) {
+    for (const hb of [...snapshot.terminal, ...snapshot.stale, ...snapshot.active]) {
+      const generation = hb.generation_id ?? hb.v3_generation_id;
+      if (generation) generations.set(hb.instance_id, generation);
+    }
+    for (const hb of snapshot.stale) {
+      // A disposable stale cache can still have live, evidence-backed work.
+      // Only a retained stale authority panel has unknown presence.
+      if (hb.ledger_state && hb.ledger_state !== "terminal") {
+        staleAt.set(hb.instance_id, Date.parse(hb.last_heartbeat));
+      }
+    }
+    for (const hb of snapshot.active) staleAt.delete(hb.instance_id);
   }
 
-  const timings = new Map<string, CodecTiming>();
-  const instanceIds = new Set([...byInstance.keys(), ...startedAtByInstance.keys()]);
+  const instanceIds = new Set([
+    ...byInstance.keys(),
+    ...startedAtByInstance.keys(),
+    ...generations.keys(),
+  ]);
   for (const instanceId of instanceIds) {
-    const unordered = byInstance.get(instanceId) ?? [];
-    const ordered = unordered.toSorted(
+    const generation = generations.get(instanceId);
+    const history = generation && earlierMeasurements?.get(generation);
+    const rows = (byInstance.get(instanceId) ?? []).filter(
+      (row) => !generation || !row.generation_id || row.generation_id === generation,
+    );
+    const stale = staleAt.has(instanceId);
+    let stopAt = staleAt.get(instanceId) ?? nowMs;
+    if (stale) {
+      if (!Number.isFinite(stopAt) || stopAt > nowMs) stopAt = 0;
+      for (const event of rows) {
+        if (
+          event.event_type !== "session.termination_observed" &&
+          event.event_type !== "lifecycle.sweep_observed"
+        ) {
+          stopAt = Math.max(stopAt, eventTime(event));
+        }
+      }
+      if (!stopAt) continue;
+    }
+    if (history) {
+      for (const row of history) {
+        if (
+          row.generation_id !== generation ||
+          seen.has(row.event_id) ||
+          !(eventTime(row) <= stopAt)
+        ) {
+          continue;
+        }
+        seen.add(row.event_id);
+        rows.push(row);
+      }
+    }
+    const ordered = rows.sort(
       (left, right) =>
         eventTime(left) - eventTime(right) || left.event_id.localeCompare(right.event_id),
     );
-    let boundaryIndex = -1;
-    for (let index = 0; index < ordered.length; index += 1) {
-      if (SESSION_BOUNDARIES.has(ordered[index]!.event_type)) boundaryIndex = index;
-    }
-
-    const started = boundaryIndex >= 0 ? ordered[boundaryIndex] : undefined;
+    const boundaryIndex = ordered.findLastIndex((event) =>
+      SESSION_BOUNDARIES.has(event.event_type),
+    );
+    const started = ordered[boundaryIndex];
     const heartbeatStartedAt = Date.parse(startedAtByInstance.get(instanceId) ?? "");
-    const boundarySource = started ? "event" : "heartbeat";
-    if (!started && (!Number.isFinite(heartbeatStartedAt) || heartbeatStartedAt > nowMs)) continue;
-
     const startedAt = started ? eventTime(started) : heartbeatStartedAt;
     const scoped = started
       ? ordered.slice(boundaryIndex)
-      : ordered.filter((event) => eventTime(event) >= startedAt);
-    const ended = scoped.find((event) => event.event_type === "session.ended");
-    const endedAt = ended ? eventTime(ended) : nowMs;
-    const measuredAt = Math.max(startedAt, Math.min(nowMs, endedAt));
-
-    let cursor = startedAt;
-    let bucket: Exclude<TimingBucket, "stopped"> = started ? "idle" : "unknown";
-    let observedFromEvent: CodecSourceEvidence | undefined;
-    let workingMs = 0;
-    let idleMs = 0;
-    for (const event of scoped) {
-      const ts = Math.max(cursor, Math.min(measuredAt, eventTime(event)));
-      const elapsed = ts - cursor;
-      if (bucket === "working") workingMs += elapsed;
-      else if (bucket === "idle") idleMs += elapsed;
-      cursor = ts;
-      const nextBucket = timingBucket(event);
-      if (nextBucket) {
-        if (bucket === "unknown") observedFromEvent = event;
-        bucket = nextBucket;
-      }
-      if (event === ended) break;
-    }
-    const remaining = measuredAt - cursor;
-    if (bucket === "working") workingMs += remaining;
-    else if (bucket === "idle") idleMs += remaining;
-    const observedFrom = started
-      ? undefined
-      : (observedFromEvent?.ts ?? new Date(measuredAt).toISOString());
-
-    const turnStarts = scoped.filter(
-      (event) => event.event_type === "turn.started" && eventTime(event) <= measuredAt,
-    );
-    const lastTurnStarted = turnStarts.at(-1);
-    let lastTurnDurationMs: number | undefined;
-    let lastTurnActive = false;
-    let turnTerminal: CodecSourceEvidence | undefined;
-    if (lastTurnStarted) {
-      const turnStartedAt = eventTime(lastTurnStarted);
-      turnTerminal = scoped.find(
-        (event) =>
-          event.event_type === "turn.completed" &&
-          eventTime(event) >= turnStartedAt &&
-          eventTime(event) <= measuredAt &&
-          (!lastTurnStarted.turn_id || !event.turn_id || event.turn_id === lastTurnStarted.turn_id),
-      );
-      const turnEndedAt = turnTerminal ? eventTime(turnTerminal) : measuredAt;
-      lastTurnDurationMs = Math.max(0, turnEndedAt - turnStartedAt);
-      lastTurnActive = !turnTerminal && !ended;
-    }
-
-    const evidenceIds = new Set<string>();
-    if (started) evidenceIds.add(started.event_id);
-    if (observedFromEvent) evidenceIds.add(observedFromEvent.event_id);
-    if (lastTurnStarted) evidenceIds.add(lastTurnStarted.event_id);
-    if (turnTerminal) evidenceIds.add(turnTerminal.event_id);
-    if (ended) evidenceIds.add(ended.event_id);
-    timings.set(instanceId, {
-      value: {
-        session_duration_ms: Math.max(0, measuredAt - startedAt),
-        ...(lastTurnDurationMs === undefined ? {} : { last_turn_duration_ms: lastTurnDurationMs }),
-        working_duration_ms: workingMs,
-        idle_duration_ms: idleMs,
-        boundary_source: boundarySource,
-        ...(observedFrom ? { observed_from: observedFrom } : {}),
-        session_active: !ended,
-        last_turn_active: lastTurnActive,
-        current_bucket: ended ? "stopped" : bucket,
-      },
-      provenance: started ? "event" : "projection",
-      confidence: started ? "high" : "medium",
-      observed_at: new Date(measuredAt).toISOString(),
-      evidence_event_ids: [...evidenceIds],
-    });
+      : ordered.filter((event) => !Number.isFinite(startedAt) || eventTime(event) >= startedAt);
+    const context = scoped.findLast((event) => event.event_type.startsWith("context."));
+    // An unavailable sample, particularly after compaction, supersedes older counts.
+    if (context?.used_percent !== undefined) contextByInstance.set(instanceId, context);
+    if (!Number.isFinite(startedAt) || startedAt > stopAt) continue;
+    timings.set(instanceId, measureSession(scoped, started, startedAt, stopAt, stale));
   }
-  return timings;
+  return { timings, contextByInstance };
+}
+
+/** Partition observed wall time. A wait can pause a turn, but its eventual
+ * completion cannot reopen that turn or end another concurrent wait. */
+function measureSession(
+  scoped: readonly CodecSourceEvidence[],
+  started: CodecSourceEvidence | undefined,
+  startedAt: number,
+  stopAt: number,
+  stale: boolean,
+): CodecTiming {
+  let cursor = startedAt;
+  let bucket: Exclude<TimingBucket, "stopped"> = started ? "idle" : "unknown";
+  let observedFromEvent: CodecSourceEvidence | undefined;
+  let workingMs = 0;
+  let idleMs = 0;
+  let lastTurnStarted: CodecSourceEvidence | undefined;
+  let turnTerminal: CodecSourceEvidence | undefined;
+  let ended: CodecSourceEvidence | undefined;
+  const waits = new Set<string>();
+  function accrue(ts: number) {
+    if (bucket === "working") workingMs += ts - cursor;
+    else if (bucket === "idle") idleMs += ts - cursor;
+    cursor = ts;
+  }
+  for (const event of scoped) {
+    const previous = bucket;
+    const mismatchedTurn =
+      lastTurnStarted?.turn_id && event.turn_id && event.turn_id !== lastTurnStarted.turn_id;
+    const wait = event.wait_id ?? event.span_id ?? "";
+    accrue(eventTime(event));
+    switch (event.event_type) {
+      case "turn.started":
+        lastTurnStarted = event;
+        turnTerminal = undefined;
+        waits.clear();
+        bucket = "working";
+        break;
+      case "wait.started":
+        if (mismatchedTurn || turnTerminal) break;
+        waits.add(wait);
+        bucket = "idle";
+        break;
+      case "wait.ended":
+        if (mismatchedTurn || turnTerminal || !waits.delete(wait) || waits.size) break;
+        bucket = lastTurnStarted ? "working" : "idle";
+        break;
+      case "turn.completed":
+        if (mismatchedTurn || turnTerminal) break;
+        turnTerminal = event;
+        waits.clear();
+        bucket = "idle";
+        break;
+      case "session.ended":
+        ended = event;
+        bucket = "idle";
+        break;
+    }
+    if (previous === "unknown" && bucket !== "unknown") observedFromEvent = event;
+    if (ended) break;
+  }
+  const measuredAt = ended ? eventTime(ended) : stopAt;
+  accrue(measuredAt);
+  const observedAt = new Date(measuredAt).toISOString();
+  const sessionActive = !ended && !stale;
+  const evidenceIds = new Set<string>();
+  for (const event of [started, observedFromEvent, lastTurnStarted, turnTerminal, ended]) {
+    if (event) evidenceIds.add(event.event_id);
+  }
+  return {
+    value: {
+      session_duration_ms: measuredAt - startedAt,
+      ...(lastTurnStarted
+        ? {
+            last_turn_duration_ms:
+              (turnTerminal ? eventTime(turnTerminal) : measuredAt) - eventTime(lastTurnStarted),
+          }
+        : {}),
+      working_duration_ms: workingMs,
+      idle_duration_ms: idleMs,
+      boundary_source: started ? "event" : "heartbeat",
+      ...(!started ? { observed_from: observedFromEvent?.ts ?? observedAt } : {}),
+      session_active: sessionActive,
+      last_turn_active: Boolean(sessionActive && lastTurnStarted && !turnTerminal),
+      current_bucket: sessionActive || bucket === "unknown" ? bucket : "stopped",
+    },
+    provenance: started ? "event" : "projection",
+    confidence: started ? "high" : "medium",
+    observed_at: observedAt,
+    evidence_event_ids: [...evidenceIds],
+  };
 }

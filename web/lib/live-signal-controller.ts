@@ -23,6 +23,8 @@ export interface LiveSignalControllerOptions {
   eventNames: () => string[];
   onEvent: (name: string, event: LiveSignalEvent) => void;
   onFallbackChange: () => void;
+  /** For conditional GET consumers that validate and apply a snapshot in one request. */
+  pollSnapshot?: (signal: AbortSignal) => Promise<void>;
   /** Called after every successful poll, changed or not. */
   onPollAnswer?: () => void;
   onStatus: (status: LiveSignalStatus) => void;
@@ -30,7 +32,7 @@ export interface LiveSignalControllerOptions {
 
 export interface LiveSignalControllerDeps {
   createSource: (url: string) => LiveSignalSource;
-  fetchVersion: (url: string) => Promise<string | undefined>;
+  fetchVersion: (url: string, signal: AbortSignal) => Promise<string | undefined>;
   setTimeout: (callback: () => void, ms: number) => unknown;
   clearTimeout: (handle: unknown) => void;
   setInterval: (callback: () => void, ms: number) => unknown;
@@ -52,6 +54,8 @@ export function createLiveSignalController(
   let initialWatchdog: unknown;
   let activityTimer: unknown;
   let pollTimer: unknown;
+  let pollTimeout: unknown;
+  let pollRequest: AbortController | undefined;
   let lastVersion: string | undefined;
   let retries = 0;
   let removeVisibility: (() => void) | undefined;
@@ -63,6 +67,9 @@ export function createLiveSignalController(
   const stopPolling = () => {
     if (pollTimer !== undefined) deps.clearInterval(pollTimer);
     pollTimer = undefined;
+    pollTimeout = clear(pollTimeout);
+    pollRequest?.abort();
+    pollRequest = undefined;
   };
   const closeStream = () => {
     reconnectTimer = clear(reconnectTimer);
@@ -77,14 +84,32 @@ export function createLiveSignalController(
   };
 
   const pollOnce = async () => {
-    const version = await deps.fetchVersion(options.versionUrl);
-    if (cancelled || version === undefined) return;
-    options.onPollAnswer?.();
-    if (lastVersion === undefined) {
-      lastVersion = version;
-    } else if (version !== lastVersion) {
-      lastVersion = version;
-      options.onFallbackChange();
+    if (pollRequest) return;
+    const request = new AbortController();
+    pollRequest = request;
+    pollTimeout = deps.setTimeout(() => {
+      request.abort();
+      if (pollRequest === request) pollRequest = undefined;
+    }, options.staleMs);
+    try {
+      if (options.pollSnapshot) {
+        await options.pollSnapshot(request.signal);
+        return;
+      }
+      const version = await deps.fetchVersion(options.versionUrl, request.signal);
+      if (request.signal.aborted || version === undefined) return;
+      options.onPollAnswer?.();
+      if (lastVersion === undefined) {
+        lastVersion = version;
+      } else if (version !== lastVersion) {
+        lastVersion = version;
+        options.onFallbackChange();
+      }
+    } finally {
+      if (pollRequest === request) {
+        pollTimeout = clear(pollTimeout);
+        pollRequest = undefined;
+      }
     }
   };
   const startPolling = () => {
@@ -92,7 +117,7 @@ export function createLiveSignalController(
     closeStream();
     options.onStatus("polling");
     lastVersion = undefined;
-    if (options.fetchOnFallbackStart) options.onFallbackChange();
+    if (!options.pollSnapshot && options.fetchOnFallbackStart) options.onFallbackChange();
     void pollOnce();
     pollTimer = deps.setInterval(() => void pollOnce(), options.pollMs);
   };
@@ -123,18 +148,22 @@ export function createLiveSignalController(
     }
     const next = deps.createSource(options.streamUrl);
     source = next;
+    // A broken connection may never deliver headers or an open event.
+    initialWatchdog = deps.setTimeout(startPolling, options.staleMs);
     next.onopen = () => {
+      if (source !== next) return;
       initialWatchdog = clear(initialWatchdog);
       initialWatchdog = deps.setTimeout(startPolling, options.watchdogMs);
     };
     for (const name of options.eventNames()) {
       next.addEventListener(name, (event) => {
-        markLive();
+        if (source !== next) return;
+        if (name !== "stale") markLive();
         options.onEvent(name, event);
       });
     }
-    next.addEventListener("stale", scheduleReconnect);
-    next.onerror = () => {
+    const failed = () => {
+      if (source !== next) return;
       closeStream();
       if (cancelled) return;
       retries += 1;
@@ -145,6 +174,8 @@ export function createLiveSignalController(
         reconnectTimer = deps.setTimeout(connect, Math.min(30_000, 1_000 * 2 ** retries));
       }
     };
+    next.addEventListener("stale", failed);
+    next.onerror = failed;
   };
 
   const onVisibility = () => {

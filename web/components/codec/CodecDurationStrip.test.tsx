@@ -134,3 +134,14 @@ test("a completed turn is labeled as the last turn", () => {
   const html = renderToStaticMarkup(<CodecDurationStrip panel={panel} nowMs={null} />);
   expect(html).toContain('aria-label="last turn duration: 3m 0s"');
 });
+
+test("stale signals freeze all clocks and no longer describe a live turn", () => {
+  const panel = { timing: TIMING, presence: { value: "unknown" } } as CodecPanelScene;
+  const html = renderToStaticMarkup(
+    <CodecDurationStrip panel={panel} nowMs={Date.parse("2026-09-05T10:05:00.000Z")} />,
+  );
+  expect(html).toContain('aria-label="session duration: 5m 0s"');
+  expect(html).toContain('aria-label="last turn duration: 3m 0s"');
+  expect(html).toContain('aria-label="working duration: 3m 0s"');
+  expect(durationTooltipMarkup(panel, "session")).toContain("stop at the last signal");
+});

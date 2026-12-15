@@ -73,7 +73,7 @@ import type {
   CodecEffectRuntimeHandle,
 } from "@/lib/codec/effects/contracts";
 import { deriveCodecEffects, effectForPreview } from "@/lib/codec/effects/derive";
-import { codecFeedHealth } from "@/lib/codec/feed-health";
+import { CODEC_FEED_STALE_AFTER_MS, codecFeedHealth } from "@/lib/codec/feed-health";
 import { type CodecLayout, type CodecViewMode, deriveCodecLayout } from "@/lib/codec/layout";
 import { stableCodecPanelOrder } from "@/lib/codec/panel-order";
 import {
@@ -96,6 +96,15 @@ import { useLiveSignal } from "@/lib/useLiveSignal";
 import { CodecCardAudit } from "./CodecCardAudit";
 import { CodecDurationStrip } from "./CodecDurationStrip";
 import { CodecEffectsLayer } from "./CodecEffectsLayer";
+import {
+  activityLabel,
+  InspectAgent,
+  InspectName,
+  RosterControls,
+  type RosterFilter,
+  SessionInspector,
+  selectRoster,
+} from "./CodecRoster";
 import { CodecRuntimeStrip } from "./CodecRuntimeStrip";
 import styles from "./codec.module.css";
 
@@ -297,6 +306,11 @@ export function CodecView({
       createCodecSnapshotLoader(
         (next) => ingestScene(next, false),
         () => setFeedFault(true),
+        fetch,
+        () => {
+          setLastSignalAt(new Date().toISOString());
+          setFeedFault(false);
+        },
       ),
     [ingestScene],
   );
@@ -305,28 +319,28 @@ export function CodecView({
     if (mode === "live") return () => snapshotLoader.cancel();
   }, [snapshotLoader, mode]);
 
+  const receiveScene = (ev: MessageEvent, animate: boolean) => {
+    const next = parseScene(ev);
+    if (!next) {
+      setFeedFault(true);
+      return;
+    }
+    snapshotLoader.cancel();
+    ingestScene(next, animate);
+  };
+
   useLiveSignal({
     streamUrl: "/api/codec-stream",
+    staleMs: CODEC_FEED_STALE_AFTER_MS,
     events: {
-      snapshot: (ev) => {
-        const next = parseScene(ev);
-        if (next) {
-          snapshotLoader.cancel();
-          ingestScene(next, false);
-        }
+      snapshot: (ev) => receiveScene(ev, false),
+      scene: (ev) => receiveScene(ev, true),
+      heartbeat: () => {
+        if (!feedFault) setLastSignalAt(new Date().toISOString());
       },
-      scene: (ev) => {
-        const next = parseScene(ev);
-        if (next) {
-          snapshotLoader.cancel();
-          ingestScene(next, true);
-        }
-      },
-      heartbeat: () => setLastSignalAt(new Date().toISOString()),
       stale: () => setFeedFault(true),
     },
-    onFallbackChange: snapshotLoader.load,
-    fetchOnFallbackStart: false, // the page server-renders a complete scene
+    pollSnapshot: snapshotLoader.load,
     enabled: mode === "live",
   });
 
@@ -361,14 +375,37 @@ export function CodecView({
     return () => clearInterval(timer);
   }, [mode, replayPhases.length, replayPlaying]);
 
-  const { current, stale, ended, panels } = useMemo(() => {
+  const ordered = useMemo(() => {
     const current = stableCodecPanelOrder(
       scene.panels.filter((p) => p.presence.value === "online"),
     );
     const stale = stableCodecPanelOrder(scene.panels.filter((p) => p.presence.value === "unknown"));
     const ended = stableCodecPanelOrder(scene.panels.filter((p) => p.presence.value === "offline"));
-    return { current, stale, ended, panels: [...current, ...stale, ...ended] };
+    return [...current, ...stale, ...ended];
   }, [scene.panels]);
+  const [filter, setFilter] = useState<RosterFilter>("All");
+  const [query, setQuery] = useState("");
+  const [inspected, setInspected] = useState<string | null>(null);
+  const inspectedPanel = inspected
+    ? scene.panels.find((panel) => panel.instance_id === inspected)
+    : undefined;
+  useEffect(() => {
+    if (inspected && !inspectedPanel) setInspected(null);
+  }, [inspected, inspectedPanel]);
+  const { visible: panels, counts } = useMemo(
+    () => selectRoster(ordered, filter, query),
+    [ordered, filter, query],
+  );
+  const visibleScene = useMemo(() => {
+    const ids = new Set(panels.map((panel) => panel.instance_id));
+    return {
+      ...scene,
+      panels,
+      relationships: scene.relationships.filter(
+        (edge) => ids.has(edge.from_instance_id) && ids.has(edge.to_instance_id),
+      ),
+    };
+  }, [scene, panels]);
   const panelNames = useMemo(
     () => new Map(scene.panels.map((panel) => [panel.instance_id, panel.identity.display_name])),
     [scene.panels],
@@ -439,8 +476,6 @@ export function CodecView({
       panel.parent_instance_id ? panelNames.get(panel.parent_instance_id.value) : undefined,
     [panelNames],
   );
-  const working = current.filter((panel) => panel.activity.value === "working").length;
-  const needsInput = current.filter((panel) => panel.activity.value === "needs-input").length;
   const mobileLayout = layout.composition === "mobile-deck";
   const balancedTwoRows = layout.composition === "balanced-two-row";
 
@@ -596,23 +631,21 @@ export function CodecView({
                 {feedFault ? "update failed" : `${formatElapsed(feedHealth.silenceMs)} no update`}
               </Badge>
             )}
-            <div className={styles.agentCounts}>
-              <span>{current.length} online</span>
-              <strong>{working} working</strong>
-              {needsInput > 0 && (
-                <span data-input>
-                  {needsInput} {needsInput === 1 ? "needs" : "need"} input
-                </span>
-              )}
-              {stale.length > 0 && <span>{stale.length} stale</span>}
-              {ended.length > 0 && <span>{ended.length} ended</span>}
-            </div>
+            {(ordered.length > 0 || query || filter !== "All") && (
+              <RosterControls
+                counts={counts}
+                filter={filter}
+                query={query}
+                onQuery={setQuery}
+                onFilter={setFilter}
+              />
+            )}
             {scene.semantic_service && <SemanticServiceUsage status={scene.semantic_service} />}
           </div>
           {mode === "live" && <CodecCardAudit scene={scene} />}
           <SceneControls
             remoteAvailable={scene.remote_machines.length > 0}
-            teamAvailable={panels.length > 0}
+            teamAvailable={ordered.length > 0}
             remoteOpen={remotePanelOpen}
             teamOpen={teamPanelOpen}
             fullscreen={fullscreen}
@@ -624,56 +657,103 @@ export function CodecView({
         </div>
       </div>
 
-      <SceneClock.Provider value={mode === "live" && !feedHealth.stale ? clockNow : null}>
-        {panels.length === 0 ? (
-          <p className={styles.emptyScene}>
-            No active agents. Panels appear when a session starts.
-          </p>
-        ) : mobileLayout ? (
-          <MobileCodecDeck
-            scene={scene}
-            panels={panels}
-            parentNameFor={parentNameFor}
-            effectEndpoints={effectEndpoints}
-          />
-        ) : (
-          <>
-            {remotePanelOpen && <RemoteFleet machines={scene.remote_machines} />}
-            {teamPanelOpen && <TeamPulse scene={scene} />}
-            <div ref={gridRef} data-codec-card-stage className={styles.cardStage}>
-              <RelationshipLines scene={scene} gridRef={gridRef} />
-              <div
-                data-codec-grid
-                data-panel-count={panels.length}
-                data-codec-composition={layout.composition}
-                data-codec-centering={layout.centering}
-                data-codec-card-height={layout.cardHeight}
-                data-codec-body-overflow={layout.bodyOverflow}
-                data-codec-layout-rows={layout.rows}
-                data-codec-layout-columns={layout.columns}
-                className={styles.panelGrid}
-                style={
-                  balancedTwoRows
-                    ? ({
-                        "--codec-balanced-track-count": layout.columns * 2,
-                      } as CSSProperties)
-                    : undefined
-                }
-              >
-                {panels.map((panel, index) => (
-                  <CodecPanel
-                    key={panel.instance_id}
-                    panel={panel}
-                    parentName={parentNameFor(panel)}
-                    effect={effectEndpoints[panel.instance_id]}
-                    balancedRowStart={layout.centering === "last-row" && index === layout.columns}
-                  />
-                ))}
-              </div>
+      <InspectAgent.Provider value={setInspected}>
+        <SceneClock.Provider
+          value={mode === "live" ? (feedHealth.stale ? Date.parse(lastSignalAt) : clockNow) : null}
+        >
+          {inspectedPanel && (
+            <SessionInspector
+              key={inspectedPanel.instance_id}
+              panel={inspectedPanel}
+              scene={scene}
+              live={mode === "live"}
+              stale={feedHealth.stale}
+              onClose={() => setInspected(null)}
+            >
+              <CodecRuntimeStrip panel={inspectedPanel} />
+              <SessionDurations panel={inspectedPanel} />
+              {inspectedPanel.artifact_cue && mode === "live" && !inspectedPanel.machine && (
+                <ArtifactCueDetails
+                  key={inspectedPanel.artifact_cue.observed_at}
+                  cue={inspectedPanel.artifact_cue}
+                />
+              )}
+            </SessionInspector>
+          )}
+          {scene.remote_machines.length > 0 &&
+            (mobileLayout ? (
+              <details className={styles.mobileFleet}>
+                <summary>Remote fleet ({scene.remote_machines.length})</summary>
+                <RemoteFleet machines={scene.remote_machines} />
+              </details>
+            ) : (
+              remotePanelOpen && <RemoteFleet machines={scene.remote_machines} />
+            ))}
+          {panels.length === 0 ? (
+            <div className={styles.emptyScene} role="status">
+              {query || filter !== "All" ? (
+                <>
+                  No agents match.{" "}
+                  <button
+                    type="button"
+                    className="text-cyan-300 underline"
+                    onClick={() => {
+                      setFilter("All");
+                      setQuery("");
+                    }}
+                  >
+                    Clear filters
+                  </button>
+                </>
+              ) : (
+                "No active agents. Panels appear when a session starts."
+              )}
             </div>
-          </>
-        )}
-      </SceneClock.Provider>
+          ) : mobileLayout ? (
+            <MobileCodecDeck
+              scene={visibleScene}
+              panels={panels}
+              parentNameFor={parentNameFor}
+              effectEndpoints={effectEndpoints}
+            />
+          ) : (
+            <>
+              {teamPanelOpen && <TeamPulse scene={visibleScene} />}
+              <div ref={gridRef} data-codec-card-stage className={styles.cardStage}>
+                <RelationshipLines scene={visibleScene} gridRef={gridRef} />
+                <div
+                  data-codec-grid
+                  data-panel-count={panels.length}
+                  data-codec-composition={layout.composition}
+                  data-codec-centering={layout.centering}
+                  data-codec-card-height={layout.cardHeight}
+                  data-codec-body-overflow={layout.bodyOverflow}
+                  data-codec-layout-rows={layout.rows}
+                  data-codec-layout-columns={layout.columns}
+                  className={styles.panelGrid}
+                  style={
+                    balancedTwoRows
+                      ? ({
+                          "--codec-balanced-track-count": layout.columns * 2,
+                        } as CSSProperties)
+                      : undefined
+                  }
+                >
+                  {panels.map((panel, index) => (
+                    <CodecPanel
+                      key={panel.instance_id}
+                      panel={panel}
+                      parentName={parentNameFor(panel)}
+                      effect={effectEndpoints[panel.instance_id]}
+                      balancedRowStart={layout.centering === "last-row" && index === layout.columns}
+                    />
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+        </SceneClock.Provider>
+      </InspectAgent.Provider>
     </div>
   );
 }
@@ -710,9 +790,38 @@ const MobileCodecDeck = memo(function MobileCodecDeck({
   effectEndpoints: CodecEffectEndpointMap;
 }) {
   const summary = summarizeCodecTeam(scene);
-  const working = panels.filter((panel) => panel.activity.value === "working").length;
-  const needsInput = panels.filter((panel) => panel.activity.value === "needs-input").length;
-
+  const track = useRef<HTMLDivElement>(null);
+  const [active, setActive] = useState<string>();
+  const current = panels.find((p) => p.instance_id === active) ?? panels[0];
+  useEffect(() => {
+    const root = track.current;
+    if (!root || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries)
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.55) {
+            const id = entry.target.getAttribute("data-instance");
+            if (id) setActive(id);
+          }
+      },
+      { root, threshold: 0.55 },
+    );
+    for (const panel of panels) {
+      const child = document.getElementById(`mobile-agent-${panel.instance_id}`);
+      if (child) observer.observe(child);
+    }
+    return () => observer.disconnect();
+  }, [panels]);
+  const currentId = current?.instance_id;
+  useEffect(() => {
+    const button = document.getElementById(`mobile-jump-${currentId}`);
+    const rail = button?.parentElement;
+    if (!button || !rail) return;
+    const bounds = button.getBoundingClientRect();
+    const viewport = rail.getBoundingClientRect();
+    if (bounds.left < viewport.left || bounds.right > viewport.right)
+      rail.scrollLeft += bounds.left - viewport.left - (viewport.width - bounds.width) / 2;
+  }, [currentId]);
   const focusAgent = (panel: CodecPanelScene) => {
     document.getElementById(`mobile-agent-${panel.instance_id}`)?.scrollIntoView({
       behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -731,29 +840,13 @@ const MobileCodecDeck = memo(function MobileCodecDeck({
             <p className={styles.mobileEyebrow}>Team activity</p>
             <h2>{panels.length} agents in view</h2>
             <p>
-              {working} working · {needsInput} {needsInput === 1 ? "needs" : "need"} input ·{" "}
-              {summary.machines.length} machine
+              {summary.working} working · {summary.needs_input}{" "}
+              {summary.needs_input === 1 ? "needs" : "need"} input · {summary.machines.length}{" "}
+              machine
               {summary.machines.length === 1 ? "" : "s"}
             </p>
           </div>
-          <dl className={styles.mobileMetrics}>
-            <div>
-              <dt>Links</dt>
-              <dd>{summary.relationships.length}</dd>
-            </div>
-            <div>
-              <dt>Active deps</dt>
-              <dd>{summary.dependencies.active}</dd>
-            </div>
-            <div>
-              <dt>Waiting</dt>
-              <dd>{summary.dependencies.waiting}</dd>
-            </div>
-            <div>
-              <dt>Blocked</dt>
-              <dd>{summary.dependencies.blocked}</dd>
-            </div>
-          </dl>
+          {summary.delegated > 0 && <p>{summary.delegated} delegated</p>}
         </div>
       )}
 
@@ -766,7 +859,9 @@ const MobileCodecDeck = memo(function MobileCodecDeck({
           <button
             key={panel.instance_id}
             type="button"
-            data-activity={panel.activity.value}
+            id={`mobile-jump-${panel.instance_id}`}
+            aria-current={panel === current ? "true" : undefined}
+            data-activity={panel.presence.value === "online" ? panel.activity.value : "unknown"}
             onClick={() => focusAgent(panel)}
             aria-label={`Show ${panel.identity.display_name}`}
           >
@@ -777,10 +872,12 @@ const MobileCodecDeck = memo(function MobileCodecDeck({
       </nav>
 
       <div className={styles.mobileDeckLabel}>
-        <span>Swipe agents</span>
-        <span>{panels.length} cards</span>
+        <span>{panels.length > 1 ? "Swipe agents" : "Agent"}</span>
+        <span>
+          {(current ? panels.indexOf(current) : -1) + 1} of {panels.length}
+        </span>
       </div>
-      <div data-codec-mobile-card-track className={styles.mobileCardTrack}>
+      <div ref={track} data-codec-mobile-card-track className={styles.mobileCardTrack}>
         {panels.map((panel, index) => (
           <MobileCodecPanel
             key={panel.instance_id}
@@ -848,11 +945,7 @@ function MobileCodecPanel({
           <p className={styles.mobileCardOrdinal}>
             Agent {String(position).padStart(2, "0")} / {String(total).padStart(2, "0")}
           </p>
-          <AgentChip
-            name={panel.identity.display_name}
-            prefix=""
-            className={styles.mobileCardName}
-          />
+          <InspectName panel={panel} className={styles.mobileCardName} />
         </div>
         <div className={styles.cardUtilities}>
           {panel.has_artifact_workspace && (
@@ -885,6 +978,7 @@ function MobileCodecPanel({
       </div>
       <div className={styles.mobileCardDetails}>
         <CardActivity panel={panel} parentName={parentName} />
+        <RelayAge panel={panel} />
       </div>
     </article>
   );
@@ -940,18 +1034,18 @@ function SceneControls({
       <Tooltip
         side="bottom"
         align="end"
-        content={`${teamOpen ? "Hide" : "Show"} the Coordination field side panel. This preference persists in this browser.`}
+        content={`${teamOpen ? "Hide" : "Show"} the Team side panel. This preference persists in this browser.`}
       >
         <button
           type="button"
           data-codec-panel-toggle="team"
-          aria-label={`${teamOpen ? "Hide" : "Show"} Coordination field panel`}
+          aria-label={`${teamOpen ? "Hide" : "Show"} Team panel`}
           aria-pressed={teamOpen}
           disabled={!teamAvailable}
           onClick={onToggleTeam}
         >
           <TeamIcon aria-hidden />
-          <span>Field</span>
+          <span>Team</span>
         </button>
       </Tooltip>
       <Tooltip
@@ -982,7 +1076,10 @@ function SceneControls({
 function RemoteFleet({ machines }: { machines: CodecRemoteMachine[] }) {
   const fresh = machines.filter((machine) => machine.state === "fresh").length;
   const aging = machines.filter((machine) => machine.state === "aging").length;
-  const offline = machines.filter((machine) => machine.state === "offline").length;
+  const offline = machines
+    .filter((machine) => machine.state === "offline")
+    .sort((a, b) => a.age_ms - b.age_ms);
+  const active = machines.filter((machine) => machine.state !== "offline");
   return (
     <section
       data-codec-remote-fleet
@@ -993,34 +1090,63 @@ function RemoteFleet({ machines }: { machines: CodecRemoteMachine[] }) {
         <div>
           <p className={styles.teamPulseKicker}>Remote fleet</p>
           <strong>
-            {fresh} fresh · {aging} aging · {offline} offline
+            {fresh} fresh · {aging} aging · {offline.length} offline
           </strong>
         </div>
-        <small>expired relay files never restore agent cards</small>
       </header>
-      <ul>
-        {machines.map((machine) => (
-          <li key={machine.machine} data-state={machine.state}>
-            <span aria-hidden />
-            <strong>{machine.machine}</strong>
-            <small>
-              {machine.state} · {formatElapsed(machine.age_ms)} since relay
-              {machine.visible_agent_count > 0
-                ? ` · ${machine.visible_agent_count} visible ${machine.visible_agent_count === 1 ? "agent" : "agents"}`
-                : ""}
-            </small>
-          </li>
-        ))}
-      </ul>
+      {active.length > 0 && <FleetList machines={active} />}
+      {offline.length > 0 && (
+        <details>
+          <summary>Offline machines ({offline.length})</summary>
+          <FleetList machines={offline} />
+        </details>
+      )}
     </section>
+  );
+}
+
+function FleetList({ machines }: { machines: CodecRemoteMachine[] }) {
+  return (
+    <ul>
+      {machines.map((machine) => (
+        <li key={machine.machine} data-state={machine.state}>
+          <span aria-hidden />
+          <strong>{machine.machine}</strong>
+          <small>
+            {machine.state} ·{" "}
+            {machine.age_ms >= 86_400_000
+              ? `${Math.floor(machine.age_ms / 86_400_000)}d`
+              : formatElapsed(machine.age_ms)}{" "}
+            ago
+            {machine.visible_agent_count > 0
+              ? ` · ${machine.visible_agent_count} ${machine.visible_agent_count === 1 ? "agent" : "agents"}`
+              : ""}
+          </small>
+        </li>
+      ))}
+    </ul>
   );
 }
 
 function parseCodecScene(value: unknown): CodecScene | null {
   if (typeof value !== "object" || value === null) return null;
-  const candidate = value as { schema_version?: unknown };
-  return candidate.schema_version === CODEC_SCHEMA_VERSION ? (value as CodecScene) : null;
+  const candidate = value as Partial<CodecScene>;
+  if (
+    candidate.schema_version !== CODEC_SCHEMA_VERSION ||
+    typeof candidate.generated_at !== "string" ||
+    !candidate.team_ambience ||
+    !Array.isArray(candidate.panels) ||
+    !Array.isArray(candidate.relationships) ||
+    !Array.isArray(candidate.remote_machines) ||
+    !Array.isArray(candidate.transients)
+  ) {
+    return null;
+  }
+  return value as CodecScene;
 }
+
+type SnapshotResponse = Pick<Response, "ok" | "json"> &
+  Partial<Pick<Response, "headers" | "status">>;
 
 /** Polling is a snapshot recovery path; a later request or stream scene wins. */
 export function createCodecSnapshotLoader(
@@ -1028,34 +1154,48 @@ export function createCodecSnapshotLoader(
   onFailure: () => void,
   fetchSnapshot: (
     url: string,
-    options: { cache: "no-store"; signal: AbortSignal },
-  ) => Promise<Pick<Response, "ok" | "json">> = (url, options) => fetch(url, options),
+    options: { cache: "no-store"; signal: AbortSignal; headers?: Record<string, string> },
+  ) => Promise<SnapshotResponse> = fetch,
+  onUnchanged?: () => void,
 ) {
   let active: AbortController | null = null;
+  let etag: string | null = null;
 
   const cancel = () => {
     active?.abort();
     active = null;
+    etag = null;
   };
 
-  const load = async (): Promise<void> => {
-    cancel();
+  const load = async (pollSignal?: AbortSignal): Promise<void> => {
+    if (pollSignal?.aborted) return;
+    active?.abort();
     const controller = new AbortController();
+    const signal = pollSignal
+      ? AbortSignal.any([pollSignal, controller.signal])
+      : controller.signal;
     active = controller;
     try {
       const response = await fetchSnapshot("/api/codec-scene", {
         cache: "no-store",
-        signal: controller.signal,
+        signal,
+        ...(etag ? { headers: { "If-None-Match": etag } } : {}),
       });
+      if (active !== controller || signal.aborted) return;
+      if (response.status === 304 && etag) {
+        onUnchanged?.();
+        return;
+      }
       if (!response.ok) throw new Error("Codec snapshot request failed");
       const next: unknown = await response.json();
       // Aborting fetch is best effort; a response may already be decoding.
-      if (active !== controller || controller.signal.aborted) return;
+      if (active !== controller || signal.aborted) return;
       const scene = parseCodecScene(next);
       if (!scene) throw new Error("Codec snapshot returned an unsupported scene");
       onScene(scene);
+      etag = response.headers?.get("etag") ?? null;
     } catch {
-      if (active === controller && !controller.signal.aborted) onFailure();
+      if (active === controller && !signal.aborted) onFailure();
     } finally {
       if (active === controller) active = null;
     }
@@ -1180,11 +1320,8 @@ function RelationshipLines({
   );
 }
 
-function TeamPulse({ scene }: { scene: CodecScene }) {
+const TeamPulse = memo(function TeamPulse({ scene }: { scene: CodecScene }) {
   const summary = summarizeCodecTeam(scene);
-  const dependencyTotal =
-    summary.dependencies.active + summary.dependencies.waiting + summary.dependencies.blocked;
-
   return (
     <section
       data-codec-team-map
@@ -1193,76 +1330,55 @@ function TeamPulse({ scene }: { scene: CodecScene }) {
     >
       <header className={styles.teamPulseHeader}>
         <div>
-          <p className={styles.teamPulseKicker}>Coordination field</p>
+          <p className={styles.teamPulseKicker}>Team</p>
           <h2 id="codec-team-map-title">
-            {summary.machines.length} {summary.machines.length === 1 ? "machine" : "machines"} ·{" "}
-            {summary.relationships.length} live{" "}
-            {summary.relationships.length === 1 ? "link" : "links"}
+            {summary.online} online · {summary.working} working
           </h2>
-        </div>
-        <div className={styles.relationshipLegend}>
-          <span data-tone="coordination">delegation</span>
-          <span data-tone="active">active dependency</span>
-          <span data-tone="waiting">waiting</span>
-          <span data-tone="blocked">blocked</span>
+          {summary.needs_input > 0 && (
+            <p className="text-xs text-amber-300">{summary.needs_input} awaiting input</p>
+          )}
+          {summary.blocked > 0 && <p className="text-xs text-red-300">{summary.blocked} blocked</p>}
         </div>
       </header>
-
-      <div className={styles.teamPulseBody}>
-        <section className={styles.machineLanes} aria-label="Agents by machine">
-          {summary.machines.map((machine) => (
-            <article
-              key={machine.key}
-              className={cn(styles.machineLane, machine.remote && styles.machineLaneRemote)}
-            >
-              <header>
-                <span className={styles.machineBeacon} aria-hidden />
-                <strong>{machine.label}</strong>
-                <small>{machine.remote ? "relay" : "local"}</small>
-              </header>
-              <ul>
-                {machine.panels.map((panel) => (
+      <section className={styles.machineLanes} aria-label="Agents by machine">
+        {summary.machines.map((machine) => (
+          <article
+            key={machine.key}
+            className={cn(styles.machineLane, machine.remote && styles.machineLaneRemote)}
+          >
+            <header>
+              <span className={styles.machineBeacon} aria-hidden />
+              <strong>{machine.label}</strong>
+              <small>{machine.panels.length}</small>
+            </header>
+            <ul>
+              {machine.panels.map((panel) => {
+                const parent =
+                  panel.parent_instance_id &&
+                  scene.panels.find((p) => p.instance_id === panel.parent_instance_id?.value);
+                return (
                   <li
                     key={panel.instance_id}
                     data-presence={panel.presence.value}
-                    data-activity={panel.activity.value}
-                    title={`${panel.identity.display_name}: ${panel.activity.value}, ${panel.presence.value}`}
+                    data-activity={activityLabel(panel)}
                   >
-                    <span aria-hidden />
-                    {panel.identity.display_name}
+                    <InspectName panel={panel} />
+                    <small>{activityLabel(panel)}</small>
+                    {parent && (
+                      <small className={styles.delegation}>
+                        From {parent.identity.display_name}
+                      </small>
+                    )}
                   </li>
-                ))}
-              </ul>
-            </article>
-          ))}
-        </section>
-
-        <dl className={styles.teamMetrics}>
-          <div data-tone="coordination">
-            <dt>Delegated</dt>
-            <dd>{summary.delegated}</dd>
-          </div>
-          <div data-tone="active">
-            <dt>Active deps</dt>
-            <dd>{summary.dependencies.active}</dd>
-          </div>
-          <div data-tone="waiting">
-            <dt>Waiting</dt>
-            <dd>{summary.dependencies.waiting}</dd>
-          </div>
-          <div data-tone="blocked">
-            <dt>Blocked</dt>
-            <dd>{summary.dependencies.blocked}</dd>
-          </div>
-        </dl>
-        <p className="sr-only">
-          {summary.local_agents} local agents, {summary.remote_agents} remote agents,{" "}
-          {dependencyTotal} dependencies.
-        </p>
-      </div>
+                );
+              })}
+            </ul>
+          </article>
+        ))}
+      </section>
     </section>
   );
-}
+});
 
 /** Attention overlays tint the panel edge; the house color grammar (sky =
  * act now, amber = friction, red = error, emerald = done) carries state. */
@@ -1346,11 +1462,7 @@ const CodecPanel = memo(function CodecPanel({
         <div className={styles.cardHeading}>
           <div className="min-w-0 flex-1">
             <div data-codec-agent-name className="truncate">
-              <AgentChip
-                name={panel.identity.display_name}
-                prefix=""
-                className={styles.panelName}
-              />
+              <InspectName panel={panel} className={styles.panelName} />
             </div>
             <Tooltip
               side="bottom"
@@ -1402,33 +1514,25 @@ const CodecPanel = memo(function CodecPanel({
         <CodecRuntimeStrip panel={panel} />
         <div className={styles.cardScroll}>
           <CardActivity panel={panel} parentName={parentName} />
-          {panel.remote_source && (
-            <Tooltip
-              side="top"
-              align="start"
-              triggerClassName={styles.fullWidthTooltip}
-              content="Remote freshness is measured from the encrypted presence relay and its bounded Codec digest. Raw #intent text never crosses the relay."
-            >
-              <p data-codec-remote-source className="mt-2 text-[11px] text-muted-foreground">
-                relay {panel.remote_source.relay.value.state} ·{" "}
-                {formatElapsed(panel.remote_source.relay.value.age_ms)} old
-                {panel.remote_source.digest ? (
-                  <>
-                    {" "}
-                    · digest {panel.remote_source.digest.value.state} ·{" "}
-                    {formatElapsed(panel.remote_source.digest.value.age_ms)} old
-                  </>
-                ) : (
-                  <> · digest unavailable</>
-                )}
-              </p>
-            </Tooltip>
-          )}
+          <RelayAge panel={panel} />
         </div>
       </div>
     </section>
   );
 });
+
+function RelayAge({ panel }: { panel: CodecPanelScene }) {
+  const source = panel.remote_source;
+  if (!source) return null;
+  return (
+    <p data-codec-remote-source className="mt-2 text-xs text-muted-foreground">
+      Relay {source.relay.value.state} · {formatElapsed(source.relay.value.age_ms)} old ·{" "}
+      {source.digest
+        ? `digest ${source.digest.value.state} · ${formatElapsed(source.digest.value.age_ms)} old`
+        : "digest unavailable"}
+    </p>
+  );
+}
 
 function isWorking(panel: CodecPanelScene) {
   return panel.presence.value === "online" && panel.activity.value === "working";
@@ -1473,18 +1577,8 @@ function CardActivity({ panel, parentName }: { panel: CodecPanelScene; parentNam
   );
 }
 
-function portraitLabel(panel: CodecPanelScene): string {
-  if (panel.presence.value === "offline") return "Offline";
-  if (panel.presence.value === "unknown") return "Signal stale";
-  if (panel.activity.value === "needs-input") return "Needs input";
-  if (panel.activity.value === "working") return "Working";
-  if (panel.lifecycle.value === "done") return "Done";
-  if (panel.lifecycle.value === "blocked") return "Blocked";
-  return panel.activity.value === "idle" ? "Idle" : "Activity unknown";
-}
-
 function PortraitSurface({ panel }: { panel: CodecPanelScene }) {
-  const label = portraitLabel(panel);
+  const label = activityLabel(panel);
   const detail =
     isWorking(panel) &&
     ![

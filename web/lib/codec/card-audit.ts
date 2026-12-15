@@ -1,26 +1,15 @@
 import type { AgentsSnapshot, Heartbeat } from "@/lib/coord-reader";
 
-import type { CodecScene } from "./contracts";
-
-export interface CodecCardCapture {
-  captured_at: string;
-  scene_generated_at: string;
-  cards: Array<{
-    instance_id: string;
-    display_name: string;
-    machine?: string;
-    task: string | null;
-    presence: string;
-    activity: string;
-    lifecycle: string;
-    ledger_state: string | null;
-    updated_at: string;
-  }>;
-}
+import {
+  liveInstanceIdV3,
+  nativeInstanceIdV3,
+} from "../../../src/core/events/v3/live-route-observer";
+import type { CodecCardCapture } from "./card-capture";
 
 export interface CodecCardAuditFinding {
   instance_id: string;
   display_name: string;
+  machine?: string;
   field: string;
   card: string | null;
   known: string | null;
@@ -36,25 +25,6 @@ export interface CodecCardAuditReport {
   summary: { checked: number; mismatches: number; unverified: number };
 }
 
-/** Capture exactly the data currently driving each rendered card. */
-export function captureCodecCards(scene: CodecScene, capturedAt: string): CodecCardCapture {
-  return {
-    captured_at: capturedAt,
-    scene_generated_at: scene.generated_at,
-    cards: scene.panels.map((panel) => ({
-      instance_id: panel.instance_id,
-      display_name: panel.identity.display_name,
-      ...(panel.machine ? { machine: panel.machine } : {}),
-      task: panel.identity.task?.value ?? null,
-      presence: panel.presence.value,
-      activity: panel.activity.value,
-      lifecycle: panel.lifecycle.value,
-      ledger_state: panel.ledger_state?.value ?? null,
-      updated_at: panel.updated_at,
-    })),
-  };
-}
-
 /** Compare a browser-held card snapshot with an independent, current V3 read. */
 export function compareCodecCards(
   capture: CodecCardCapture,
@@ -62,48 +32,21 @@ export function compareCodecCards(
   checkedAt: string,
 ): CodecCardAuditReport {
   const findings: CodecCardAuditFinding[] = [];
-  const localCards = capture.cards.filter((card) => !card.machine);
-  for (const card of capture.cards) {
-    if (!card.machine) continue;
-    findings.push({
-      instance_id: card.instance_id,
-      display_name: card.display_name,
-      field: "authority",
-      card: null,
-      known: null,
-      explanation: "Remote cards must be compared on their source machine.",
-      severity: "unverified",
-    });
-  }
   const readState = authority.meta.read_state;
-  if (readState.ok === false) {
-    return {
-      capture,
-      checked_at: checkedAt,
-      authority_read_state: readState,
-      findings: [
-        ...findings,
-        ...localCards.map((card): CodecCardAuditFinding => ({
-          instance_id: card.instance_id,
-          display_name: card.display_name,
-          field: "authority",
-          card: null,
-          known: null,
-          explanation: readState.reason,
-          severity: "unverified",
-        })),
-      ],
-      summary: { checked: 0, mismatches: 0, unverified: capture.cards.length },
-    };
-  }
-
-  const rows = [...authority.active, ...authority.stale, ...authority.terminal];
+  // Terminal rows may retain only the canonical ledger ID. Join in that
+  // space even when a row has no native alias or the native ID was hashed.
   const byId = new Map<string, Heartbeat>();
-  for (const row of rows) {
-    byId.set(row.instance_id, row);
-    if (row.v3_instance_id) byId.set(row.v3_instance_id, row);
+  if (readState.ok) {
+    for (const row of [...authority.active, ...authority.stale, ...authority.terminal]) {
+      for (const id of [row.instance_id, row.v3_instance_id]) {
+        if (!id) continue;
+        const alias = liveInstanceIdV3(id);
+        if (!byId.has(alias)) byId.set(alias, row);
+      }
+    }
   }
   const capturedIds = new Set<string>();
+  const seen = new Set<string>();
   const mismatch = (
     card: CodecCardCapture["cards"][number],
     field: string,
@@ -114,6 +57,7 @@ export function compareCodecCards(
     findings.push({
       instance_id: card.instance_id,
       display_name: card.display_name,
+      ...(card.machine ? { machine: card.machine } : {}),
       field,
       card: cardValue,
       known,
@@ -121,8 +65,32 @@ export function compareCodecCards(
       severity: "mismatch",
     });
 
-  for (const card of localCards) {
-    const row = byId.get(card.instance_id);
+  for (const card of capture.cards) {
+    const id = liveInstanceIdV3(card.instance_id);
+    const row = card.machine ? undefined : byId.get(id);
+    const key = JSON.stringify([card.machine, row?.instance_id ?? id]);
+    if (seen.has(key)) {
+      mismatch(card, "card", "duplicate", "one card", "The same session appears more than once.");
+    }
+    seen.add(key);
+    const unavailable = card.machine
+      ? "Check this card on its source machine."
+      : readState.ok
+        ? null
+        : readState.reason;
+    if (unavailable !== null) {
+      findings.push({
+        instance_id: card.instance_id,
+        display_name: card.display_name,
+        ...(card.machine ? { machine: card.machine } : {}),
+        field: "authority",
+        card: null,
+        known: null,
+        explanation: unavailable,
+        severity: "unverified",
+      });
+      continue;
+    }
     if (!row) {
       findings.push({
         instance_id: card.instance_id,
@@ -131,7 +99,7 @@ export function compareCodecCards(
         card: "visible",
         known: null,
         explanation:
-          "No current authoritative row; recent event-only cards cannot be verified here.",
+          "No coordination record was found. This card may come from recent events alone.",
         severity: "unverified",
       });
       continue;
@@ -143,9 +111,29 @@ export function compareCodecCards(
         "card",
         "visible",
         "terminal",
-        "The session has ended and should have left Codec.",
+        "The session had ended by the time of the check.",
       );
       continue;
+    }
+    // A missing pool name falls back to the ID or its short prefix. Neither
+    // is evidence against a name recovered from the event history.
+    const name = row.name.trim().replace(/^agent-/, "");
+    const nativeId = nativeInstanceIdV3(row.instance_id);
+    if (
+      name &&
+      name !== row.instance_id &&
+      name !== row.v3_instance_id &&
+      name !== nativeId &&
+      name !== nativeId.slice(0, 8) &&
+      name !== card.display_name.trim().replace(/^agent-/, "")
+    ) {
+      mismatch(
+        card,
+        "name",
+        card.display_name,
+        name,
+        "The session has a different name in coordination.",
+      );
     }
     if (card.ledger_state && row.ledger_state && card.ledger_state !== row.ledger_state) {
       mismatch(
@@ -178,6 +166,16 @@ export function compareCodecCards(
           "Current coordination activity differs from the card.",
         );
       }
+    } else if (card.presence === "online") {
+      findings.push({
+        instance_id: card.instance_id,
+        display_name: card.display_name,
+        field: "presence",
+        card: card.presence,
+        known: null,
+        explanation: "The last heartbeat is too old to confirm that this agent is online.",
+        severity: "unverified",
+      });
     }
     const knownTask = row.task?.trim() || null;
     // V3 clears intentionally remove the cached task timestamp. The explicit
@@ -203,7 +201,7 @@ export function compareCodecCards(
     }
   }
 
-  for (const row of authority.active) {
+  for (const row of readState.ok ? authority.active : []) {
     if (row.ledger_state === "terminal" || capturedIds.has(row.instance_id)) continue;
     findings.push({
       instance_id: row.instance_id,
@@ -211,7 +209,8 @@ export function compareCodecCards(
       field: "card",
       card: null,
       known: "active",
-      explanation: "A current active agent was missing from the captured Codec scene.",
+      explanation:
+        "This session was active at the time of the check and missing from the snapshot.",
       severity: "mismatch",
     });
   }
@@ -222,7 +221,7 @@ export function compareCodecCards(
     authority_read_state: authority.meta.read_state,
     findings,
     summary: {
-      checked: localCards.length,
+      checked: capturedIds.size,
       mismatches: findings.filter((finding) => finding.severity === "mismatch").length,
       unverified: findings.filter((finding) => finding.severity === "unverified").length,
     },

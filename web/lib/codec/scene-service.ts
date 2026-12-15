@@ -7,6 +7,7 @@
  * not accidentally create a service per route or per module instance.
  */
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 
 import type { CodecScene } from "./contracts";
@@ -36,6 +37,7 @@ interface CodecSceneServiceState {
   watchers: fs.FSWatcher[];
   subscribers: Set<CodecSceneSubscriber>;
   sourceSignature?: string;
+  checkedAtMs: number;
   build: () => Promise<CodecScene>;
   eventPaths: () => string[];
   fingerprint: (paths: string[]) => string;
@@ -72,6 +74,7 @@ function freshState(options: CodecSceneServiceOptions): CodecSceneServiceState {
   return {
     signature: "",
     builtAtMs: 0,
+    checkedAtMs: 0,
     buildStartedAtMs: 0,
     dirty: false,
     pendingTimer: null,
@@ -120,11 +123,22 @@ export function codecSourceFingerprint(paths: string[]): string {
   return parts.join("\n");
 }
 
-/** Ignore timestamps that change on every projection when deciding whether a
- * stream needs another complete scene payload. */
-function sceneSignature(scene: CodecScene): string {
-  const { generated_at: _generatedAt, freshness: _freshness, ...stable } = scene;
-  return JSON.stringify(stable);
+/** The stream and conditional snapshot requests agree on visible changes.
+ * Projection time alone is not a change, but a freshness transition is. */
+const sceneTags = new WeakMap<CodecScene, string>();
+export function codecSceneTag(scene: CodecScene): string {
+  const cached = sceneTags.get(scene);
+  if (cached) return cached;
+  const stable = {
+    ...scene,
+    generated_at: undefined,
+    freshness: { ...scene.freshness, observed_at: undefined },
+    team_ambience: { ...scene.team_ambience, observed_at: undefined },
+  };
+  const digest = createHash("sha256").update(JSON.stringify(stable)).digest("base64url");
+  const tag = `W/"${digest}"`;
+  sceneTags.set(scene, tag);
+  return tag;
 }
 
 function notifyStale(state: CodecSceneServiceState): void {
@@ -155,17 +169,22 @@ function markDirtyAndSchedule(state: CodecSceneServiceState): void {
   scheduleBuild(state);
 }
 
-async function rebuildScene(state: CodecSceneServiceState): Promise<CodecScene> {
+async function rebuildScene(
+  state: CodecSceneServiceState,
+  sourceSignature?: string,
+): Promise<CodecScene> {
   if (state.building) return state.building;
 
   state.buildStartedAtMs = Date.now();
   state.dirty = false;
-  const sourceSignature = state.fingerprint(state.eventPaths());
-  state.sourceSignature = sourceSignature;
-  const pending = state
-    .build()
+  const build = async () => {
+    state.sourceSignature = sourceSignature ?? state.fingerprint(state.eventPaths());
+    state.checkedAtMs = Date.now();
+    return state.build();
+  };
+  const pending = build()
     .then((scene) => {
-      const signature = sceneSignature(scene);
+      const signature = codecSceneTag(scene);
       const changed = signature !== state.signature;
       state.scene = scene;
       state.signature = signature;
@@ -184,6 +203,10 @@ async function rebuildScene(state: CodecSceneServiceState): Promise<CodecScene> 
     })
     .catch((error: unknown) => {
       state.sourceSignature = undefined;
+      // A reconnect must retry the failed read instead of blessing the last
+      // good snapshot as live. Also re-emit it if recovery is unchanged.
+      state.scene = undefined;
+      state.signature = "";
       notifyStale(state);
       throw error;
     })
@@ -197,13 +220,23 @@ async function rebuildScene(state: CodecSceneServiceState): Promise<CodecScene> 
   return pending;
 }
 
-async function currentScene(state: CodecSceneServiceState): Promise<CodecScene> {
-  if (
-    state.scene &&
-    !state.dirty &&
-    Date.now() - state.builtAtMs < state.maxAgeMs &&
-    (state.subscribers.size > 0 || Date.now() - state.builtAtMs <= state.refreshMs)
-  ) {
+async function currentScene(
+  state: CodecSceneServiceState,
+  firstConnection = false,
+): Promise<CodecScene> {
+  if (state.building) return state.building;
+  const now = Date.now();
+  if (state.scene && !state.dirty && now - state.builtAtMs < state.maxAgeMs) {
+    // No watchers run between connections. Check the gap before sending a
+    // snapshot, and use the same cheap metadata check for poll-only clients.
+    if (
+      firstConnection ||
+      (!state.subscribers.size && now - state.checkedAtMs >= state.refreshMs)
+    ) {
+      const signature = state.fingerprint(state.eventPaths());
+      state.checkedAtMs = now;
+      if (signature !== state.sourceSignature) return rebuildScene(state, signature);
+    }
     return state.scene;
   }
   return rebuildScene(state);
@@ -231,7 +264,7 @@ function startService(state: CodecSceneServiceState): void {
     const sourceSignature = state.fingerprint(state.eventPaths());
     if (
       sourceSignature !== state.sourceSignature ||
-      Date.now() - state.builtAtMs >= state.maxAgeMs
+      (!state.building && Date.now() - state.builtAtMs >= state.maxAgeMs)
     ) {
       markDirtyAndSchedule(state);
     }
@@ -245,7 +278,6 @@ function stopService(state: CodecSceneServiceState): void {
   state.pollTimer = null;
   if (state.pendingTimer) clearTimeout(state.pendingTimer);
   state.pendingTimer = null;
-  state.dirty = false;
 }
 
 function closeService(state: CodecSceneServiceState): void {
@@ -264,10 +296,9 @@ export function createCodecSceneService(options: CodecSceneServiceOptions = {}):
     async connect(onScene, onStale) {
       const subscriber: CodecSceneSubscriber = { ready: false, onScene, onStale };
       state.subscribers.add(subscriber);
-      startService(state);
-
       try {
-        const snapshot = await currentScene(state);
+        startService(state);
+        const snapshot = await currentScene(state, state.subscribers.size === 1);
         subscriber.ready = true;
         let closed = false;
         return {

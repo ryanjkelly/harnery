@@ -15,6 +15,7 @@ import {
   type CodecSourceEvidence,
   FALLBACK_PACK,
 } from "./contracts";
+import { projectScene } from "./projector";
 import {
   applyLiveFeedOverlay,
   eventsFilePaths,
@@ -42,16 +43,20 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-test("Codec watches generation-bound heartbeat cache changes", () => {
+test("Codec watches generation-bound heartbeat and remote presence cache changes", () => {
   const root = mkdtempSync(join(tmpdir(), "codec-source-paths-"));
   roots.push(root);
   const active = join(root, ".harnery", "active");
+  const remote = join(root, ".harnery", "presence", "remote");
   mkdirSync(active, { recursive: true });
   const priorRoot = process.env.HARNERY_COORD_ROOT;
   try {
     process.env.HARNERY_COORD_ROOT = root;
     __resetCoordRootCache();
     expect(eventsFilePaths()).toContain(active);
+    expect(eventsFilePaths()).not.toContain(remote);
+    mkdirSync(remote, { recursive: true });
+    expect(eventsFilePaths()).toContain(remote);
   } finally {
     if (priorRoot === undefined) delete process.env.HARNERY_COORD_ROOT;
     else process.env.HARNERY_COORD_ROOT = priorRoot;
@@ -175,6 +180,96 @@ describe("Codec V3 ledger tail", () => {
       else process.env.HARNERY_COORD_ROOT = priorRoot;
       __resetCoordRootCache();
     }
+  });
+
+  test("recovers timing and context without replaying history as activity on a cold load", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codec-cold-measurements-"));
+    roots.push(root);
+    const dir = join(root, ".harnery", "ledgers", "v3");
+    mkdirSync(dir, { recursive: true });
+    const at = (minute: number) => new Date(Date.UTC(2026, 7, 18, 14, minute)).toISOString();
+    const prefix = [
+      "session.started",
+      "turn.started",
+      "wait.started",
+      "wait.ended",
+      "context.observed",
+      "context.observed",
+    ].map((type, minute) => {
+      const row = eventV3Fixture(type, minute + 1);
+      fixtureObject(row.time).observed_at = at(minute);
+      assertEventV3(row);
+      return row;
+    });
+    const scope = fixtureObject(prefix[0].scope);
+    const generation = String(scope.generation_id);
+    const invalid = { ...eventV3Fixture("turn.completed", 7), event_id: "invalid" };
+    const file = join(dir, "active.ndjson");
+    const historyLines = [...prefix, invalid].map((row) => JSON.stringify(row));
+    writeFileSync(file, [...historyLines, " ".repeat(4_000_000), ""].join("\n"));
+    const priorRoot = process.env.HARNERY_COORD_ROOT;
+    try {
+      process.env.HARNERY_COORD_ROOT = root;
+      __resetCoordRootCache();
+      const source = await readSceneSource();
+      const history = source.earlierMeasurements?.get(generation);
+      expect(history?.map((row) => row.event_type)).toEqual([
+        "session.started",
+        "turn.started",
+        "wait.started",
+        "wait.ended",
+        "context.observed",
+      ]);
+      expect(source.events).toEqual([]);
+      expect(projectScene({ ...source, now: at(6) }).panels).toEqual([]);
+      source.snapshot.active.push({
+        instance_id: "native",
+        v3_instance_id: String(scope.instance_id),
+        generation_id: generation,
+        name: "Fixture",
+        last_heartbeat: at(6),
+        started_at: at(0),
+        activity: "idle",
+        task_state: "active",
+        files_touched: [],
+        age_seconds: 0,
+      });
+      const panel = projectScene({ ...source, now: at(6) }).panels[0];
+      expect(panel.activity.value).toBe("idle");
+      expect(panel.timing?.value).toMatchObject({
+        boundary_source: "event",
+        session_duration_ms: 360_000,
+        last_turn_duration_ms: 300_000,
+        idle_duration_ms: 120_000,
+        working_duration_ms: 240_000,
+      });
+      expect(panel.context_usage?.evidence_event_ids).toEqual([String(prefix[5].event_id)]);
+      expect((await readSceneSource()).earlierMeasurements).toBe(source.earlierMeasurements);
+      const replacement = join(dir, "replacement.ndjson");
+      writeFileSync(replacement, "");
+      renameSync(replacement, file);
+      expect((await readSceneSource()).earlierMeasurements?.size).toBe(0);
+    } finally {
+      if (priorRoot === undefined) delete process.env.HARNERY_COORD_ROOT;
+      else process.env.HARNERY_COORD_ROOT = priorRoot;
+      __resetCoordRootCache();
+    }
+  });
+
+  test("bounds retained warm lifecycle rows and discards the boundary before coverage gaps", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codec-lifecycle-cap-"));
+    roots.push(root);
+    const file = join(root, "active.ndjson");
+    writeFileSync(file, "");
+    await readIncrementalSanitizedTail(file, 1);
+    const rows = Array.from({ length: 300 }, (_, i) =>
+      fixtureLine(i === 0 ? "session.started" : "turn.started", i + 1),
+    );
+    appendFileSync(file, rows.map((row) => row.line).join(""));
+    const retained = await readIncrementalSanitizedTail(file, 1);
+    expect(retained.length).toBe(257);
+    expect(retained[0].event_id).toBe(rows[43].eventId);
+    expect(retained.at(-1)?.event_id).toBe(rows.at(-1)?.eventId);
   });
 
   test("retains an evicted session boundary outside the byte window", async () => {
@@ -607,16 +702,34 @@ describe("Codec live-display overlay", () => {
       instance_id: "inst-remote",
       identity: { display_name: "Remote unique" },
     };
-    const withRemote = mergeRemotePanels(scene, [
-      remoteDuplicate,
-      remoteUnique,
-      { ...remoteUnique, machine: "peer-b" },
-    ]);
+    const withRemote = mergeRemotePanels(
+      {
+        ...scene,
+        remote_machines: ["peer-a", "peer-b", "peer-c"].map((machine) => ({
+          machine,
+          state: "fresh",
+          age_ms: 0,
+          observed_at: overlay.written_at,
+          visible_agent_count: 1,
+        })),
+      },
+      [
+        remoteDuplicate,
+        { ...remoteDuplicate, instance_id: `inst_${localPanel.instance_id}` },
+        { ...remoteUnique, presence: { ...remoteUnique.presence, value: "unknown" } },
+        { ...remoteUnique, machine: "peer-b", updated_at: "2026-08-16T09:59:00.000Z" },
+        { ...remoteUnique, machine: "peer-c", instance_id: "inst_inst-remote" },
+      ],
+    );
     expect(withRemote.panels.map((panel) => panel.identity.display_name)).toEqual([
       "Sara",
       "Remote unique",
     ]);
     expect(withRemote.team_ambience).toEqual(scene.team_ambience);
+    expect(withRemote.panels[1]?.machine).toBe("peer-c");
+    expect(withRemote.remote_machines.map((machine) => machine.visible_agent_count)).toEqual([
+      0, 0, 1,
+    ]);
     expect(scene.panels).toHaveLength(1);
   });
 

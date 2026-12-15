@@ -1,0 +1,172 @@
+.controls,
+.filters,
+.search,
+.name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.4rem;
+}
+.controls,
+.filters {
+  flex-wrap: wrap;
+}
+.search {
+  width: 12rem;
+  padding: 0 0.52rem;
+  background: rgb(9 10 16 / 0.68);
+  border: 1px solid rgb(255 255 255 / 0.2);
+  border-radius: 0.48rem;
+}
+.search input {
+  width: 100%;
+  min-width: 0;
+  height: 2rem;
+  outline: none;
+}
+.search svg,
+.name svg,
+.inspector svg {
+  width: 0.9rem;
+  height: 0.9rem;
+  flex: none;
+}
+.filters {
+  gap: 0.16rem;
+}
+.filters button,
+.inspector button,
+.inspector a {
+  display: inline-flex;
+  gap: 0.35rem;
+  align-items: center;
+  padding: 0.38rem 0.5rem;
+  border-radius: 0.45rem;
+  cursor: pointer;
+}
+.filters button {
+  color: #c9ccd5;
+  font-weight: 550;
+}
+.filters strong {
+  font-variant-numeric: tabular-nums;
+}
+.filters [data-filter="Needs input"],
+.filters [data-filter="Blocked"] {
+  color: #fcd68a;
+}
+.filters [aria-pressed="true"],
+.filters button:hover,
+.inspector button:hover,
+.inspector a:hover {
+  color: #a5f3fc;
+  background: rgb(34 211 238 / 0.13);
+  box-shadow: inset 0 0 0 1px rgb(34 211 238 / 0.38);
+}
+.name {
+  max-width: 100%;
+  cursor: pointer;
+  text-align: left;
+}
+.name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.name svg {
+  opacity: 0.65;
+  color: #a5f3fc;
+}
+.name:hover {
+  color: #a5f3fc;
+}
+.name:focus-visible,
+.search:focus-within,
+.controls button:focus-visible,
+.inspector :focus-visible {
+  outline: 2px solid #67e8f9;
+  outline-offset: 2px;
+}
+.inspector {
+  --codec-accent: 103 232 249;
+  position: fixed;
+  margin: auto;
+  width: min(37rem, 94vw);
+  max-height: 88dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #355160;
+  border-radius: 1rem;
+  background: #10121b;
+  color: #fafafa;
+  font-size: 0.94rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.inspector::backdrop {
+  background: rgb(2 4 10 / 0.78);
+}
+.inspector > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.68rem;
+  padding: 0 1.2rem 1.2rem;
+}
+.inspector header {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  background: #10121b;
+  padding: 1rem 0 0.55rem;
+  border-bottom: 1px solid #303642;
+}
+.inspector h2 {
+  font-size: 1.4rem;
+  font-weight: 700;
+}
+.inspector small {
+  font-size: 0.8rem;
+  color: #b8c1cd;
+}
+.inspector h3 {
+  font-size: 0.86rem;
+  font-weight: 650;
+  color: #a5f3fc;
+}
+.inspector section {
+  border-top: 1px solid #303642;
+  padding-top: 0.68rem;
+}
+.inspector section p {
+  margin-top: 0.42rem;
+}
+.inspector a,
+.inspector button {
+  color: #a5f3fc;
+  border: 1px solid #355160;
+  margin: 0.3rem 0.3rem 0 0;
+}
+.inspector header button {
+  min-height: 2.4rem;
+  min-width: 2.4rem;
+  justify-content: center;
+}
+.inspector a {
+  justify-self: start;
+}
+@media (max-width: 720px) {
+  .controls,
+  .search {
+    width: 100%;
+  }
+  .search input {
+    font-size: 1rem;
+  }
+  .filters button {
+    min-height: 2.25rem;
+  }
+}

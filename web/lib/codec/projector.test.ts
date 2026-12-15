@@ -811,6 +811,19 @@ describe("projectScene", () => {
     expect(band(30)).toBe("ample");
   });
 
+  test("a replacement generation or missing measurement resets the context band", () => {
+    const band = (generation_id: string, used_percent?: number) =>
+      projectScene({
+        snapshot: snapshot([hb({ generation_id })]),
+        events: [ev({ event_type: "context.observed", generation_id, used_percent })],
+        now: NOW,
+      }).panels[0]?.context_band.value;
+    expect(band("first", 51)).toBe("reduced");
+    expect(band("second", 49)).toBe("ample");
+    expect(band("second")).toBe("unknown");
+    expect(band("second", 51)).toBe("reduced");
+  });
+
   test("gradual context changes leave the hysteresis window in both directions", () => {
     const band = (remaining: number) =>
       projectScene({
@@ -1391,6 +1404,91 @@ describe("projectScene", () => {
     expect(child?.parent_instance_id?.value).toBe("inst-parent");
   });
 
+  test("a parent announcement links each heartbeat-only child using its own event", () => {
+    const children = ["one", "two"];
+    const announcements = children.map((id) =>
+      ev({
+        event_type: "agent.started",
+        instance_id: "parent",
+        generation_id: "parent-gen",
+        child_generation_id: id,
+      }),
+    );
+    const scene = projectScene({
+      snapshot: snapshot([
+        hb({ instance_id: "parent", generation_id: "parent-gen" }),
+        ...children.map((id) => hb({ instance_id: id, generation_id: id })),
+      ]),
+      events: announcements,
+      now: NOW,
+    });
+    for (const announcement of announcements) {
+      const child = scene.panels.find(
+        (panel) => panel.instance_id === announcement.child_generation_id,
+      );
+      expect(child?.parent_instance_id).toMatchObject({
+        value: "parent",
+        evidence_event_ids: [announcement.event_id],
+      });
+    }
+  });
+
+  test("a fresh generation cannot inherit the previous generation's parent, task or wait", () => {
+    const scene = projectScene({
+      snapshot: snapshot([
+        hb({ instance_id: "parent", generation_id: "parent-gen" }),
+        hb({ instance_id: "child", generation_id: "new", activity: "idle" }),
+      ]),
+      events: [
+        ev({
+          event_type: "session.started",
+          instance_id: "child",
+          generation_id: "old",
+          parent_generation_id: "parent-gen",
+        }),
+        ev({
+          event_type: "coord.task_changed",
+          instance_id: "child",
+          generation_id: "old",
+          task: "Old",
+        }),
+        ev({
+          event_type: "wait.started",
+          instance_id: "child",
+          generation_id: "old",
+          wait_kind: "needs_input",
+          ts: "2026-08-16T10:04:55.000Z",
+        }),
+      ],
+      now: NOW,
+    });
+    const child = scene.panels.find((panel) => panel.instance_id === "child");
+    expect(child?.activity.value).toBe("idle");
+    expect(child?.identity.task).toBeUndefined();
+    expect(child?.parent_instance_id).toBeUndefined();
+  });
+
+  test("new work survives a delayed heartbeat after restart without inheriting stale state", () => {
+    const previous = hb({
+      generation_id: "old",
+      last_heartbeat: "2026-08-16T10:01:00.000Z",
+      task: "Previous task",
+      activity: "needs_input",
+    });
+    const events = [
+      ev({ event_type: "coord.task_changed", generation_id: "old", task: "Previous task" }),
+      ev({ event_type: "session.started", generation_id: "new", ts: "2026-08-16T10:04:10.000Z" }),
+      ev({ event_type: "turn.started", generation_id: "new", ts: "2026-08-16T10:04:20.000Z" }),
+    ];
+    for (const rows of [snapshot([]), snapshot([previous]), snapshot([], [previous])]) {
+      const scene = projectScene({ snapshot: rows, events, now: NOW });
+      expect(scene.panels).toHaveLength(1);
+      expect(scene.panels[0]?.presence.provenance).toBe("event");
+      expect(scene.panels[0]?.activity.value).toBe("working");
+      expect(scene.panels[0]?.identity.task).toBeUndefined();
+    }
+  });
+
   test("terminal ledger snapshots leave Codec immediately", () => {
     const scene = projectScene({
       snapshot: snapshot(
@@ -1539,6 +1637,24 @@ describe("projectScene", () => {
 describe("canonical and native instance ids", () => {
   const NATIVE = "d70c0519-5824-457f-8d27-3672b653e20b";
   const CANONICAL = `inst_${NATIVE}`;
+
+  test("a previous alias cannot split evidence from the current row or create a second panel", () => {
+    const native = hb({ instance_id: NATIVE, v3_instance_id: CANONICAL });
+    const canonical = hb({ instance_id: CANONICAL });
+    for (const [current, older] of [
+      [native, canonical],
+      [canonical, native],
+    ] as const) {
+      const scene = projectScene({
+        snapshot: snapshot([current], [{ ...older, ledger_state: "live" }]),
+        events: [ev({ instance_id: CANONICAL, event_type: "coord.task_changed", task: "Current" })],
+        now: NOW,
+      });
+      expect(scene.panels).toHaveLength(1);
+      expect(scene.panels[0]?.instance_id).toBe(current.instance_id);
+      expect(scene.panels[0]?.identity.task?.value).toBe("Current");
+    }
+  });
 
   test("evidence keyed canonically lands on the aliased row's own panel", () => {
     const scene = projectScene({

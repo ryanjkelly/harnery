@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
+import type { Heartbeat } from "@/lib/coord-reader";
 import type { CodecSourceEvidence } from "./contracts";
-import { projectCodecTimings } from "./timing";
+import { projectCodecMeasurements, projectCodecTimings } from "./timing";
 
 const INSTANCE = "inst-timing";
 
@@ -232,5 +233,93 @@ describe("projectCodecTimings", () => {
       confidence: "high",
     });
     expect(timing?.value.observed_from).toBeUndefined();
+  });
+});
+
+describe("session measurements", () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 8, 4, 10, minute)).toISOString();
+
+  test("waits can overlap and late terminals cannot reopen or end an unrelated turn", () => {
+    const timing = projectCodecTimings(
+      [
+        event("session.started", at(0)),
+        event("turn.started", at(1), { turn_id: "a" }),
+        event("wait.started", at(2), { wait_id: "one" }),
+        event("wait.started", at(3), { wait_id: "two" }),
+        event("wait.ended", at(4), { wait_id: "one" }),
+        event("wait.ended", at(5), { wait_id: "other" }),
+        event("wait.ended", at(6), { wait_id: "two" }),
+        event("turn.completed", at(7), { turn_id: "a" }),
+        event("wait.ended", at(8), { turn_id: "a", wait_id: "two" }),
+        event("turn.started", at(9), { turn_id: "b" }),
+        event("turn.completed", at(10), { turn_id: "a" }),
+        event("wait.started", at(11), { turn_id: "a", wait_id: "late" }),
+      ],
+      at(12),
+    ).get(INSTANCE);
+    expect(timing?.value).toMatchObject({
+      working_duration_ms: 5 * 60_000,
+      idle_duration_ms: 7 * 60_000,
+      last_turn_duration_ms: 3 * 60_000,
+      last_turn_active: true,
+      current_bucket: "working",
+    });
+  });
+
+  test("a stale authority row stops at the last agent signal and ignores a later sweep", () => {
+    const hb = { instance_id: INSTANCE, last_heartbeat: at(3), ledger_state: "live" } as Heartbeat;
+    const { timings } = projectCodecMeasurements(
+      [
+        event("session.started", at(0)),
+        event("turn.started", at(1)),
+        event("tool.completed", at(5)),
+        event("lifecycle.sweep_observed", at(10)),
+      ],
+      at(40),
+      new Map(),
+      { active: [], stale: [hb], terminal: [] },
+    );
+    expect(timings.get(INSTANCE)).toMatchObject({
+      observed_at: at(5),
+      value: {
+        session_duration_ms: 5 * 60_000,
+        working_duration_ms: 4 * 60_000,
+        last_turn_duration_ms: 4 * 60_000,
+        last_turn_active: false,
+        session_active: false,
+        current_bucket: "stopped",
+      },
+    });
+  });
+
+  test("joins only the heartbeat generation and drops obsolete context after compaction", () => {
+    const hb = { instance_id: INSTANCE, generation_id: "current" } as Heartbeat;
+    const snapshot = { active: [hb], stale: [], terminal: [] };
+    const history = new Map([
+      [
+        "current",
+        [
+          event("session.started", at(0), { generation_id: "current", instance_id: "canonical" }),
+          event("context.observed", at(1), { generation_id: "current", used_percent: 45 }),
+        ],
+      ],
+      ["unrelated", [event("session.started", at(1), { generation_id: "unrelated" })]],
+    ]);
+    const live = [
+      event("session.started", at(2), { generation_id: "old" }),
+      event("context.observed", at(3), { generation_id: "old", used_percent: 98 }),
+      event("context.observed", at(11), { generation_id: "current", used_percent: 55 }),
+    ];
+    const project = () => projectCodecMeasurements(live, at(10), new Map(), snapshot, history);
+    expect(project().timings.size).toBe(1);
+    expect(project().timings.get(INSTANCE)?.value.session_duration_ms).toBe(10 * 60_000);
+    expect(project().contextByInstance.get(INSTANCE)?.used_percent).toBe(45);
+    live.push(
+      event("context.compaction_completed", at(4), {
+        generation_id: "current",
+        context_observation_state: "expected_but_missing",
+      }),
+    );
+    expect(project().contextByInstance.has(INSTANCE)).toBe(false);
   });
 });

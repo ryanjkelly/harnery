@@ -4,8 +4,8 @@
  * one CodecScene. Both codec routes call this; the browser never reduces raw
  * events.
  *
- * Older runtime attestations are cached separately from the action tail.
- * Recovering model and tuning must never make an old event count as live work.
+ * Cold-start runtime, timing and context evidence is isolated from the
+ * action tail. Recovering measurements must never create live activity.
  */
 
 import fs from "node:fs";
@@ -22,7 +22,7 @@ import {
   type LiveDisplayRowV3,
   readLiveDisplayV3,
 } from "../../../src/core/events/v3/live-feed";
-import { nativeInstanceIdV3 } from "../../../src/core/events/v3/live-route-observer";
+import { liveInstanceIdV3, nativeInstanceIdV3 } from "../../../src/core/events/v3/live-route-observer";
 import { eventV3Paths } from "../../../src/core/events/v3/reader";
 import { SEMANTIC_HARD_CALLS_PER_HOUR } from "../../../src/core/semantic/scheduler";
 import { readSemanticServiceStatus } from "../../../src/core/semantic/service-status";
@@ -39,6 +39,9 @@ import { stripCodecSemantic } from "./semantic-contract";
 
 /** How much of the log tail to fold. ~2KB/row → a few thousand recent rows. */
 const TAIL_BYTES = 4_000_000;
+const HISTORY_BYTES = 32_000_000;
+const HISTORY_GENERATIONS = 128;
+const MEASUREMENTS_PER_GENERATION = 256;
 
 interface SanitizedTailRow {
   event: CodecSourceEvidence;
@@ -54,7 +57,8 @@ interface SanitizedTailCache {
   discardPartial: boolean;
   rows: SanitizedTailRow[];
   rowBytes: number;
-  lifecycle: Map<string, SanitizedTailRow[]>;
+  lifecycle: Set<CodecSourceEvidence>;
+  earlierMeasurements: Map<string, CodecSourceEvidence[]>;
   earlierRuntime: Map<string, CodecSourceEvidence>;
 }
 
@@ -149,15 +153,43 @@ function sanitizedRows(text: string): SanitizedTailRow[] {
   return rows;
 }
 
-function isLifecycleRow(row: SanitizedTailRow): boolean {
-  return /^(session|turn|wait)\./.test(row.event.event_type);
-}
-
-function retainLifecycleRow(cache: SanitizedTailCache, row: SanitizedTailRow): void {
-  if (!isLifecycleRow(row)) return;
-  const retained = cache.lifecycle.get(row.event.instance_id) ?? [];
-  if (!retained.some(({ event }) => event.event_id === row.event.event_id)) retained.push(row);
-  cache.lifecycle.set(row.event.instance_id, retained);
+/** The cold scan and incremental evictions share one bounded history. Keep
+ * only the newest context observation and runtime report. Lifecycle loss
+ * drops the oldest boundary first so timing falls back to lower bounds. */
+function retainHistory(cache: SanitizedTailCache, event: CodecSourceEvidence, warm: boolean): void {
+  const generation = event.generation_id;
+  const type = event.event_type;
+  if (!generation || !/^(session|turn|wait|context)\./.test(type)) return;
+  const rows = cache.earlierMeasurements.get(generation) ?? [];
+  if (rows.some((row) => row.event_id === event.event_id)) return;
+  if (type === "session.started" || type === "session.attestation_changed") {
+    const prior = cache.earlierRuntime.get(generation);
+    if (!prior || Date.parse(event.ts) >= Date.parse(prior.ts)) {
+      cache.earlierRuntime.set(generation, event);
+    }
+  }
+  if (type.startsWith("context.")) {
+    const prior = rows.findIndex((row) => row.event_type.startsWith("context."));
+    if (prior >= 0) {
+      if (Date.parse(rows[prior].ts) > Date.parse(event.ts)) return;
+      rows.splice(prior, 1);
+    }
+    rows.push(event);
+  } else if (type !== "session.attestation_changed" && type !== "session.termination_observed") {
+    rows.push(event);
+    // Only events previously seen in the live tail may continue to serve
+    // activity projection. Never replay the recovered prefix into that feed.
+    if (warm) cache.lifecycle.add(event);
+  }
+  if (rows.length > MEASUREMENTS_PER_GENERATION) cache.lifecycle.delete(rows.shift()!);
+  cache.earlierMeasurements.delete(generation);
+  cache.earlierMeasurements.set(generation, rows);
+  if (cache.earlierMeasurements.size > HISTORY_GENERATIONS) {
+    const oldest = cache.earlierMeasurements.keys().next().value!;
+    for (const row of cache.earlierMeasurements.get(oldest)!) cache.lifecycle.delete(row);
+    cache.earlierMeasurements.delete(oldest);
+    cache.earlierRuntime.delete(oldest);
+  }
 }
 
 function trimTail(cache: SanitizedTailCache): void {
@@ -165,32 +197,29 @@ function trimTail(cache: SanitizedTailCache): void {
     const evicted = cache.rows.shift();
     if (!evicted) break;
     cache.rowBytes -= evicted.sourceBytes;
-    retainLifecycleRow(cache, evicted);
+    retainHistory(cache, evicted.event, true);
   }
 }
 
 function mergedTailRows(cache: SanitizedTailCache): CodecSourceEvidence[] {
-  const rows = [...cache.lifecycle.values()].flat().concat(cache.rows);
+  const rows = [...cache.lifecycle, ...cache.rows.map(({ event }) => event)];
   rows.sort(
     (left, right) =>
-      Date.parse(left.event.ts) - Date.parse(right.event.ts) ||
-      left.event.event_id.localeCompare(right.event.event_id),
+      Date.parse(left.ts) - Date.parse(right.ts) || left.event_id.localeCompare(right.event_id),
   );
   const seen = new Set<string>();
-  return rows.flatMap(({ event }) => {
+  return rows.flatMap((event) => {
     if (seen.has(event.event_id)) return [];
     seen.add(event.event_id);
     return [event];
   });
 }
 
-/** On a cold start only, scan a bounded prefix of the active file for the
- * last runtime report per generation. Skip all unrelated JSON before parsing.
- * A long session can easily outlive the action window without changing models. */
-async function readEarlierRuntime(filePath: string, end: number) {
-  const latest = new Map<string, CodecSourceEvidence>();
-  if (end <= 0) return latest;
-  const start = Math.max(0, end - 32_000_000);
+/** Skip unrelated JSON before validation. This prefix scan runs only when
+ * opening a new file or recovering after a gap larger than the tail budget. */
+async function readEarlierHistory(filePath: string, end: number, cache: SanitizedTailCache) {
+  if (end <= 0) return;
+  const start = Math.max(0, end - HISTORY_BYTES);
   const stream = fs.createReadStream(filePath, {
     start,
     end: end - 1,
@@ -203,14 +232,9 @@ async function readEarlierRuntime(filePath: string, end: number) {
     const lines = (partial + chunk).split("\n");
     partial = lines.pop() ?? "";
     for (const line of lines) {
-      if (!discard && line.includes('"runtime_attestation"')) {
+      if (!discard && /"event_type"\s*:\s*"(session|turn|wait|context)\./.test(line)) {
         const row = sanitizeLine(line);
-        if (
-          row?.generation_id &&
-          (row.event_type === "session.started" || row.event_type === "session.attestation_changed")
-        ) {
-          latest.set(row.generation_id, row);
-        }
+        if (row) retainHistory(cache, row, false);
       }
       discard = false;
     }
@@ -219,7 +243,6 @@ async function readEarlierRuntime(filePath: string, end: number) {
       partial = "";
     }
   }
-  return latest;
 }
 
 /** Read a bounded validated tail once, then validate only newly appended
@@ -237,7 +260,8 @@ export async function readIncrementalSanitizedTail(
     cached.device === stat.dev &&
     cached.inode === stat.ino &&
     cached.byteLimit === effectiveByteLimit &&
-    size >= cached.size
+    size >= cached.size &&
+    size - cached.size <= TAIL_BYTES
   ) {
     if (size > cached.size) {
       let appended = await readRange(filePath, cached.size, size - cached.size);
@@ -294,9 +318,17 @@ export async function readIncrementalSanitizedTail(
     discardPartial,
     rows,
     rowBytes: rows.reduce((sum, row) => sum + row.sourceBytes, 0),
-    lifecycle: new Map(),
-    earlierRuntime: await readEarlierRuntime(filePath, historyEnd).catch(() => new Map()),
+    lifecycle: new Set(),
+    earlierMeasurements: new Map(),
+    earlierRuntime: new Map(),
   };
+  try {
+    await readEarlierHistory(filePath, historyEnd, next);
+  } catch {
+    // A partial prefix could leave a turn open across a gap in the ledger.
+    next.earlierMeasurements.clear();
+    next.earlierRuntime.clear();
+  }
   trimTail(next);
   sanitizedTailCache.set(filePath, next);
   return mergedTailRows(next);
@@ -372,6 +404,7 @@ export interface CodecSceneSource {
   snapshot: AgentsSnapshot;
   events: CodecSourceEvidence[];
   earlierRuntime?: ReadonlyMap<string, CodecSourceEvidence>;
+  earlierMeasurements?: ReadonlyMap<string, readonly CodecSourceEvidence[]>;
 }
 
 export async function readSceneSource(): Promise<CodecSceneSource> {
@@ -380,15 +413,19 @@ export async function readSceneSource(): Promise<CodecSceneSource> {
     readSanitizedTail(),
   ]);
   const active = eventV3Paths(coordRoot()).active;
-  const earlierRuntime = fs.existsSync(active)
-    ? sanitizedTailCache.get(active)?.earlierRuntime
-    : undefined;
-  return { snapshot, events, earlierRuntime };
+  const history = fs.existsSync(active) ? sanitizedTailCache.get(active) : undefined;
+  return {
+    snapshot,
+    events,
+    earlierRuntime: history?.earlierRuntime,
+    earlierMeasurements: history?.earlierMeasurements,
+  };
 }
 
 export async function buildScene(now?: string, source?: CodecSceneSource): Promise<CodecScene> {
-  const { snapshot, events, earlierRuntime } = source ?? (await readSceneSource());
-  let scene = projectScene({ snapshot, events, earlierRuntime, ...(now ? { now } : {}) });
+  const inputs = source ?? (await readSceneSource());
+  const { snapshot, events } = inputs;
+  let scene = projectScene({ ...inputs, ...(now ? { now } : {}) });
   // Optional semantic meaning is a separate validated presentation channel.
   // It may fill only low-information fields and never weakens the scene.
   try {
@@ -453,10 +490,7 @@ export async function buildScene(now?: string, source?: CodecSceneSource): Promi
   // source when the same session is observed twice.
   try {
     const remote = readRemotePresence(now ? new Date(now) : new Date());
-    scene = {
-      ...mergeRemotePanels(scene, remote.panels),
-      remote_machines: remote.machines,
-    };
+    scene = mergeRemotePanels({ ...scene, remote_machines: remote.machines }, remote.panels);
   } catch {
     // local scene stands
   }
@@ -529,14 +563,34 @@ export function mergeRemotePanels(
   scene: CodecScene,
   remotePanels: ReadonlyArray<CodecScene["panels"][number]>,
 ): CodecScene {
-  const panels = [...scene.panels];
-  const occupiedIds = new Set(panels.map((panel) => panel.instance_id));
+  const localIds = new Set(scene.panels.map((panel) => liveInstanceIdV3(panel.instance_id)));
+  const peers = new Map<string, CodecScene["panels"][number]>();
   for (const panel of remotePanels) {
-    if (occupiedIds.has(panel.instance_id)) continue;
-    occupiedIds.add(panel.instance_id);
-    panels.push(panel);
+    const id = liveInstanceIdV3(panel.instance_id);
+    if (localIds.has(id)) continue;
+    const previous = peers.get(id);
+    // A session can still be cached on its previous machine. Prefer an
+    // online observation, then the most recent publication, over file order.
+    if (previous) {
+      const online = panel.presence.value === "online";
+      const wasOnline = previous.presence.value === "online";
+      if (online !== wasOnline ? wasOnline : previous.updated_at >= panel.updated_at) continue;
+    }
+    peers.set(id, panel);
   }
-  return { ...scene, panels };
+  const panels = [...scene.panels, ...peers.values()];
+  const counts = new Map<string, number>();
+  for (const panel of panels) {
+    if (panel.machine) counts.set(panel.machine, (counts.get(panel.machine) ?? 0) + 1);
+  }
+  return {
+    ...scene,
+    panels,
+    remote_machines: scene.remote_machines.map((machine) => ({
+      ...machine,
+      visible_agent_count: counts.get(machine.machine) ?? 0,
+    })),
+  };
 }
 
 export function eventsFilePaths(): string[] {
@@ -547,6 +601,9 @@ export function eventsFilePaths(): string[] {
   // generation-bound cache without appending a new ledger row.
   const heartbeatRoot = path.join(root, ".harnery", "active");
   if (fs.existsSync(heartbeatRoot)) watched.push(heartbeatRoot);
+  // Relay updates arrive independently of the local ledger and heartbeats.
+  const remoteRoot = path.join(root, ".harnery", "presence", "remote");
+  if (fs.existsSync(remoteRoot)) watched.push(remoteRoot);
   const liveRoot = path.join(root, EVENT_V3_LIVE_RELATIVE_ROOT);
   if (fs.existsSync(liveRoot)) watched.push(liveRoot);
   return watched;

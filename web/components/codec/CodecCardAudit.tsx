@@ -1,10 +1,18 @@
 "use client";
 
-import { Camera, Download, RefreshCw, X } from "lucide-react";
+import { Camera, Download, History, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { AgentChip } from "@/components/AgentChip";
-import { type CodecCardAuditReport, captureCodecCards } from "@/lib/codec/card-audit";
+import { AgentChip, AgentChipProvider } from "@/components/AgentChip";
+import type { CodecCardAuditFinding, CodecCardAuditReport } from "@/lib/codec/card-audit";
+import {
+  type CodecCardCapture,
+  captureCodecCards,
+  validAuditTime,
+  validCapture,
+} from "@/lib/codec/card-capture";
 import type { CodecScene } from "@/lib/codec/contracts";
+import { TONE } from "@/lib/tone";
+import styles from "./codecCardAudit.module.css";
 
 const STORAGE_KEY = "harnery.codec.card-audits.v1";
 const HISTORY_LIMIT = 10;
@@ -15,30 +23,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Both persisted history and network responses are untrusted browser inputs. */
 export function isCodecCardAuditReport(value: unknown): value is CodecCardAuditReport {
-  if (!isRecord(value) || !isRecord(value.capture) || !isRecord(value.summary)) return false;
-  const capture = value.capture;
+  if (!isRecord(value) || !validCapture(value.capture) || !isRecord(value.summary)) return false;
   const authority = value.authority_read_state;
   return (
-    typeof capture.captured_at === "string" &&
-    Number.isFinite(Date.parse(capture.captured_at)) &&
-    typeof capture.scene_generated_at === "string" &&
-    Array.isArray(capture.cards) &&
-    capture.cards.every(
-      (card) =>
-        isRecord(card) &&
-        ["instance_id", "display_name", "presence", "activity", "lifecycle", "updated_at"].every(
-          (field) => typeof card[field] === "string",
-        ) &&
-        (card.machine === undefined || typeof card.machine === "string") &&
-        (card.task === null || typeof card.task === "string") &&
-        (card.ledger_state === null || typeof card.ledger_state === "string"),
-    ) &&
-    typeof value.checked_at === "string" &&
+    validAuditTime(value.checked_at) &&
     isRecord(authority) &&
     (authority.ok === true || (authority.ok === false && typeof authority.reason === "string")) &&
-    [value.summary.checked, value.summary.mismatches, value.summary.unverified].every(
-      (count) => typeof count === "number" && Number.isInteger(count) && count >= 0,
-    ) &&
+    typeof value.summary.checked === "number" &&
+    Number.isInteger(value.summary.checked) &&
+    value.summary.checked >= 0 &&
+    value.summary.checked <=
+      (authority.ok ? value.capture.cards.filter((card) => !card.machine).length : 0) &&
     Array.isArray(value.findings) &&
     value.findings.every(
       (finding) =>
@@ -46,10 +41,14 @@ export function isCodecCardAuditReport(value: unknown): value is CodecCardAuditR
         ["instance_id", "display_name", "field", "explanation"].every(
           (field) => typeof finding[field] === "string",
         ) &&
+        (finding.machine === undefined || typeof finding.machine === "string") &&
         (finding.card === null || typeof finding.card === "string") &&
         (finding.known === null || typeof finding.known === "string") &&
         (finding.severity === "mismatch" || finding.severity === "unverified"),
-    )
+    ) &&
+    value.summary.mismatches ===
+      value.findings.filter((item) => item.severity === "mismatch").length &&
+    value.summary.unverified === value.findings.length - value.summary.mismatches
   );
 }
 
@@ -57,13 +56,121 @@ export function codecCardAuditHistory(value: unknown): CodecCardAuditReport[] {
   return Array.isArray(value) ? value.filter(isCodecCardAuditReport).slice(0, HISTORY_LIMIT) : [];
 }
 
+function formatTime(timestamp: string): string {
+  return new Date(timestamp).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "medium",
+  });
+}
+
+function download(snapshot: CodecCardCapture | CodecCardAuditReport): void {
+  const capture = "capture" in snapshot ? snapshot.capture : snapshot;
+  const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `codec-card-snapshot-${capture.captured_at.replace(/[:.]/g, "-")}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function resultLabel(report: CodecCardAuditReport): string {
+  const { mismatches, unverified, checked } = report.summary;
+  const counts = `${mismatches} difference${mismatches === 1 ? "" : "s"} · ${unverified} unverified`;
+  if (!report.authority_read_state.ok) return `Coordination unavailable · ${counts}`;
+  if (mismatches || unverified) return counts;
+  return checked ? "Compared fields matched" : "No cards to compare";
+}
+
+function Finding({ finding }: { finding: CodecCardAuditFinding }) {
+  const mismatch = finding.severity === "mismatch";
+  const value = (text: string | null) =>
+    finding.field === "name" && text ? <AgentChip name={text} prefix="" /> : (text ?? "None");
+  return (
+    <li className={styles.finding}>
+      <div className={styles.row}>
+        <strong className={mismatch ? TONE.warn.text : TONE.neutral.text}>
+          {mismatch ? "Difference" : "Unverified"}
+        </strong>
+        <AgentChip name={finding.display_name} prefix="" />
+        {finding.machine && <span>{finding.machine}</span>}
+        <span>{finding.field}</span>
+      </div>
+      <code className={styles.session}>{finding.instance_id}</code>
+      {(finding.card !== null || finding.known !== null) && (
+        <dl className={styles.values}>
+          <dt>Snapshot</dt>
+          <dd>{value(finding.card)}</dd>
+          <dt>Coordination</dt>
+          <dd>{value(finding.known)}</dd>
+        </dl>
+      )}
+      <p>{finding.explanation}</p>
+    </li>
+  );
+}
+
+export function AuditResults({ report }: { report: CodecCardAuditReport }) {
+  const { capture, summary, authority_read_state: state } = report;
+  const tone =
+    !state.ok || summary.mismatches
+      ? "warn"
+      : summary.unverified || !summary.checked
+        ? "neutral"
+        : "done";
+  return (
+    <>
+      <div role="status">
+        <strong className={TONE[tone].text}>{resultLabel(report)}</strong>
+        <p>
+          {capture.cards.length} {capture.cards.length === 1 ? "card" : "cards"} in the full roster,
+          including hidden cards. {summary.checked} local{" "}
+          {summary.checked === 1 ? "session" : "sessions"} checked.
+        </p>
+        {!state.ok && <p>{state.reason}</p>}
+      </div>
+      <dl className={styles.values}>
+        <dt>Scene built</dt>
+        <dd>
+          <time dateTime={capture.scene_generated_at}>
+            {formatTime(capture.scene_generated_at)}
+          </time>
+        </dd>
+        <dt>Captured</dt>
+        <dd>
+          <time dateTime={capture.captured_at}>{formatTime(capture.captured_at)}</time>
+        </dd>
+        <dt>Checked</dt>
+        <dd>
+          <time dateTime={report.checked_at}>{formatTime(report.checked_at)}</time>
+        </dd>
+      </dl>
+      {report.findings.length > 0 && (
+        // Current hover cards and controls can refer to a different session in historical reports.
+        <AgentChipProvider summaries={{}}>
+          <ul>
+            {report.findings.map((finding, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a saved report is immutable and duplicate cards can produce identical findings.
+              <Finding key={`${capture.captured_at}-${index}`} finding={finding} />
+            ))}
+          </ul>
+        </AgentChipProvider>
+      )}
+    </>
+  );
+}
+
 export function CodecCardAudit({ scene }: { scene: CodecScene }) {
   const [reports, setReports] = useState<CodecCardAuditReport[]>([]);
   const [selected, setSelected] = useState(0);
   const [open, setOpen] = useState(false);
   const [running, setRunning] = useState(false);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<{ message: string; capture: CodecCardCapture } | null>(
+    null,
+  );
+  const [storageFailed, setStorageFailed] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const dialog = useRef<HTMLDialogElement | null>(null);
 
   useEffect(() => {
     try {
@@ -78,13 +185,19 @@ export function CodecCardAudit({ scene }: { scene: CodecScene }) {
     };
   }, []);
 
-  async function compare(): Promise<void> {
+  function showDialog() {
+    setOpen(true);
+    setFailure(null);
+    dialog.current?.showModal();
+  }
+
+  async function compare(capture: CodecCardCapture): Promise<void> {
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setRunning(true);
-    setError("");
-    const capture = captureCodecCards(scene, new Date().toISOString());
+    showDialog();
+    const timeout = setTimeout(() => controller.abort(), 20_000);
     try {
       const response = await fetch("/api/codec-audit", {
         method: "POST",
@@ -94,22 +207,32 @@ export function CodecCardAudit({ scene }: { scene: CodecScene }) {
       });
       if (!response.ok) throw new Error(`Comparison failed (${response.status})`);
       const report: unknown = await response.json();
-      if (controller.signal.aborted) return;
-      if (!isCodecCardAuditReport(report)) throw new Error("Comparison returned an invalid report");
+      controller.signal.throwIfAborted();
+      if (
+        !isCodecCardAuditReport(report) ||
+        JSON.stringify(report.capture) !== JSON.stringify(capture)
+      ) {
+        throw new Error("Comparison returned an invalid report");
+      }
       const next = [report, ...reports].slice(0, HISTORY_LIMIT);
       setReports(next);
       setSelected(0);
-      setOpen(true);
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        setStorageFailed(false);
       } catch {
-        // A downloaded report remains available even when storage is full.
+        setStorageFailed(true);
       }
-    } catch (failure) {
-      if (controller.signal.aborted) return;
-      setError(failure instanceof Error ? failure.message : "Comparison failed");
-      setOpen(true);
+    } catch (error) {
+      if (request.current !== controller) return;
+      const message = controller.signal.aborted
+        ? "Comparison timed out."
+        : error instanceof Error
+          ? error.message
+          : "Comparison failed.";
+      setFailure({ message, capture });
     } finally {
+      clearTimeout(timeout);
       if (request.current === controller) {
         request.current = null;
         setRunning(false);
@@ -117,118 +240,117 @@ export function CodecCardAudit({ scene }: { scene: CodecScene }) {
     }
   }
 
-  function download(report: CodecCardAuditReport): void {
-    const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `codec-card-snapshot-${report.capture.captured_at.replace(/[:.]/g, "-")}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-  }
-
   const report = reports[selected];
   return (
-    <section className="mt-2 text-xs text-zinc-200" aria-label="Codec card snapshots">
+    <section className={styles.controls} aria-label="Codec card snapshots">
       <button
         type="button"
-        onClick={() => void compare()}
-        disabled={running}
-        className="inline-flex items-center gap-1.5 rounded-md border border-cyan-400/40 bg-cyan-950/40 px-2.5 py-1.5 text-cyan-100 hover:bg-cyan-900/50 disabled:opacity-60"
+        aria-haspopup="dialog"
+        onClick={() => void compare(captureCodecCards(scene, new Date().toISOString()))}
+        className={styles.button}
       >
-        {running ? (
-          <RefreshCw aria-hidden className="size-3 animate-spin" />
-        ) : (
-          <Camera aria-hidden className="size-3" />
-        )}
-        {running ? "Comparing cards…" : "Snapshot and compare cards"}
+        <Camera aria-hidden size={14} /> Snapshot and compare cards
       </button>
-      {reports.length > 0 && !open && (
+      {reports.length > 0 && (
         <button
           type="button"
-          onClick={() => setOpen(true)}
-          className="ml-2 underline underline-offset-2"
+          aria-haspopup="dialog"
+          aria-label={`View snapshots (${reports.length})`}
+          onClick={showDialog}
+          className={styles.button}
         >
-          View snapshots ({reports.length})
+          <History aria-hidden size={14} /> {reports.length}
         </button>
       )}
-      {open && (
-        <div
-          className="mt-2 max-h-80 overflow-y-auto rounded-lg border border-zinc-600 bg-zinc-950/95 p-3 shadow-xl"
-          data-codec-card-audit
-        >
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold">Card snapshot comparison</h2>
-            <button type="button" onClick={() => setOpen(false)} aria-label="Close card comparison">
-              <X aria-hidden className="size-4" />
-            </button>
-          </div>
-          {error && (
-            <p role="alert" className="text-rose-300">
-              {error}
-            </p>
-          )}
-          {report && (
-            <>
-              <div className="mb-2 flex flex-wrap items-center gap-2">
-                <label htmlFor="codec-audit-history">Snapshot</label>
-                <select
-                  id="codec-audit-history"
-                  value={selected}
-                  onChange={(event) => setSelected(Number(event.target.value))}
-                  className="rounded border border-zinc-600 bg-zinc-900 px-1 py-0.5"
-                >
-                  {reports.map((item, index) => (
-                    <option key={item.capture.captured_at} value={index}>
-                      {new Date(item.capture.captured_at).toLocaleString()} ·{" "}
-                      {item.summary.mismatches} differences
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => download(report)}
-                  className="inline-flex items-center gap-1 underline underline-offset-2"
-                >
-                  <Download aria-hidden className="size-3" /> Download JSON
-                </button>
-              </div>
-              <p className="mb-2 text-zinc-400">
-                {report.summary.checked} local cards checked · {report.summary.mismatches}{" "}
-                differences · {report.summary.unverified} unverified. Remote cards are captured but
-                require their source machine to verify them.
-              </p>
-              {report.findings.length === 0 ? (
-                <p role="status" className="text-emerald-300">
-                  The captured fields match the current known agent state.
+      <dialog
+        ref={dialog}
+        data-codec-card-audit
+        className={styles.dialog}
+        aria-labelledby="codec-audit-title"
+        onClose={() => {
+          request.current?.abort();
+          request.current = null;
+          setRunning(false);
+          setOpen(false);
+        }}
+      >
+        <header className={styles.heading}>
+          <h2 id="codec-audit-title">Card snapshot comparison</h2>
+          <button
+            className={styles.button}
+            type="button"
+            onClick={() => dialog.current?.close()}
+            aria-label="Close card comparison"
+          >
+            <X aria-hidden size={16} />
+          </button>
+        </header>
+        {open && (
+          <div className={styles.body}>
+            {running ? (
+              <p role="status">Comparing the full roster, including hidden cards…</p>
+            ) : failure ? (
+              <>
+                <p role="alert" className={TONE.warn.text}>
+                  {failure.message}
                 </p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {report.findings.map((finding) => (
-                    <li
-                      key={`${finding.instance_id}-${finding.field}-${finding.explanation}`}
-                      className="rounded border border-zinc-700 p-2"
+                <p>
+                  Snapshot from {formatTime(failure.capture.captured_at)}. Download it before
+                  closing to keep it.
+                </p>
+                <div className={styles.row}>
+                  <button
+                    className={styles.button}
+                    type="button"
+                    onClick={() => void compare(failure.capture)}
+                  >
+                    Retry this snapshot
+                  </button>
+                  <button
+                    className={styles.button}
+                    type="button"
+                    onClick={() => download(failure.capture)}
+                  >
+                    Download snapshot JSON
+                  </button>
+                </div>
+              </>
+            ) : (
+              report && (
+                <>
+                  <div className={styles.row}>
+                    <label htmlFor="codec-audit-history">Snapshot</label>
+                    <select
+                      id="codec-audit-history"
+                      value={selected}
+                      onChange={(event) => setSelected(Number(event.target.value))}
                     >
-                      <span
-                        className={
-                          finding.severity === "mismatch" ? "text-amber-300" : "text-zinc-400"
-                        }
-                      >
-                        {finding.severity === "mismatch" ? "Difference" : "Unverified"}
-                      </span>
-                      {" · "}
-                      <AgentChip name={finding.display_name} prefix="" />
-                      {" · "}
-                      {finding.field}: card {finding.card ?? "—"}, known {finding.known ?? "—"}.{" "}
-                      {finding.explanation}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          )}
-        </div>
-      )}
+                      {reports.map((item, index) => (
+                        <option key={item.capture.captured_at} value={index}>
+                          {formatTime(item.capture.captured_at)} · {resultLabel(item)}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      className={styles.button}
+                      type="button"
+                      onClick={() => download(report)}
+                    >
+                      <Download aria-hidden size={14} /> Download JSON
+                    </button>
+                  </div>
+                  {storageFailed && (
+                    <p role="alert" className={TONE.warn.text}>
+                      Your browser could not save the history. Download new reports before leaving.
+                    </p>
+                  )}
+                  <AuditResults report={report} />
+                </>
+              )
+            )}
+          </div>
+        )}
+      </dialog>
     </section>
   );
 }

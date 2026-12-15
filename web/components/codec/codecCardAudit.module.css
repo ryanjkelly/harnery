@@ -1,0 +1,112 @@
+.controls,
+.row,
+.heading,
+.button {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.6rem;
+}
+
+.controls {
+  gap: 0.3rem;
+  font-size: 0.75rem;
+}
+
+.button {
+  justify-content: center;
+  gap: 0.32rem;
+  min-height: 2rem;
+  padding: 0.32rem 0.5rem;
+  border: 1px solid currentColor;
+  border-color: color-mix(in srgb, currentColor 36%, transparent);
+  border-radius: 0.4rem;
+  color: var(--color-cyan-200);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  font-weight: 550;
+}
+
+.button:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+
+.dialog {
+  margin: auto;
+  width: min(44rem, 96vw);
+  max-width: 96vw;
+  max-height: 92dvh;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 0.7rem;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 65%);
+}
+
+.heading {
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  padding: 0.55rem 0.85rem;
+  border-bottom: 1px solid var(--border);
+  font-weight: 650;
+  font-size: 1rem;
+}
+
+.body {
+  padding: 0.9rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.body > * + * {
+  margin-top: 0.8rem;
+}
+
+.row select {
+  min-width: 0;
+  flex: 1 1 15rem;
+  max-width: 100%;
+  border: 1px solid var(--muted-foreground);
+  border-radius: 0.4rem;
+  background: var(--card);
+  color: var(--foreground);
+  padding: 0.28rem;
+}
+
+.finding {
+  border-top: 1px solid var(--border);
+  padding: 0.65rem 0;
+}
+
+.session {
+  font-size: 0.75rem;
+}
+
+.values {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.12rem 1rem;
+  margin-block: 0.4rem;
+}
+
+.session,
+.values dt {
+  color: var(--muted-foreground);
+}
+
+.values dd {
+  white-space: pre-wrap;
+}

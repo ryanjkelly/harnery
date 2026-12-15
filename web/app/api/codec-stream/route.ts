@@ -22,25 +22,41 @@ const HEARTBEAT_INTERVAL_MS = 5_000;
 export async function GET(request: Request): Promise<Response> {
   const encoder = new TextEncoder();
   let cleanup = () => {};
+  let flush = () => {};
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       let heartbeat: ReturnType<typeof setInterval> | null = null;
       let closeSceneConnection: (() => void) | null = null;
       let closed = false;
+      let pending: { event: string; data: unknown } | undefined;
 
       function send(event: string, data: unknown): void {
         if (closed) return;
+        // Keep at most one replacement behind the queued frame. A suspended
+        // reader needs the latest complete scene, never a backlog of ticks.
+        if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+          if (event !== "heartbeat") pending = { event, data };
+          return;
+        }
         try {
           controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
         } catch {
-          // controller closed; cleanup handles
+          cleanup();
         }
       }
+
+      flush = () => {
+        if (!pending) return;
+        const { event, data } = pending;
+        pending = undefined;
+        send(event, data);
+      };
 
       cleanup = (): void => {
         if (closed) return;
         closed = true;
+        pending = undefined;
         request.signal.removeEventListener("abort", cleanup);
         closeSceneConnection?.();
         if (heartbeat) clearInterval(heartbeat);
@@ -72,6 +88,7 @@ export async function GET(request: Request): Promise<Response> {
           return;
         }
         send("snapshot", connection.snapshot);
+        if (closed) return;
       } catch {
         send("stale", { reason: "scene_build_failed" });
         cleanup();
@@ -81,6 +98,9 @@ export async function GET(request: Request): Promise<Response> {
       heartbeat = setInterval(() => {
         send("heartbeat", { ts: new Date().toISOString() });
       }, HEARTBEAT_INTERVAL_MS);
+    },
+    pull() {
+      flush();
     },
     cancel() {
       cleanup();

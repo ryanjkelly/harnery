@@ -11,8 +11,8 @@
  * this view.
  *
  * A presence blob is a projection of the remote machine's heartbeats, so
- * remote panels carry `projection` provenance, no expressive evidence
- * (expression stays neutral, no action trail), and honest freshness: a stale
+ * remote panels carry `projection` provenance, a neutral expression,
+ * an optional bounded Codec digest, and honest freshness: a stale
  * blob degrades its panels to `unknown` presence before the machine drops.
  */
 
@@ -42,6 +42,18 @@ const DIGEST_AGING_MS = 5 * 60_000;
 /** Per-agent heartbeat freshness inside a fresh blob (mirrors local active). */
 const AGENT_FRESH_MS = 5 * 60_000;
 const MAX_LABEL = 120;
+
+// Only the fixed labels emitted by the presence digest may cross into the
+// scene. A category and event id alone cannot make arbitrary text safe.
+const OPERATION_LABELS: Record<CodecActionCategory, readonly string[]> = {
+  research: ["Researching"],
+  diagnostic: ["Running a command"],
+  build: ["Building"],
+  edit: ["Editing files"],
+  test: ["Testing"],
+  coordinate: ["Coordinating", "Waiting"],
+  other: ["Working"],
+};
 
 function present<T>(
   value: T,
@@ -98,12 +110,12 @@ export function readRemotePresence(
     if (blob?.v !== 1 || typeof blob.machine !== "string" || !Array.isArray(blob.agents)) {
       continue; // fail closed on unknown blob versions
     }
-    const publishedMs = Date.parse(String(blob.published_at ?? ""));
-    if (!Number.isFinite(publishedMs)) continue;
-    const blobFresh = nowMs - publishedMs <= BLOB_FRESH_MS;
+    const publishedAt = iso(blob.published_at, nowMs);
+    if (!publishedAt) continue;
+    const publishedMs = Date.parse(publishedAt);
     const relayAgeMs = Math.max(0, nowMs - publishedMs);
+    const blobFresh = relayAgeMs <= BLOB_FRESH_MS;
     const machine = clampLabel(blob.machine) ?? "remote";
-    const publishedAt = new Date(publishedMs).toISOString();
     const panelStart = panels.length;
 
     if (relayAgeMs > BLOB_DROP_MS) {
@@ -123,8 +135,8 @@ export function readRemotePresence(
       const instanceId = typeof raw.instance_id === "string" ? raw.instance_id : undefined;
       if (!instanceId) continue;
 
-      const hbMs = Date.parse(String(raw.last_heartbeat ?? ""));
-      const agentFresh = Number.isFinite(hbMs) && nowMs - hbMs <= AGENT_FRESH_MS;
+      const heartbeat = iso(raw.last_heartbeat, nowMs);
+      const agentFresh = heartbeat !== undefined && nowMs - Date.parse(heartbeat) < AGENT_FRESH_MS;
       const online = blobFresh && agentFresh;
 
       const activityRaw = raw.activity;
@@ -144,24 +156,31 @@ export function readRemotePresence(
           : "unknown";
 
       const task = clampLabel(raw.task);
-      const codec = record(raw.codec);
-      const codecValid = codec?.schema_version === 1;
-      const codecObservedAt = codecValid ? iso(codec.observed_at) : undefined;
+      const digest = record(raw.codec);
+      const codecObservedAt =
+        digest?.schema_version === 1 ? iso(digest.observed_at, nowMs) : undefined;
+      const codec = codecObservedAt ? digest : undefined;
       const codecAgeMs = codecObservedAt
         ? Math.max(0, nowMs - Date.parse(codecObservedAt))
         : undefined;
-      const operationRaw = codecValid ? record(codec.operation) : undefined;
+      const operationRaw = record(codec?.operation);
       const operationCategory = actionCategory(operationRaw?.category);
-      const operationLabel = clampLabel(operationRaw?.label);
+      const operationLabel = operationRaw?.label;
       const operationEventId = eventId(operationRaw?.event_id);
-      const operationObservedAt = iso(operationRaw?.observed_at) ?? publishedAt;
-      const contextRaw = codecValid ? record(codec.context) : undefined;
-      const contextPercent = boundedPercent(contextRaw?.used_percent);
+      const operationObservedAt = iso(operationRaw?.observed_at, nowMs);
+      const operationLive =
+        online &&
+        codecAgeMs !== undefined &&
+        codecAgeMs <= DIGEST_AGING_MS &&
+        (activity === "working" || operationLabel === "Waiting");
+      const contextRaw = record(codec?.context);
       const contextEventId = eventId(contextRaw?.event_id);
-      const contextObservedAt = iso(contextRaw?.observed_at) ?? publishedAt;
-      const recentActions = codecValid
+      const contextObservedAt = iso(contextRaw?.observed_at, nowMs);
+      const contextPercent =
+        contextEventId && contextObservedAt ? boundedPercent(contextRaw?.used_percent) : undefined;
+      const recentActions = codec
         ? (Array.isArray(codec.recent_actions) ? codec.recent_actions : [])
-            .map((action) => remoteAction(action))
+            .map((action) => remoteAction(action, nowMs))
             .filter((action): action is NonNullable<typeof action> => action !== undefined)
             .slice(-3)
         : [];
@@ -222,7 +241,7 @@ export function readRemotePresence(
         expression: present("neutral", "projection", "high", publishedAt),
         attention: present("none", "projection", "high", publishedAt),
         context_band:
-          contextPercent === undefined
+          contextPercent === undefined || !contextObservedAt
             ? present("unknown", "unknown", "low", publishedAt)
             : present(
                 contextPercent >= 85 ? "low" : contextPercent >= 65 ? "reduced" : "ample",
@@ -242,7 +261,7 @@ export function readRemotePresence(
           raw.platform ? "medium" : "low",
           publishedAt,
         ),
-        ...(contextPercent !== undefined
+        ...(contextPercent !== undefined && contextObservedAt
           ? {
               context_usage: present(
                 {
@@ -258,7 +277,12 @@ export function readRemotePresence(
           : {}),
         progress_rhythm: present("unknown", "unknown", "low", publishedAt),
         recent_actions: recentActions,
-        ...(operationRaw && operationCategory && operationLabel && operationEventId
+        ...(operationLive &&
+        operationCategory &&
+        typeof operationLabel === "string" &&
+        OPERATION_LABELS[operationCategory].includes(operationLabel) &&
+        operationObservedAt &&
+        operationEventId
           ? {
               operation: present(
                 { category: operationCategory, label: operationLabel, state: "active" as const },
@@ -302,9 +326,13 @@ function eventId(value: unknown): string | undefined {
   return typeof value === "string" && /^evt_[a-zA-Z0-9_-]+$/.test(value) ? value : undefined;
 }
 
-function iso(value: unknown): string | undefined {
-  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return undefined;
-  return new Date(value).toISOString();
+function iso(value: unknown, nowMs: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const time = Date.parse(value);
+  // Allow small clock differences between peers. A timestamp farther ahead
+  // than an entire relay freshness window cannot prove live work.
+  if (!Number.isFinite(time) || time > nowMs + BLOB_FRESH_MS) return undefined;
+  return new Date(time).toISOString();
 }
 
 function boundedPercent(value: unknown): number | undefined {
@@ -325,7 +353,10 @@ function actionCategory(value: unknown): CodecActionCategory | undefined {
     : undefined;
 }
 
-function remoteAction(value: unknown):
+function remoteAction(
+  value: unknown,
+  nowMs: number,
+):
   | {
       category: CodecActionCategory;
       outcome: CodecActionOutcome;
@@ -337,7 +368,7 @@ function remoteAction(value: unknown):
   const category = actionCategory(action?.category);
   const outcome = action?.outcome;
   const id = eventId(action?.event_id);
-  const observedAt = iso(action?.observed_at);
+  const observedAt = iso(action?.observed_at, nowMs);
   if (
     !category ||
     (outcome !== "ok" && outcome !== "error" && outcome !== "unknown") ||

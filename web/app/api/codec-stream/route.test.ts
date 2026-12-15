@@ -51,6 +51,31 @@ afterEach(() => {
 });
 
 describe("Codec stream lifetime", () => {
+  test("a stalled reader receives the newest scene without a queue of obsolete scenes", async () => {
+    let publish!: (scene: CodecScene) => void;
+    let fail!: () => void;
+    useConnection(async (onScene, onStale) => {
+      publish = onScene;
+      fail = onStale;
+      return { snapshot, close() {} };
+    });
+    const response = await GET(request().value);
+    const reader = response.body!.getReader();
+    const read = async () => new TextDecoder().decode((await reader.read()).value);
+    expect(await read()).toContain("event: snapshot");
+    for (let index = 1; index <= 100; index++) {
+      publish({ ...snapshot, source_event_id: String(index) });
+    }
+    expect(await read()).toContain('"source_event_id":"1"');
+    expect(await read()).toContain('"source_event_id":"100"');
+    publish({ ...snapshot, source_event_id: "101" });
+    publish({ ...snapshot, source_event_id: "102" });
+    fail();
+    expect(await read()).toContain('"source_event_id":"101"');
+    expect(await read()).toContain("event: stale");
+    await reader.cancel();
+  });
+
   test("reader cancellation closes its subscription, heartbeat, and abort listener once", async () => {
     let closes = 0;
     useConnection(async () => ({
@@ -154,9 +179,7 @@ describe("Codec stream lifetime", () => {
 
     const response = await GET(req.value);
 
-    expect(await response.text()).toBe(
-      'event: stale\ndata: {"reason":"scene_build_failed"}\n\n',
-    );
+    expect(await response.text()).toBe('event: stale\ndata: {"reason":"scene_build_failed"}\n\n');
     expect(clearHeartbeat).not.toHaveBeenCalled();
   });
 });

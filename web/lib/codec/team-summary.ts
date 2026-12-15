@@ -1,4 +1,5 @@
 import type { CodecPanelScene, CodecRelationship, CodecScene } from "./contracts";
+import { stableCodecPanelOrder } from "./panel-order";
 
 export interface CodecMachineGroup {
   key: string;
@@ -11,6 +12,11 @@ export interface CodecTeamSummary {
   machines: CodecMachineGroup[];
   local_agents: number;
   remote_agents: number;
+  /** Current activity and lifecycle counts exclude stale and ended panels. */
+  online: number;
+  working: number;
+  needs_input: number;
+  blocked: number;
   relationships: CodecRelationship[];
   delegated: number;
   dependencies: {
@@ -35,7 +41,8 @@ export function summarizeCodecTeam(
   );
   const machines = new Map<string, CodecMachineGroup>();
 
-  for (const panel of scene.panels) {
+  const online = scene.panels.filter((panel) => panel.presence.value === "online");
+  for (const panel of stableCodecPanelOrder(scene.panels)) {
     const remote = Boolean(panel.machine);
     const key = remote ? `remote:${panel.machine}` : "local";
     const existing = machines.get(key);
@@ -51,20 +58,15 @@ export function summarizeCodecTeam(
     });
   }
 
-  const orderedMachines = [...machines.values()]
-    .map((machine) => ({
-      ...machine,
-      panels: [...machine.panels].sort((a, b) =>
-        a.identity.display_name.localeCompare(b.identity.display_name),
-      ),
-    }))
-    .sort((a, b) => Number(a.remote) - Number(b.remote) || a.label.localeCompare(b.label));
-
   const dependencies = relationships.filter((relationship) => relationship.kind === "dependency");
   return {
-    machines: orderedMachines,
+    machines: [...machines.values()],
     local_agents: scene.panels.filter((panel) => !panel.machine).length,
     remote_agents: scene.panels.filter((panel) => panel.machine).length,
+    online: online.length,
+    working: online.filter((panel) => panel.activity.value === "working").length,
+    needs_input: online.filter((panel) => panel.activity.value === "needs-input").length,
+    blocked: online.filter((panel) => panel.lifecycle.value === "blocked").length,
     relationships,
     delegated: relationships.filter((relationship) => relationship.kind === "shared-coordination")
       .length,

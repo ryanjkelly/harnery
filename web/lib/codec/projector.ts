@@ -34,7 +34,7 @@ import {
   type Presented,
 } from "./contracts";
 import { deriveExpressiveChannels, type ExpressiveAction } from "./expression";
-import { projectCodecTimings } from "./timing";
+import { projectCodecMeasurements } from "./timing";
 
 /** Decay windows (ms) for rhythm cues; deterministic against `now`. */
 const JUST_STARTED_WINDOW_MS = 90_000;
@@ -55,7 +55,7 @@ const MESSAGE_TRANSIENT_TTL_MS = 8_000;
 
 /** Context-band memory so a value hovering at a boundary does not flicker.
  * Presentation-only, per-process, rebuilt harmlessly on restart. */
-const lastBandByInstance = new Map<string, { band: CodecContextBand; remaining: number }>();
+const lastBandByInstance = new Map<string, { band: CodecContextBand; generation?: string }>();
 
 interface InstanceEvidence {
   lastRuntime?: CodecSourceEvidence;
@@ -67,14 +67,12 @@ interface InstanceEvidence {
   lastAction?: CodecSourceEvidence;
   lastTaskChanged?: CodecSourceEvidence;
   lastLifecycleChanged?: CodecSourceEvidence;
-  lastContext?: CodecSourceEvidence;
   identityName?: string;
   /** Envelope parent_session_id from the newest event carrying one. */
   parentEvidence?: { parent: string; event_id: string; ts: string };
   /** V3 parent generation from the newest event that linked one. */
   parentGeneration?: { parent: string; event_id: string; ts: string };
   generationId?: string;
-  childGenerationId?: string;
   /** Newest accepted event of any type, for evidence-panel recency. */
   lastEventTs?: string;
   /** Activity folded from events with the session-state reducer's table, so a
@@ -148,7 +146,6 @@ function foldEvidence(events: readonly CodecSourceEvidence[]): Map<string, Insta
       };
     }
     if (ev.generation_id) slot.generationId = ev.generation_id;
-    if (ev.child_generation_id) slot.childGenerationId = ev.child_generation_id;
     if (!OBSERVER_AUTHORED_TYPES.has(ev.event_type)) slot.lastEventTs = ev.ts;
     // Late span observations still belong in history. They cannot start
     // another turn, even if their timestamp follows the closing event.
@@ -243,12 +240,8 @@ function foldEvidence(events: readonly CodecSourceEvidence[]): Map<string, Insta
       case "coord.lifecycle_changed":
         if (ev.task_state) slot.lastLifecycleChanged = ev;
         break;
-      case "context.observed":
-        if (ev.used_percent !== undefined) slot.lastContext = ev;
-        break;
       case "context.compaction_started":
       case "context.compaction_completed":
-        if (ev.used_percent !== undefined) slot.lastContext = ev;
         slot.lastCompaction = {
           phase: ev.event_type === "context.compaction_started" ? "started" : "completed",
           ts: ev.ts,
@@ -343,15 +336,6 @@ function ms(ts: string | undefined): number {
 function usableName(value: string | null | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed ? trimmed : undefined;
-}
-
-function indexSnapshotHeartbeats(snapshot: AgentsSnapshot): Map<string, Heartbeat> {
-  const byId = new Map<string, Heartbeat>();
-  for (const hb of [...snapshot.active, ...snapshot.stale, ...snapshot.terminal]) {
-    byId.set(hb.instance_id, hb);
-    if (hb.v3_instance_id) byId.set(hb.v3_instance_id, hb);
-  }
-  return byId;
 }
 
 function panelDisplayName(
@@ -560,11 +544,11 @@ function taskLabel(hb: Heartbeat, ev: InstanceEvidence | undefined): Presented<s
 
 function contextBand(
   instanceId: string,
-  ev: InstanceEvidence | undefined,
+  sample: CodecSourceEvidence | undefined,
   hbTs: string,
 ): Presented<CodecContextBand> {
-  const sample = ev?.lastContext;
   if (!sample || sample.used_percent === undefined) {
+    lastBandByInstance.delete(instanceId);
     return present("unknown", "unknown", "low", hbTs);
   }
   const remaining = Math.max(0, Math.min(100, 100 - sample.used_percent));
@@ -572,6 +556,7 @@ function contextBand(
   const prior = lastBandByInstance.get(instanceId);
   if (
     prior &&
+    prior.generation === sample.generation_id &&
     ((prior.band === "ample" && remaining >= 50 - BAND_HYSTERESIS_PP) ||
       (prior.band === "reduced" &&
         remaining >= 20 - BAND_HYSTERESIS_PP &&
@@ -580,13 +565,14 @@ function contextBand(
   ) {
     band = prior.band; // hold only inside the boundary's hysteresis window
   }
-  lastBandByInstance.set(instanceId, { band, remaining });
+  lastBandByInstance.set(instanceId, { band, generation: sample.generation_id });
   const confidence: Confidence = sample.context_confidence === "estimated" ? "medium" : "high";
   return present(band, "event", confidence, sample.ts, [sample.event_id]);
 }
 
-function contextUsage(ev: InstanceEvidence | undefined): Presented<CodecContextUsage> | undefined {
-  const sample = ev?.lastContext;
+function contextUsage(
+  sample: CodecSourceEvidence | undefined,
+): Presented<CodecContextUsage> | undefined {
   if (!sample || sample.used_percent === undefined) return undefined;
   const usedPercent = Math.max(0, Math.min(100, sample.used_percent));
   const confidence: Confidence = sample.context_confidence === "estimated" ? "medium" : "high";
@@ -707,6 +693,8 @@ export interface ProjectSceneInputs {
   events: readonly CodecSourceEvidence[];
   /** Cold-start runtime evidence must never influence activity or timing. */
   earlierRuntime?: ReadonlyMap<string, CodecSourceEvidence>;
+  /** Recovered measurements never establish presence or activity. */
+  earlierMeasurements?: ReadonlyMap<string, readonly CodecSourceEvidence[]>;
   /** Injectable clock for deterministic tests; ISO-8601. */
   now?: string;
 }
@@ -744,14 +732,18 @@ export function alignEventInstanceIds(
   snapshot: AgentsSnapshot,
 ): readonly CodecSourceEvidence[] {
   const nativeByCanonical = new Map<string, string>();
-  for (const [native, canonical] of canonicalInstanceIds(snapshot)) {
-    nativeByCanonical.set(canonical, native);
+  // Use the same first row per canonical id that currentGenerations keeps.
+  // An older native alias must not steal a current canonical row's events.
+  for (const hb of [...snapshot.active, ...snapshot.stale, ...snapshot.terminal]) {
+    const canonical = hb.v3_instance_id ?? hb.instance_id;
+    if (!nativeByCanonical.has(canonical)) nativeByCanonical.set(canonical, hb.instance_id);
   }
   if (nativeByCanonical.size === 0) return events;
   return events.map((event) => {
     const instanceId = nativeByCanonical.get(event.instance_id);
     const pingTo = event.ping_to ? nativeByCanonical.get(event.ping_to) : undefined;
-    if (!instanceId && !pingTo) return event;
+    if ((!instanceId || instanceId === event.instance_id) && (!pingTo || pingTo === event.ping_to))
+      return event;
     return {
       ...event,
       ...(instanceId ? { instance_id: instanceId } : {}),
@@ -779,18 +771,62 @@ export function canonicalInstanceIds(snapshot: AgentsSnapshot): Map<string, stri
   return canonicalByNative;
 }
 
+/** An adapter may reuse its instance id for a new generation. A newer start
+ * can arrive before the replacement heartbeat. In that interval, use only
+ * the new generation's own events, never a previous task, wait or parent. */
+function currentGenerations(snapshot: AgentsSnapshot, events: readonly CodecSourceEvidence[]) {
+  const starts = new Map<string, CodecSourceEvidence>();
+  for (const event of events) {
+    if (
+      event.generation_id &&
+      (event.event_type === "session.started" || event.event_type === "session.resumed")
+    ) {
+      starts.set(event.instance_id, event);
+    }
+  }
+  const seen = new Set<string>();
+  const heartbeats = new Map<string, Heartbeat>();
+  const keep = (hb: Heartbeat) => {
+    const id = hb.v3_instance_id ?? hb.instance_id;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    const generation = hb.generation_id ?? hb.v3_generation_id;
+    const start = starts.get(hb.instance_id);
+    if (
+      generation &&
+      start &&
+      start.generation_id !== generation &&
+      ms(start.ts) > ms(hb.last_heartbeat)
+    )
+      return false;
+    heartbeats.set(hb.instance_id, hb);
+    return true;
+  };
+  const current = {
+    active: snapshot.active.filter(keep),
+    stale: snapshot.stale.filter(keep),
+    terminal: snapshot.terminal.filter(keep),
+  };
+  const scoped = events.filter((event) => {
+    const hb = heartbeats.get(event.instance_id);
+    const generation =
+      hb?.generation_id ?? hb?.v3_generation_id ?? starts.get(event.instance_id)?.generation_id;
+    return !generation || !event.generation_id || event.generation_id === generation;
+  });
+  return { snapshot: current, heartbeats, events: scoped };
+}
+
 export function projectScene(inputs: ProjectSceneInputs): CodecScene {
   const now = inputs.now ?? new Date().toISOString();
   const nowMs = ms(now);
-  const events = alignEventInstanceIds(inputs.events, inputs.snapshot);
+  const { snapshot, heartbeats, events } = currentGenerations(
+    inputs.snapshot,
+    alignEventInstanceIds(inputs.events, inputs.snapshot),
+  );
   const evidence = foldEvidence(events);
   const activityChannels = projectActivityChannels(events, now);
   const startedAtByInstance = new Map<string, string>();
-  for (const heartbeat of [
-    ...inputs.snapshot.active,
-    ...inputs.snapshot.stale,
-    ...inputs.snapshot.terminal,
-  ]) {
+  for (const heartbeat of [...snapshot.active, ...snapshot.stale, ...snapshot.terminal]) {
     const startedAtMs = ms(heartbeat.started_at);
     if (
       !startedAtByInstance.has(heartbeat.instance_id) &&
@@ -800,32 +836,28 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
       startedAtByInstance.set(heartbeat.instance_id, heartbeat.started_at!);
     }
   }
-  const timings = projectCodecTimings(events, now, startedAtByInstance);
-  const heartbeats = indexSnapshotHeartbeats(inputs.snapshot);
+  const { timings, contextByInstance } = projectCodecMeasurements(
+    events,
+    now,
+    startedAtByInstance,
+    snapshot,
+    inputs.earlierMeasurements,
+  );
   const generationToInstance = new Map<string, string>();
   const childOf = new Map<string, { parent: string; event_id: string; ts: string }>();
-  for (const hb of [
-    ...inputs.snapshot.active,
-    ...inputs.snapshot.stale,
-    ...inputs.snapshot.terminal,
-  ]) {
-    if (hb.generation_id) generationToInstance.set(hb.generation_id, hb.instance_id);
+  for (const hb of heartbeats.values()) {
+    const generation = hb.generation_id ?? hb.v3_generation_id;
+    if (generation) generationToInstance.set(generation, hb.instance_id);
   }
   for (const [instanceId, slot] of evidence) {
     if (slot.generationId) generationToInstance.set(slot.generationId, instanceId);
-    if (slot.childGenerationId) {
-      const announced = slot.actionsFull[slot.actionsFull.length - 1];
-      childOf.set(slot.childGenerationId, {
-        parent: instanceId,
-        event_id: announced?.event_id ?? `${instanceId}:child`,
-        ts: announced?.ts ?? slot.lastEventTs ?? now,
-      });
-    }
   }
-  // Prefer the event that carried child_generation_id as the parentage proof.
+  // An announcement on the parent can be the only event left for a child.
   for (const ev of events) {
     if (!ev.child_generation_id) continue;
-    childOf.set(ev.child_generation_id, {
+    const child = generationToInstance.get(ev.child_generation_id);
+    if (!child) continue;
+    childOf.set(child, {
       parent: ev.instance_id,
       event_id: ev.event_id,
       ts: ev.ts,
@@ -838,10 +870,10 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
   // alone is not enough to keep a card. Recent work without a heartbeat still
   // surfaces through the evidence-backed path below.
   const rows: Array<{ hb: Heartbeat; isActive: boolean }> = [
-    ...inputs.snapshot.active
+    ...snapshot.active
       .filter((hb) => !heartbeatGenerationEnded(hb, evidence.get(hb.instance_id)))
       .map((hb) => ({ hb, isActive: true })),
-    ...inputs.snapshot.stale
+    ...snapshot.stale
       .filter(
         (hb) =>
           !heartbeatGenerationEnded(hb, evidence.get(hb.instance_id)) &&
@@ -858,9 +890,10 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
     paneledFromRows.add(hb.instance_id);
     const ev = evidence.get(hb.instance_id);
     const task = taskLabel(hb, ev);
-    const usage = contextUsage(ev);
+    const context = contextByInstance.get(hb.instance_id);
+    const usage = contextUsage(context);
     const panelActivity = activity(hb, ev);
-    const panelContextBand = contextBand(hb.instance_id, ev, hb.last_heartbeat);
+    const panelContextBand = contextBand(hb.instance_id, context, hb.last_heartbeat);
     const panelLifecycle = lifecycle(hb, ev);
     const panelPresence = presence(hb, isActive, ev, now);
     const expressionObservedAt =
@@ -908,7 +941,7 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
   // vanish mid-work. Leftover named sessions without recent work are noise.
   const paneled = new Set(panels.map((p) => p.instance_id));
   const terminalIds = new Set(
-    [...inputs.snapshot.active, ...inputs.snapshot.stale, ...inputs.snapshot.terminal]
+    [...snapshot.active, ...snapshot.stale, ...snapshot.terminal]
       .filter((hb) => hb.ledger_state === "terminal")
       .flatMap((hb) => [hb.instance_id, hb.v3_instance_id ?? hb.instance_id]),
   );
@@ -938,7 +971,8 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
         ])
       : present("unknown", "unknown", "low", ev.lastEventTs ?? now);
     const fallbackTs = ev.lastEventTs ?? now;
-    const evContextBand = contextBand(instanceId, ev, fallbackTs);
+    const context = contextByInstance.get(instanceId);
+    const evContextBand = contextBand(instanceId, context, fallbackTs);
     const matchingHeartbeat = heartbeats.get(instanceId);
     const evLifecycle: Presented<CodecLifecycle> = matchingHeartbeat
       ? lifecycle(matchingHeartbeat, ev)
@@ -967,7 +1001,7 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
             [ev.lastTaskChanged.event_id],
           )
         : undefined;
-    const usage = contextUsage(ev);
+    const usage = contextUsage(context);
     const evidencePanel: CodecPanelScene = {
       instance_id: instanceId,
       identity: {
@@ -1116,10 +1150,8 @@ function resolveParentInstance(
       };
     }
   }
-  if (slot?.generationId) {
-    const fromChild = childOf.get(slot.generationId);
-    if (fromChild && fromChild.parent !== instanceId) return fromChild;
-  }
+  const fromChild = childOf.get(instanceId);
+  if (fromChild && fromChild.parent !== instanceId) return fromChild;
   if (slot?.parentEvidence && slot.parentEvidence.parent !== instanceId) {
     return slot.parentEvidence;
   }

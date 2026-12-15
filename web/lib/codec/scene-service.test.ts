@@ -25,6 +25,74 @@ afterEach(() => {
 });
 
 describe("Codec scene service", () => {
+  test("the first reconnect checks changes made while watchers were stopped", async () => {
+    let token = "before";
+    const service = createCodecSceneService({
+      eventPaths: () => [],
+      fingerprint: () => token,
+      build: async () => scene(token),
+    });
+    services.push(service);
+    const connect = () =>
+      service.connect(
+        () => {},
+        () => {},
+      );
+    const first = await connect();
+    expect(first.snapshot).toEqual(scene("before"));
+    first.close();
+    token = "after";
+    const second = await connect();
+    expect(second.snapshot).toEqual(scene("after"));
+  });
+
+  test("poll-only readers check metadata without rebuilding a quiet scene", async () => {
+    let builds = 0;
+    let token = "initial";
+    const service = createCodecSceneService({
+      eventPaths: () => [],
+      refreshMs: 0,
+      fingerprint: () => token,
+      build: async () => scene(String(++builds)),
+    });
+    services.push(service);
+    const first = await service.getScene();
+    expect(await service.getScene()).toBe(first);
+    expect(builds).toBe(1);
+    token = "updated";
+    expect(await service.getScene()).toEqual(scene("2"));
+    expect(builds).toBe(2);
+  });
+
+  test("a read joins a refresh in progress and a reconnect retries after a failed build", async () => {
+    let failed = false;
+    const service = createCodecSceneService({
+      eventPaths: () => [],
+      build: async () => {
+        if (failed) throw new Error("snapshot unavailable");
+        return scene("stable");
+      },
+    });
+    services.push(service);
+    const recovered: CodecScene[] = [];
+    await service.connect(
+      (next) => recovered.push(next),
+      () => {},
+    );
+    failed = true;
+    const concurrent = await Promise.allSettled([service.refresh(), service.getScene()]);
+    expect(concurrent.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    await expect(
+      service.connect(
+        () => {},
+        () => {},
+      ),
+    ).rejects.toThrow("snapshot unavailable");
+    failed = false;
+    expect(await service.getScene()).toEqual(scene("stable"));
+    expect(recovered).toEqual([scene("stable")]);
+  });
+
   test("changes the source fingerprint when a direct child is appended", () => {
     const root = mkdtempSync(join(tmpdir(), "harnery-codec-fingerprint-"));
     tempRoots.push(root);
