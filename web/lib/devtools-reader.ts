@@ -129,18 +129,42 @@ export interface ToolStatus {
 
 export interface DevtoolsReport {
   ok: boolean;
+  /** When the figures were read; after a failed read, when the last good ones were. */
   generatedAt: string;
   windowDays: number | null;
+  /** Empty only when no read has succeeded since the server started. */
   tools: ToolStatus[];
   error?: string;
 }
 
 /**
+ * Adds the last good figures to a failed read. A live page that swapped its
+ * whole board for an error notice, then back on the next refresh, would lose
+ * the reader's scroll position each time.
+ */
+export function createLastGoodReport(): (report: DevtoolsReport) => DevtoolsReport {
+  let lastGood: DevtoolsReport | null = null;
+  return (report) => {
+    if (!report.error) {
+      lastGood = report;
+      return report;
+    }
+    return lastGood ? { ...lastGood, ok: false, error: report.error } : report;
+  };
+}
+
+const withLastGood = createLastGoodReport();
+
+/**
  * Run `harn devtools --format json` and return the parsed report. Never throws:
- * on any failure it returns a report with `ok: false` and an `error` string so
- * the page can render a graceful empty state.
+ * on any failure it returns `ok: false` and an `error` string, with the last
+ * good figures when there are any.
  */
 export async function readDevtoolsReport(): Promise<DevtoolsReport> {
+  return withLastGood(await runDevtools());
+}
+
+async function runDevtools(): Promise<DevtoolsReport> {
   const args = ["devtools", "--format", "json"];
   const root = coordRoot();
   const harn = harnCommand(root, args);

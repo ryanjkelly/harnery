@@ -22,13 +22,14 @@ export default async function UsagePage() {
         <Notice tone="danger" title="Could not read agent usage">
           {report.error}
         </Notice>
-      ) : (
-        <UsageBoard tools={report.tools} now={now} limitHits={limitHits} />
-      )}
-      {report.generatedAt && !report.error ? (
-        <p className="mt-5 text-xs text-muted-foreground">
-          as of <FormattedDateTime iso={report.generatedAt} kind="timestamp" />
-        </p>
+      ) : null}
+      {report.tools.length > 0 ? (
+        <>
+          <UsageBoard tools={report.tools} now={now} limitHits={limitHits} />
+          <p className="mt-5 text-xs text-muted-foreground">
+            as of <FormattedDateTime iso={report.generatedAt} kind="timestamp" />
+          </p>
+        </>
       ) : null}
     </PageShell>
   );

@@ -10,6 +10,7 @@ import {
   type LiveRefreshScheduler,
   liveRefreshIntervalMs,
 } from "@/lib/live-refresh-scheduler";
+import { createRefreshRecovery, type PageNavigateEvent } from "@/lib/refresh-recovery";
 import { useLiveSignal } from "@/lib/useLiveSignal";
 
 /**
@@ -25,6 +26,9 @@ import { useLiveSignal } from "@/lib/useLiveSignal";
  * while coalescing subsequent changes into a bounded refresh cadence. Routes
  * with their own client-side live stream retain the badge but skip the global
  * server refresh entirely.
+ *
+ * It also recovers from a failed refresh, on every route and for every caller
+ * of router.refresh(), without moving the reader (see lib/refresh-recovery).
  */
 export function LiveRefresher() {
   const router = useRouter();
@@ -66,19 +70,38 @@ export function LiveRefresher() {
     };
   }, [refreshIntervalMs, router]);
 
-  const events = useMemo(
-    () => ({
-      hello: () => {},
-      ping: () => {},
-      refresh: () => schedulerRef.current?.request(),
-    }),
+  const recovery = useMemo(
+    () =>
+      createRefreshRecovery({
+        currentUrl: () => window.location.href,
+        reload: () => window.location.reload(),
+      }),
     [],
   );
+
+  useEffect(() => {
+    const { navigation } = window as Window & { navigation?: EventTarget };
+    if (!navigation) return;
+    const onNavigate = (event: Event) => recovery.navigating(event as Event & PageNavigateEvent);
+    navigation.addEventListener("navigate", onNavigate);
+    return () => navigation.removeEventListener("navigate", onNavigate);
+  }, [recovery]);
+
+  const { events, onChange } = useMemo(() => {
+    const onChange = () => {
+      recovery.serverAnswered();
+      schedulerRef.current?.request();
+    };
+    return {
+      events: { hello: recovery.serverAnswered, ping: recovery.serverAnswered, refresh: onChange },
+      onChange,
+    };
+  }, [recovery]);
 
   const status = useLiveSignal({
     streamUrl: "/api/stream",
     events,
-    onFallbackChange: () => schedulerRef.current?.request(),
+    onFallbackChange: onChange,
   });
 
   const isLive = status === "live";

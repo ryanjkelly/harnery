@@ -87,7 +87,8 @@ export default async function DevtoolsPage() {
         <Notice tone="danger" title="Could not read agent status">
           {report.error}
         </Notice>
-      ) : (
+      ) : null}
+      {report.tools.length > 0 ? (
         <Section title="Details">
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             {report.tools.map((t) => (
@@ -101,9 +102,9 @@ export default async function DevtoolsPage() {
             ))}
           </div>
         </Section>
-      )}
+      ) : null}
 
-      {report.generatedAt && !report.error ? (
+      {report.tools.length > 0 ? (
         <p className="mt-5 text-xs text-muted-foreground">
           as of <FormattedDateTime iso={report.generatedAt} kind="timestamp" />
         </p>
