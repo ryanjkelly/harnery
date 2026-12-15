@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { dependencies } from "../package.json";
 import { createRefreshRecovery, type PageNavigateEvent } from "./refresh-recovery";
 
 const USAGE = "http://localhost:4276/usage";
@@ -70,11 +71,43 @@ describe("refresh recovery", () => {
     }
   });
 
+  test("a failed refresh on a #fragment address reloads once the server answers", () => {
+    const { page, recovery } = setup();
+    page.url = `${USAGE}#accounts`;
+    recovery.navigating(navigate({ destination: { url: page.url, sameDocument: true } }));
+    recovery.historyChanged({ state: null });
+    recovery.serverAnswered();
+    expect(page.reloads).toBe(1);
+  });
+
+  test("history changes that are not a failed refresh never reload", () => {
+    const { page, recovery } = setup();
+    page.url = `${USAGE}#accounts`;
+    const destination = { url: page.url, sameDocument: true };
+    // A good refresh updates history without a popstate; then a heading link is clicked.
+    recovery.navigating(navigate({ destination }));
+    recovery.serverAnswered();
+    recovery.navigating(navigate({ destination, userInitiated: true }));
+    recovery.historyChanged({ state: null });
+    // Back and forward carry the router's own state.
+    recovery.navigating(navigate({ destination, navigationType: "traverse" }));
+    recovery.historyChanged({ state: { tree: true } });
+    recovery.serverAnswered();
+    expect(page.reloads).toBe(0);
+  });
+
   test("does not reload a page opened after the failure", () => {
     const { page, recovery } = setup();
     recovery.navigating(navigate());
     page.url = "http://localhost:4276/servers";
     recovery.serverAnswered();
     expect(page.reloads).toBe(0);
+  });
+
+  // The recovery depends on how Next falls back when a refresh fails. After an
+  // upgrade, run `bun run build && bun run check:refresh-recovery` in web/, then
+  // record the version here.
+  test("check:refresh-recovery has passed on the installed Next version", () => {
+    expect(dependencies.next).toBe("16.4.5");
   });
 });

@@ -84,7 +84,11 @@ export function LiveRefresher() {
     if (!navigation) return;
     const onNavigate = (event: Event) => recovery.navigating(event as Event & PageNavigateEvent);
     navigation.addEventListener("navigate", onNavigate);
-    return () => navigation.removeEventListener("navigate", onNavigate);
+    window.addEventListener("popstate", recovery.historyChanged);
+    return () => {
+      navigation.removeEventListener("navigate", onNavigate);
+      window.removeEventListener("popstate", recovery.historyChanged);
+    };
   }, [recovery]);
 
   const events = useMemo(
