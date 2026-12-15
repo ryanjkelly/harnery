@@ -1956,8 +1956,7 @@
 
 .mobileEyebrow,
 .mobileCardOrdinal,
-.mobileTaskLabel,
-.mobileDeckLabel {
+.mobileTaskLabel {
   font-family: var(--font-geist-mono), ui-monospace, monospace;
   text-transform: uppercase;
   letter-spacing: 0.12em;
@@ -2039,20 +2038,6 @@
 .mobileAgentRail button[data-activity="blocked"] .mobileAgentBeacon {
   background: rgb(251 191 36);
   box-shadow: 0 0 9px rgb(251 191 36 / 0.62);
-}
-
-.mobileDeckLabel {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-inline: 0.18rem;
-  color: rgb(161 161 170);
-  font-size: 0.46rem;
-  font-weight: 700;
-}
-
-.mobileDeckLabel > span:first-child {
-  color: rgb(103 232 249);
 }
 
 .mobileCardTrack {
@@ -2252,8 +2237,16 @@
     justify-content: space-between;
   }
 
+  .machineLane ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    column-gap: 1rem;
+    max-height: 10rem;
+    overflow-y: auto;
+  }
+
   .machineLanes {
-    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
   }
 
   .cardStage {

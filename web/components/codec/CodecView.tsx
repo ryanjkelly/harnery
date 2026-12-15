@@ -168,10 +168,8 @@ export function CodecView({
   const [clockNow, setClockNow] = useState<number | null>(null);
   const [replayIndex, setReplayIndex] = useState(0);
   const [replayPlaying, setReplayPlaying] = useState(true);
-  const [showRemotePanel, setShowRemotePanel] = useState(() =>
-    initialScene.remote_machines.some((machine) => machine.state !== "offline"),
-  );
-  const [showTeamPanel, setShowTeamPanel] = useState(true);
+  const [remotePreference, setShowRemotePanel] = useState<boolean | null>(null);
+  const [teamPreference, setShowTeamPanel] = useState<boolean | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [fullscreenAvailable, setFullscreenAvailable] = useState(false);
   const [layout, setLayout] = useState<CodecLayout>(() =>
@@ -187,6 +185,12 @@ export function CodecView({
       mode,
     }),
   );
+  const showRemotePanel =
+    remotePreference ??
+    (scene.panels.length === 0 ||
+      (layout.viewport === "desktop" &&
+        scene.remote_machines.some((machine) => machine.visible_agent_count > 0)));
+  const showTeamPanel = teamPreference ?? layout.viewport === "desktop";
   const arenaRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const effectsRef = useRef<CodecEffectRuntimeHandle | null>(null);
@@ -214,9 +218,10 @@ export function CodecView({
     try {
       const remote = localStorage.getItem(REMOTE_PANEL_STORAGE_KEY);
       if (remote !== null) setShowRemotePanel(remote === "visible");
-      setShowTeamPanel(localStorage.getItem(TEAM_PANEL_STORAGE_KEY) !== "hidden");
+      const team = localStorage.getItem(TEAM_PANEL_STORAGE_KEY);
+      if (team !== null) setShowTeamPanel(team === "visible");
     } catch {
-      // Storage can be unavailable in hardened browser contexts; defaults stay open.
+      // Storage can be unavailable in hardened browser contexts; keep responsive defaults.
     }
     const syncFullscreen = () => setFullscreen(Boolean(document.fullscreenElement));
     setFullscreenAvailable(Boolean(document.fullscreenEnabled));
@@ -225,29 +230,22 @@ export function CodecView({
     return () => document.removeEventListener("fullscreenchange", syncFullscreen);
   }, []);
 
-  const toggleRemotePanel = useCallback(() => {
-    setShowRemotePanel((current) => {
-      const next = !current;
-      try {
-        localStorage.setItem(REMOTE_PANEL_STORAGE_KEY, next ? "visible" : "hidden");
-      } catch {
-        // The in-memory preference still works for this page lifetime.
-      }
-      return next;
-    });
-  }, []);
-
-  const toggleTeamPanel = useCallback(() => {
-    setShowTeamPanel((current) => {
-      const next = !current;
-      try {
-        localStorage.setItem(TEAM_PANEL_STORAGE_KEY, next ? "visible" : "hidden");
-      } catch {
-        // The in-memory preference still works for this page lifetime.
-      }
-      return next;
-    });
-  }, []);
+  const toggleRemotePanel = () => {
+    setShowRemotePanel(!showRemotePanel);
+    try {
+      localStorage.setItem(REMOTE_PANEL_STORAGE_KEY, showRemotePanel ? "hidden" : "visible");
+    } catch {
+      /* Keep the in-memory preference. */
+    }
+  };
+  const toggleTeamPanel = () => {
+    setShowTeamPanel(!showTeamPanel);
+    try {
+      localStorage.setItem(TEAM_PANEL_STORAGE_KEY, showTeamPanel ? "hidden" : "visible");
+    } catch {
+      /* Keep the in-memory preference. */
+    }
+  };
 
   const toggleFullscreen = useCallback(async () => {
     try {
@@ -476,7 +474,7 @@ export function CodecView({
       panel.parent_instance_id ? panelNames.get(panel.parent_instance_id.value) : undefined,
     [panelNames],
   );
-  const mobileLayout = layout.composition === "mobile-deck";
+  const mobileLayout = layout.viewport === "mobile";
   const balancedTwoRows = layout.composition === "balanced-two-row";
 
   return (
@@ -645,7 +643,7 @@ export function CodecView({
           {mode === "live" && <CodecCardAudit scene={scene} />}
           <SceneControls
             remoteAvailable={scene.remote_machines.length > 0}
-            teamAvailable={ordered.length > 0}
+            teamAvailable={panels.length > 0}
             remoteOpen={remotePanelOpen}
             teamOpen={teamPanelOpen}
             fullscreen={fullscreen}
@@ -823,12 +821,14 @@ const MobileCodecDeck = memo(function MobileCodecDeck({
       rail.scrollLeft += bounds.left - viewport.left - (viewport.width - bounds.width) / 2;
   }, [currentId]);
   const focusAgent = (panel: CodecPanelScene) => {
-    document.getElementById(`mobile-agent-${panel.instance_id}`)?.scrollIntoView({
+    const root = track.current;
+    const card = document.getElementById(`mobile-agent-${panel.instance_id}`);
+    if (!root || !card) return;
+    root.scrollBy({
+      left: card.getBoundingClientRect().left - root.getBoundingClientRect().left,
       behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
         ? "instant"
         : "smooth",
-      block: "nearest",
-      inline: "center",
     });
   };
 
@@ -871,12 +871,6 @@ const MobileCodecDeck = memo(function MobileCodecDeck({
         ))}
       </nav>
 
-      <div className={styles.mobileDeckLabel}>
-        <span>{panels.length > 1 ? "Swipe agents" : "Agent"}</span>
-        <span>
-          {(current ? panels.indexOf(current) : -1) + 1} of {panels.length}
-        </span>
-      </div>
       <div ref={track} data-codec-mobile-card-track className={styles.mobileCardTrack}>
         {panels.map((panel, index) => (
           <MobileCodecPanel

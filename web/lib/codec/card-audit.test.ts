@@ -253,3 +253,15 @@ test("failed reads cannot invent missing sessions or hide duplicates", () => {
     { card: "duplicate" },
   ]);
 });
+
+test("activity comparisons explain a newer reading without suppressing the difference", () => {
+  const checked = "2026-09-25T05:00:03.000Z";
+  const report = compareCodecCards(
+    capture(),
+    authority([row({ activity: "needs_input", activity_updated_at: checked })]),
+    checked,
+  );
+  expect(report.summary.mismatches).toBe(1);
+  expect(report.findings[0]?.explanation).toContain("newer activity reading");
+  expect(report.findings[0]?.known).toBe("needs-input");
+});

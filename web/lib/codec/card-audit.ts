@@ -162,8 +162,11 @@ export function compareCodecCards(
           card,
           "activity",
           card.activity,
-          row.activity,
-          "Current coordination activity differs from the card.",
+          row.activity.replace("needs_input", "needs-input"),
+          row.activity_updated_at &&
+            Date.parse(row.activity_updated_at) > Date.parse(capture.scene_generated_at)
+            ? "Coordination has a newer activity reading than the scene. The agent may have changed state between updates."
+            : "Current coordination activity differs from the card.",
         );
       }
     } else if (card.presence === "online") {

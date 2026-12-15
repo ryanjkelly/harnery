@@ -217,15 +217,18 @@ export function SessionInspector({
         </header>
         <p>{panel.identity.task?.value ?? "No task declared"}</p>
         <small>
-          Updated {stamp(panel.updated_at)} ·{" "}
-          {panel.lifecycle.value === "unknown"
-            ? "Task status unavailable"
-            : `Task ${panel.lifecycle.value}`}
+          Updated {stamp(panel.updated_at)}
+          {panel.lifecycle.value === "blocked" &&
+            activityLabel(panel) !== "Blocked" &&
+            " · Assignment blocked"}
+          {panel.lifecycle.value === "done" &&
+            activityLabel(panel) !== "Done" &&
+            " · Assignment marked done"}
         </small>
         {children}
         {usage && (
           <p>
-            {usage.remaining_percent}% context left
+            {Number(usage.remaining_percent.toFixed(1))}% context left
             {usage.remaining_tokens !== undefined &&
               ` · ${usage.remaining_tokens.toLocaleString()} tokens remaining`}
             {usage.limit_tokens !== undefined && ` of ${usage.limit_tokens.toLocaleString()}`}

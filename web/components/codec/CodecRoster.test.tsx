@@ -67,6 +67,11 @@ test("only a local live card offers a link to its exact session", () => {
         </SessionInspector>
       </AppRouterContext.Provider>,
     );
+  local.context_usage = {
+    ...local.activity,
+    value: { used_percent: 18.64891052, remaining_percent: 81.35108948 },
+  };
+  expect(render(local, true)).toContain("81.4% context left");
   expect(render(local, true)).toContain(`href="/agents/${encodeURIComponent(local.instance_id)}"`);
   expect(render(remote, true)).not.toContain("/agents/");
   expect(render(local, false)).not.toContain("/agents/");
@@ -93,4 +98,29 @@ test("fleet health remains available when there are no agents", () => {
   expect(html).toContain("No active agents");
   expect(html).toContain("data-codec-remote-fleet");
   expect(html).toContain("desk");
+});
+
+test("tablet users reach the first cards before opening the optional side panels", () => {
+  const { scene } = sample();
+  scene.remote_machines = [
+    {
+      machine: "desk",
+      age_ms: 9000,
+      observed_at: scene.generated_at,
+      visible_agent_count: 1,
+      state: "fresh",
+    },
+  ];
+  const html = renderToStaticMarkup(
+    <AppRouterContext.Provider
+      value={{} as NonNullable<React.ContextType<typeof AppRouterContext>>}
+    >
+      <CodecView initialScene={scene} viewportOverride={{ width: 900, height: 1000 }} />
+    </AppRouterContext.Provider>,
+  );
+  expect(html).toContain('data-codec-layout="tablet"');
+  expect(html).toContain('data-team-panel="closed"');
+  expect(html).toContain('data-remote-panel="closed"');
+  expect(html).toContain('aria-label="Show Team panel"');
+  expect(html).toContain("data-codec-card");
 });
