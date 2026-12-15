@@ -112,7 +112,8 @@ export function incidentEvidence(event: EventV3): IncidentEvidence | undefined {
     if (event.payload.exit_code !== undefined) row.exit_code = event.payload.exit_code;
   } else {
     row.failure_class = safeClass(event.payload.error?.class);
-    if (event.payload.error?.code === "exit_1") row.exit_code = 1;
+    const status = /^exit_([1-9]\d{0,2})$/.exec(event.payload.error?.code ?? "");
+    if (status && Number(status[1]) <= 255) row.exit_code = Number(status[1]);
   }
   return row;
 }
@@ -120,6 +121,8 @@ export function incidentEvidence(event: EventV3): IncidentEvidence | undefined {
 const BLOCKERS = new Set([
   "permission_denied",
   "authentication_required",
+  "browser_token_missing",
+  "firewall_blocked",
   "rate_limited",
   "page_access_denied",
   "page_unexpected_login",
@@ -281,6 +284,11 @@ export function projectIncidentEvidence(events: Iterable<IncidentEvidence>): Inc
     if (command && parent) failedChildren.set(parent, incident);
     if (
       child &&
+      // A wrapper can run more commands after a lookup. A different exit
+      // status is independent evidence, even if the wrapper has no diagnosis.
+      (incident.exit_code === undefined ||
+        child.exit_code === undefined ||
+        incident.exit_code === child.exit_code) &&
       ((incident.error_class && incident.error_class === child.error_class) ||
         incident.reason === "Tool failed")
     ) {

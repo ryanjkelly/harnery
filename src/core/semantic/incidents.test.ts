@@ -146,6 +146,16 @@ describe("semantic incident projection", () => {
     expect(projection.miss_event_ids).toEqual([miss.event_id]);
     expect(projection.duplicate_event_ids).toEqual([wrapper.event_id]);
     expect(projection.unresolved).toBeUndefined();
+    for (const code of ["exit_1", "exit_144"]) {
+      const shell = event("tool.completed", 4, "parent", {
+        outcome: "failed",
+        error: { class: "adapter_tool_failure", code },
+      });
+      const result = projectIncidents([command, miss, shell]);
+      expect(result.unresolved?.label).toBe(
+        code === "exit_1" ? undefined : "Tool failed (exit 144)",
+      );
+    }
     for (const payload of [
       { exit_code: 1 },
       { error_class: "search_no_match", exit_code: 2 },
@@ -178,6 +188,28 @@ describe("semantic incident projection", () => {
     const input = rows(events);
     input[2]!.operation_fingerprint!.digest = "different";
     expect(projectIncidentEvidence(input).unresolved?.event_id).toBe(events[1]!.event_id);
+  });
+
+  test("keeps bounded shell statuses separate from diagnoses and labels access blockers", () => {
+    const shell = (code: string) =>
+      projectIncidents([
+        event("tool.completed", 2, "a", {
+          outcome: "failed",
+          error: { class: "adapter_tool_failure", code },
+        }),
+      ]).unresolved;
+    expect(shell("exit_144")).toMatchObject({
+      label: "Tool failed (exit 144)",
+      reason: "Tool failed",
+    });
+    for (const code of ["exit_0", "exit_01", "exit_256", "exit_1_secret", "unknown"]) {
+      expect(shell(code)?.label).toBe("Tool failed");
+    }
+    for (const error_class of ["browser_token_missing", "firewall_blocked"]) {
+      expect(projectIncidents([end(1, "failed", { error_class })]).unresolved?.severity).toBe(
+        "blocker",
+      );
+    }
   });
 
   test("new tasks, turns, generations and resumed sessions discard stale incidents", () => {

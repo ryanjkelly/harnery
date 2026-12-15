@@ -690,10 +690,27 @@ const TOOL_ERROR_CODES = new Map<string, CommandErrorClass>([
   ["ECONNREFUSED", "connection_refused"],
 ]);
 
-/** Only fixed classifications can leave the hook. Never lift arbitrary codes or error text. */
-function toolFailure(payload: ParsedPayload): {
+function shellStatus(raw: ParsedPayload["raw"], error: string): number | undefined {
+  const header = /^Exit code ([1-9]\d{0,2})(?:\r?\n|$)/.exec(error);
+  const statuses = [raw.exit_code, raw.exitCode, header ? Number(header[1]) : undefined].filter(
+    (value) => value !== undefined,
+  );
+  const status = statuses[0];
+  if (
+    typeof status === "number" &&
+    Number.isInteger(status) &&
+    status >= 1 &&
+    status <= 255 &&
+    statuses.every((value) => value === status)
+  )
+    return status;
+  return undefined;
+}
+
+/** Only fixed classes and validated shell statuses can leave the hook. */
+export function toolFailure(payload: ParsedPayload): {
   class: CommandErrorClass | "adapter_tool_failure";
-  code?: "exit_1";
+  code?: string;
 } {
   const response = payload.tool_response as { error?: unknown; code?: unknown } | undefined;
   for (const error of [payload.raw.error, response?.error, response]) {
@@ -714,9 +731,22 @@ function toolFailure(payload: ParsedPayload): {
     ) {
       return { class: "search_no_match", code: "exit_1" };
     }
-    if (/^Exit code 127\r?\n[^\r\n]*: command not found$/.test(error)) {
+    const status = shellStatus(payload.raw, error);
+    if (status === 127 && /^Exit code 127\r?\n[^\r\n]*: command not found$/.test(error)) {
       return { class: "command_not_found" };
     }
+    // A final Python traceback can follow a large amount of unrelated output.
+    // Match its shape without retaining any path, key, or preceding output.
+    if (
+      status === 1 &&
+      /(?:^|\n)[ \t]*python(?:3(?:\.\d+)?)?[ \t]/.test(command) &&
+      /(?:^|\n)Traceback \(most recent call last\):\r?\n {2}File "[^"\r\n]+", line \d+\b[\s\S]*\nKeyError: [^\r\n]+$/.test(
+        error.slice(-4096),
+      )
+    ) {
+      return { class: "python_key_error", code: "exit_1" };
+    }
+    if (status !== undefined) return { class: "adapter_tool_failure", code: `exit_${status}` };
   }
   return { class: "adapter_tool_failure" };
 }

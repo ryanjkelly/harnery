@@ -190,6 +190,7 @@ describe("event ledger V3 hook producer", () => {
     };
     const miss = { class: "search_no_match", code: "exit_1" };
     const unknown = { class: "adapter_tool_failure" };
+    const exitOne = { ...unknown, code: "exit_1" };
     for (const command of [
       "rg private-token",
       "# intent: find\ngrep -q private-token",
@@ -207,17 +208,32 @@ describe("event ledger V3 hook producer", () => {
       "rg $(false)",
       "rg `false`",
     ]) {
-      expect(failure(command, "Exit code 1")).toEqual(unknown);
+      expect(failure(command, "Exit code 1")).toEqual(exitOne);
     }
-    expect(failure("rg x", "Exit code 1\nprivate-token")).toEqual(unknown);
-    expect(failure("rg x", "Exit code 2")).toEqual(unknown);
+    expect(failure("rg x", "Exit code 1\nprivate-token")).toEqual(exitOne);
+    expect(failure("rg x", "Exit code 2")).toEqual({ ...unknown, code: "exit_2" });
+    expect(failure("run", "Exit code 144")).toEqual({ ...unknown, code: "exit_144" });
+    for (const value of ["0", "256", "1private-token", "private-token", "-1", "01"]) {
+      expect(failure("run", `Exit code ${value}`)).toEqual(unknown);
+    }
+    const trace =
+      "Exit code 1\n" +
+      "private-token".repeat(800) +
+      '\nTraceback (most recent call last):\n  File "private-token", line 3, in <module>\nKeyError: private-token';
+    expect(failure("cd project\npython3 script.py", trace)).toEqual({
+      class: "python_key_error",
+      code: "exit_1",
+    });
+    expect(failure("cat log", trace)).toEqual(exitOne);
+    expect(failure("python script.py", `${trace}\ndifferent failure`)).toEqual(exitOne);
+    expect(failure("python script.py", "Exit code 1\nKeyError: private-token")).toEqual(exitOne);
     expect(failure("rg x", undefined, { raw: { exit_code: 1 } })).toEqual(miss);
     expect(failure("rg x", undefined, { raw: { exitCode: 1, stderr: "private-token" } })).toEqual(
-      unknown,
+      exitOne,
     );
     expect(failure("rg x", "Exit code 1", { raw: { exit_code: 2 } })).toEqual(unknown);
     expect(failure("rg x", "Exit code 1", { tool_response: { stderr: "private-token" } })).toEqual(
-      unknown,
+      exitOne,
     );
     expect(failure("rg x", "Exit code 1", { tool_name: "Read" })).toEqual(unknown);
     expect(failure("rg x", { code: "private-token" })).toEqual(unknown);
