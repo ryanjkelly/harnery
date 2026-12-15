@@ -53,22 +53,6 @@ export const NeutralPortrait = memo(function NeutralPortrait({
           <g mask={`url(#${mask})`}>
             <g className={styles.tilt} clipPath={`url(#${shape})`}>
               <use href={`#${pixels}`} />
-              {art.eyes && (
-                <g className={styles.blink} data-codec-blink="">
-                  {art.eyes.map(([lid, lash, skin]) => (
-                    <g key={lash}>
-                      <path d={lid} fill={skin} stroke={skin} strokeWidth="1" strokeOpacity=".65" />
-                      <path
-                        d={lash}
-                        fill="none"
-                        stroke="#251719"
-                        strokeWidth="3.6"
-                        strokeLinecap="round"
-                      />
-                    </g>
-                  ))}
-                </g>
-              )}
             </g>
           </g>
         </g>

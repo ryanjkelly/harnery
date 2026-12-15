@@ -30,9 +30,6 @@
     transform-origin: 256px 435px;
     animation: glance var(--tilt) var(--phase) ease-in-out infinite;
   }
-  .blink {
-    animation: blink var(--tilt) var(--phase) linear infinite;
-  }
 }
 @keyframes inhale {
   0%,
@@ -59,45 +56,8 @@
     transform: rotate(-0.24deg);
   }
 }
-/* Short holds between an uneven pair and a single closure. */
-@keyframes blink {
-  0%,
-  17%,
-  18.1%,
-  56%,
-  57%,
-  58.15%,
-  59.1%,
-  87%,
-  88.1%,
-  100% {
-    opacity: 0;
-  }
-  17.22%,
-  17.78%,
-  56.22%,
-  56.7%,
-  58.35%,
-  58.8%,
-  87.22%,
-  87.8% {
-    opacity: 1;
-  }
-}
 
-/* The stationary image already contains the full portrait. Keep just the
-   eyelids in the overlay on crowded walls and slow displays. */
-[data-codec-light] .plane {
-  filter: none;
-}
-[data-codec-light] .plane use {
+/* The stationary image already contains the full portrait. */
+[data-codec-light] .bounds {
   display: none;
-}
-[data-codec-light] .plane [mask] {
-  mask: none;
-}
-[data-codec-light] .breath,
-[data-codec-light] .tilt {
-  animation: none;
-  clip-path: none;
 }
