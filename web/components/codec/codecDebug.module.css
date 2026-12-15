@@ -559,3 +559,25 @@
     transition: none;
   }
 }
+
+/* The lab header takes up real space above the roster. */
+@media (min-width: 821px) {
+  .previewPane:has([data-theater="true"]) {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    height: 100dvh;
+  }
+  .viewportCanvas[data-simulated="false"]:has([data-theater="true"]),
+  .viewportCanvas[data-simulated="false"]
+    > :global([data-codec-debug-stage]):has([data-theater="true"]),
+  .viewportCanvas[data-simulated="false"] :global([data-theater="true"]) {
+    height: 100%;
+    min-height: 0;
+  }
+}
+.viewportCanvas[data-simulated="true"]
+  > :global([data-codec-debug-stage])
+  > :global([data-theater="true"]) {
+  height: 100%;
+  min-height: 0;
+}

@@ -149,6 +149,10 @@ export interface CodecViewportOverride {
   height: number;
 }
 
+export type CodecDisplayLayout =
+  | CodecLayout
+  | { composition: "theater"; columns: number; rows: number };
+
 interface CodecViewProps {
   initialScene: CodecScene;
   initialTheater?: boolean;
@@ -156,7 +160,7 @@ interface CodecViewProps {
   replayPhases?: CodecReplayPhase[];
   effectPreview?: CodecEffectPreview;
   viewportOverride?: CodecViewportOverride;
-  onLayoutChange?: (layout: CodecLayout) => void;
+  onLayoutChange?: (layout: CodecDisplayLayout) => void;
 }
 
 // Only time readouts subscribe to ticks. A clock update should not rebuild
@@ -480,15 +484,20 @@ export function CodecView({
     viewportOverride?.width,
   ]);
 
+  const wall = usePortraitWall(theater ? panels.length : 0);
+  const displayLayout = useMemo<CodecDisplayLayout>(
+    () => (theater ? { composition: "theater", rows: wall.rows, columns: wall.columns } : layout),
+    [layout, theater, wall.rows, wall.columns],
+  );
   useEffect(() => {
-    onLayoutChange?.(layout);
-  }, [layout, onLayoutChange]);
+    onLayoutChange?.(displayLayout);
+  }, [displayLayout, onLayoutChange]);
 
   useEffect(() => {
-    if (!theater && layout.geometryKey.length === 0) return;
+    if (displayLayout.rows === 0) return;
     const frame = requestAnimationFrame(() => effectsRef.current?.refreshLayout());
     return () => cancelAnimationFrame(frame);
-  }, [layout.geometryKey, theater]);
+  }, [displayLayout]);
 
   const feedHealth =
     mode === "live" && clockNow !== null
@@ -510,11 +519,11 @@ export function CodecView({
       data-remote-panel={remotePanelOpen ? "open" : "closed"}
       data-team-panel={teamPanelOpen ? "open" : "closed"}
       data-fullscreen={fullscreen ? "true" : "false"}
-      data-codec-composition={layout.composition}
+      data-codec-composition={displayLayout.composition}
       data-codec-layout={layout.viewport}
-      data-codec-layout-rows={layout.rows}
-      data-codec-layout-columns={layout.columns}
-      data-codec-card-height={layout.cardHeight}
+      data-codec-layout-rows={displayLayout.rows}
+      data-codec-layout-columns={displayLayout.columns}
+      data-codec-card-height={theater ? "portrait" : layout.cardHeight}
       data-codec-feed-state={
         mode === "replay"
           ? "replay"
@@ -752,7 +761,7 @@ export function CodecView({
               )}
             </div>
           ) : theater ? (
-            <PortraitWall panels={panels} endpoints={effectEndpoints} />
+            <PortraitWall panels={panels} endpoints={effectEndpoints} grid={wall} />
           ) : mobileLayout ? (
             <MobileCodecDeck
               scene={visibleScene}
@@ -1485,16 +1494,12 @@ function panelPalette(name: string): string | undefined {
   return PANEL_PALETTES[hash % PANEL_PALETTES.length];
 }
 
-function PortraitWall({
-  panels,
-  endpoints,
-}: {
-  panels: CodecPanelScene[];
-  endpoints: CodecEffectEndpointMap;
-}) {
+function usePortraitWall(count: number) {
+  const enabled = count > 0;
   const ref = useRef<HTMLDivElement>(null);
   const [bounds, setBounds] = useState({ width: 1280, height: 800 });
   useEffect(() => {
+    if (!enabled) return;
     const wall = ref.current;
     if (!wall) return;
     const measure = () => {
@@ -1509,8 +1514,20 @@ function PortraitWall({
     const observer = new ResizeObserver(measure);
     observer.observe(wall);
     return () => observer.disconnect();
-  }, []);
-  const { columns, rows } = theaterGrid(panels.length, bounds.width, bounds.height);
+  }, [enabled]);
+  const { columns, rows } = theaterGrid(count, bounds.width, bounds.height);
+  return { ref, columns, rows };
+}
+
+function PortraitWall({
+  panels,
+  endpoints,
+  grid: { ref, columns, rows },
+}: {
+  grid: ReturnType<typeof usePortraitWall>;
+  panels: CodecPanelScene[];
+  endpoints: CodecEffectEndpointMap;
+}) {
   return (
     <div
       ref={ref}

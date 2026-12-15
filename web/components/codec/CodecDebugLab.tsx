@@ -21,8 +21,7 @@ import {
   type CodecEffectKind,
   type CodecEffectPreview,
 } from "@/lib/codec/effects/contracts";
-import type { CodecLayout } from "@/lib/codec/layout";
-import { CodecView, type CodecViewportOverride } from "./CodecView";
+import { type CodecDisplayLayout, CodecView, type CodecViewportOverride } from "./CodecView";
 import codecStyles from "./codec.module.css";
 import styles from "./codecDebug.module.css";
 
@@ -93,7 +92,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
   const [randomization, setRandomization] = useState(0);
   const [controlsOpen, setControlsOpen] = useState(true);
   const [layoutPresetId, setLayoutPresetId] = useState<CodecLayoutPresetId>("live");
-  const [layoutSnapshot, setLayoutSnapshot] = useState<CodecLayout | null>(null);
+  const [layoutSnapshot, setLayoutSnapshot] = useState<CodecDisplayLayout | null>(null);
 
   const visibleAgents = useMemo(() => agents.slice(0, count), [agents, count]);
   const visibleIds = useMemo(
@@ -659,8 +658,14 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                 ? `${layoutSnapshot.rows} rows × ${layoutSnapshot.columns} columns`
                 : "—"}
             </span>
-            <span data-codec-layout-card-height>{layoutSnapshot?.cardHeight ?? "—"}</span>
-            <span data-codec-layout-overflow>{layoutSnapshot?.bodyOverflow ?? "—"} overflow</span>
+            {layoutSnapshot?.composition !== "theater" && (
+              <>
+                <span data-codec-layout-card-height>{layoutSnapshot?.cardHeight ?? "—"}</span>
+                <span data-codec-layout-overflow>
+                  {layoutSnapshot?.bodyOverflow ?? "—"} overflow
+                </span>
+              </>
+            )}
           </div>
         </header>
         <div className={styles.stageFrame} data-codec-layout-frame>
