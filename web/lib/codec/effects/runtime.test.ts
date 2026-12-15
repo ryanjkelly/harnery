@@ -2,12 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { CodecScene } from "../contracts";
 import type { CodecEffectEndpoint } from "./contracts";
 import { effectForPreview } from "./derive";
-import {
-  createCodecEffectRuntime,
-  measurePingFlightFrame,
-  measurePingGeometry,
-  pingProgress,
-} from "./runtime";
+import { ARRIVAL_MS, GATHER_MS, messagePosition } from "./message-art";
+import { createCodecEffectRuntime, measurePingGeometry, pingProgress } from "./runtime";
 
 describe("message route", () => {
   const source = { left: 100, top: 40, width: 320, height: 240 };
@@ -26,24 +22,37 @@ describe("message route", () => {
     });
   });
 
-  test("glides along the guide with no launch delay, ending at the intended card", () => {
-    expect(measurePingFlightFrame(route, -1)).toEqual(route.start);
-    expect(measurePingFlightFrame(route, 0.2).x).toBeGreaterThan(route.start.x);
-    const middle = measurePingFlightFrame(route, 0.5);
-    expect(middle.x).toBeCloseTo((route.start.x + route.end.x) / 2);
+  test("arcs above the portraits and lands on the intended card", () => {
+    expect(messagePosition(route, -1)).toMatchObject(route.start);
+    expect(messagePosition(route, 0.2).x).toBeGreaterThan(route.start.x);
+    const middle = messagePosition(route, 0.5);
+    expect(middle.x).toBeGreaterThan(route.start.x);
+    expect(middle.x).toBeLessThan(route.end.x);
     expect(middle.y).toBeLessThan(route.start.y);
-    expect(measurePingFlightFrame(route, 1.5)).toEqual(route.end);
+    expect(messagePosition(route, 1.5)).toMatchObject(route.end);
+  });
+
+  test("a two-row portrait flight has space for a visible arc and a complete arrival", () => {
+    const portrait = { left: 389, top: 147, width: 218, height: 542 };
+    const diagonal = measurePingGeometry(portrait, { ...portrait, left: 1029, top: 731 });
+    const mid = messagePosition(diagonal, 0.5);
+    expect(mid.y).toBeLessThan((diagonal.start.y + diagonal.end.y) / 2 - 120);
+    expect(Math.hypot(mid.nx, mid.ny)).toBeCloseTo(1);
+    expect(GATHER_MS + diagonal.duration + ARRIVAL_MS).toBeLessThan(3200);
+    const vertical = measurePingGeometry(portrait, { ...portrait, top: 731 });
+    expect(messagePosition(vertical, 0.5).x).toBeGreaterThan(portrait.left + portrait.width);
   });
 
   test("vertical, diagonal, overlapping and distant cards have finite, bounded routes", () => {
     const below = measurePingGeometry(source, { ...source, top: 298 });
-    expect(below.control.x).toBeLessThan(below.start.x);
+    expect(below.control.x).toBeGreaterThan(below.start.x);
     expect(below.start.y).toBeLessThan(below.end.y);
     const diagonal = measurePingGeometry(source, { ...source, left: 670, top: 440 });
     expect(diagonal.start.x).toBeLessThan(diagonal.end.x);
     expect(diagonal.start.y).toBeLessThan(diagonal.end.y);
     const overlap = measurePingGeometry(source, source);
-    expect(measurePingFlightFrame(overlap, 0.5)).toEqual({ x: 260, y: 160 });
+    expect(messagePosition(overlap, 0.5).x).toBeCloseTo(overlap.start.x);
+    expect(messagePosition(overlap, 0.5).y).toBeCloseTo(overlap.start.y);
     const far = measurePingGeometry(source, { ...source, left: 3900 });
     expect(far.duration).toBeGreaterThan(route.duration);
     expect(far.duration).toBeLessThanOrEqual(1_250);
@@ -64,7 +73,7 @@ function staticHarness(hidden = false) {
       ownerDocument: { visibilityState: hidden ? "hidden" : "visible", defaultView: {} },
     } as HTMLElement,
     anchorRoot: {} as HTMLElement,
-    classes: { route: "", guide: "", sender: "", receiver: "", envelope: "" },
+    routeClass: "",
     reducedMotion: () => true,
     maxConcurrent: () => 2,
     onEndpointChange: (id, endpoint) => {

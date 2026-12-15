@@ -7,10 +7,12 @@ import {
   type CodecEffectRuntimeHandle,
 } from "./contracts";
 
+import { ARRIVAL_MS, GATHER_MS, type MessageArc, paintMessage } from "./message-art";
+
 export interface CodecEffectRuntimeOptions {
   layer: HTMLElement;
   anchorRoot: HTMLElement;
-  classes: { route: string; guide: string; sender: string; receiver: string; envelope: string };
+  routeClass: string;
   onEndpointChange: (instanceId: string, endpoint: CodecEffectEndpoint | null) => void;
   onAnnouncement: (message: string) => void;
   reducedMotion: () => boolean;
@@ -106,61 +108,36 @@ function nameOf(scene: CodecScene, instanceId: string): string {
 type PingRect = Pick<DOMRect, "left" | "top" | "width" | "height">;
 type Point = { x: number; y: number };
 
-interface PingGeometry {
-  start: Point;
-  end: Point;
-  control: Point;
-  duration: number;
-}
-
-/** Start and finish just inside the facing edges. Adjacent cards still have
- * room for a visible transfer without a path across their entire contents. */
-export function measurePingGeometry(source: PingRect, target: PingRect): PingGeometry {
-  const dx = target.left + target.width / 2 - (source.left + source.width / 2);
-  const dy = target.top + target.height / 2 - (source.top + source.height / 2);
-  const inset = (rect: PingRect, direction: number): Point => {
-    const ratio = Math.max(Math.abs(dx) / rect.width, Math.abs(dy) / rect.height);
-    const reach = ratio > 0 ? Math.min(0.36, 0.36 / ratio) : 0;
-    return {
-      x: rect.left + rect.width / 2 + direction * dx * reach,
-      y: rect.top + rect.height / 2 + direction * dy * reach,
-    };
-  };
-  const start = inset(source, 1);
-  const end = inset(target, -1);
-  const distance = Math.hypot(end.x - start.x, end.y - start.y);
-  // Bend towards the top on horizontal trips, towards the left on vertical
-  // ones. Cap the arc inside the smaller card, including compact grid rows.
+/** Aim at the lower outside of the portraits, leaving the eyes and nameplates clear. */
+export function measurePingGeometry(source: PingRect, target: PingRect): MessageArc {
+  const dx = target.left + target.width / 2 - source.left - source.width / 2;
+  const dy = target.top + target.height / 2 - source.top - source.height / 2;
   const horizontal = Math.abs(dx) >= Math.abs(dy);
-  const bend = Math.min(
-    92,
-    distance * 0.26,
-    (horizontal ? Math.min(source.height, target.height) : Math.min(source.width, target.width)) *
-      0.24,
-  );
+  const anchor = (rect: PingRect, direction: number): Point => ({
+    x: rect.left + rect.width * (0.5 + (horizontal ? Math.sign(dx) * direction * 0.19 : 0.18)),
+    y: rect.top + rect.height * (0.65 + (horizontal ? 0 : Math.sign(dy) * direction * 0.065)),
+  });
+  const start = anchor(source, 1);
+  const end = anchor(target, -1);
+  const distance = Math.hypot(end.x - start.x, end.y - start.y);
+  const bend = Math.min(distance * 0.51, 320);
+  const midX = (start.x + end.x) / 2;
+  const midY = (start.y + end.y) / 2;
   return {
     start,
     end,
     control: {
-      x: (start.x + end.x) / 2 - (horizontal ? 0 : bend),
-      y: (start.y + end.y) / 2 - (horizontal ? bend : 0),
+      // Portraits occupy the left side of each card. Sweep out over the
+      // interior so a vertical flight clears the eyes and sender label.
+      x: horizontal ? midX : midX + Math.min(bend, 1.5 * Math.min(source.width, target.width)),
+      y: horizontal ? Math.max(36, midY - bend) : midY,
     },
-    duration: Math.min(1_250, 720 + distance * 0.45),
+    duration: Math.min(1250, 830 + distance * 0.46),
   };
 }
 
-/** Cubic ease-in-out along the same quadratic Bézier drawn by the SVG guide. */
-export function measurePingFlightFrame(geometry: PingGeometry, progress: number): Point {
-  const { start, end, control } = geometry;
-  const p = Math.max(0, Math.min(1, progress));
-  const t = p * p * (3 - 2 * p);
-  const coordinate = (axis: keyof Point) =>
-    (1 - t) ** 2 * start[axis] + 2 * t * (1 - t) * control[axis] + t ** 2 * end[axis];
-  return { x: coordinate("x"), y: coordinate("y") };
-}
-
 /** Follow elapsed time even on a throttled display. Limit any single jump
- * to a third of the path so the envelope stays visible after a long frame. */
+ * to a third of the flight so the plane stays visible after a long frame. */
 export function pingProgress(previous: number, elapsed: number, duration: number): number {
   return Math.min(1, previous + 1 / 3, Math.max(previous, elapsed / duration));
 }
@@ -172,7 +149,7 @@ function animateMessage(
   target: string,
   onArrival: () => void,
 ): ActiveEffect["motion"] {
-  const { layer, anchorRoot, classes } = options;
+  const { layer, anchorRoot } = options;
   const view = layer.ownerDocument.defaultView;
   if (!view || options.reducedMotion()) return;
 
@@ -181,7 +158,9 @@ function animateMessage(
     const bounds = (instanceId: string): PingRect | undefined => {
       for (const node of anchors) {
         if (node.dataset.codecEffectAnchor !== instanceId) continue;
-        const rect = node.getBoundingClientRect();
+        const rect = (
+          node.querySelector("[data-codec-portrait-surface]") ?? node
+        ).getBoundingClientRect();
         const left = Math.max(0, rect.left);
         const top = Math.max(0, rect.top);
         const width = Math.min(view.innerWidth, rect.right) - left;
@@ -199,75 +178,74 @@ function animateMessage(
   const initial = measure();
   if (!initial) return;
   let geometry = initial;
-  const svg = <T extends keyof SVGElementTagNameMap>(tag: T, className: string) => {
-    const node = layer.ownerDocument.createElementNS("http://www.w3.org/2000/svg", tag);
-    node.setAttribute("class", className);
-    return node;
+  const canvas = layer.ownerDocument.createElement("canvas");
+  const brush = canvas.getContext("2d");
+  if (!brush) return;
+  canvas.className = options.routeClass;
+  canvas.dataset.codecEffect = id;
+  canvas.dataset.effectKind = "ping";
+  canvas.dataset.sourceInstance = source;
+  canvas.dataset.targetInstance = target;
+  // Allocate only the route and its halo. Bound pixel memory even on a 4K display.
+  const fit = () => {
+    const { start, end, control } = geometry;
+    const x = Math.max(0, Math.floor(Math.min(start.x, end.x, control.x) - 160));
+    const y = Math.max(0, Math.floor(Math.min(start.y, end.y, control.y) - 160));
+    const w = Math.min(view.innerWidth, Math.ceil(Math.max(start.x, end.x, control.x) + 160)) - x;
+    const h = Math.min(view.innerHeight, Math.ceil(Math.max(start.y, end.y, control.y) + 160)) - y;
+    const scale = Math.min(2, view.devicePixelRatio || 1, Math.sqrt(1_800_000 / (w * h)));
+    canvas.style.left = `${x}px`;
+    canvas.style.top = `${y}px`;
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
+    const width = Math.ceil(w * scale),
+      height = Math.ceil(h * scale);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    brush.setTransform(scale, 0, 0, scale, -x * scale, -y * scale);
   };
-  const route = svg("svg", classes.route);
-  route.dataset.codecEffect = id;
-  route.dataset.effectKind = "ping";
-  route.dataset.sourceInstance = source;
-  route.dataset.targetInstance = target;
-  const guide = svg("path", classes.guide);
-  const sender = svg("circle", classes.sender);
-  const receiver = svg("circle", classes.receiver);
-  const envelope = svg("g", classes.envelope);
-  const disc = svg("circle", "");
-  disc.setAttribute("r", "13");
-  const icon = svg("path", "");
-  icon.setAttribute("d", "M-7 -5 H7 V5 H-7 Z M-7 -5 L0 0 L7 -5");
-  envelope.append(disc, icon);
-  route.append(guide, sender, receiver, envelope);
-
   let progress = 0;
   const startedAt = view.performance.now();
+  let arrivedAt: number | undefined;
   let frame = 0;
   let stopped = false;
-  const placeEnvelope = () => {
-    const { x, y } = measurePingFlightFrame(geometry, progress);
-    envelope.setAttribute("transform", `translate(${x} ${y})`);
-    route.style.opacity = String(Math.min(1, progress * 8, (1 - progress) * 8));
-  };
-  const draw = () => {
-    const { start, end, control } = geometry;
-    guide.setAttribute("d", `M${start.x} ${start.y} Q${control.x} ${control.y} ${end.x} ${end.y}`);
-    for (const [dot, position] of [
-      [sender, start],
-      [receiver, end],
-    ] as const) {
-      dot.setAttribute("cx", String(position.x));
-      dot.setAttribute("cy", String(position.y));
-      dot.setAttribute("r", "4");
-    }
-    placeEnvelope();
-  };
   const stop = () => {
     stopped = true;
     view.cancelAnimationFrame(frame);
-    route.remove();
-  };
-  const arrive = () => {
-    stop();
-    onArrival();
+    canvas.remove();
   };
   const animate = (now: number) => {
-    progress = pingProgress(progress, now - startedAt, geometry.duration);
-    if (progress === 1) return arrive();
-    placeEnvelope();
+    if (stopped) return;
+    const elapsed = Math.max(0, now - startedAt);
+    progress = pingProgress(progress, elapsed - GATHER_MS, geometry.duration);
+    if (progress === 1 && arrivedAt === undefined) {
+      arrivedAt = now;
+      onArrival();
+    }
+    const arrival = arrivedAt === undefined ? 0 : now - arrivedAt;
+    if (arrival >= ARRIVAL_MS) return stop();
+    brush.save();
+    brush.resetTransform();
+    brush.clearRect(0, 0, canvas.width, canvas.height);
+    brush.restore();
+    paintMessage(brush, geometry, elapsed, progress, arrival);
     frame = view.requestAnimationFrame(animate);
   };
-  draw();
-  layer.appendChild(route);
+  fit();
+  layer.appendChild(canvas);
   frame = view.requestAnimationFrame(animate);
   return {
     stop,
     refresh() {
       if (stopped) return;
       const next = measure();
-      if (!next || options.reducedMotion()) return arrive();
+      if (!next || options.reducedMotion()) {
+        stop();
+        if (arrivedAt === undefined) onArrival();
+        return;
+      }
       geometry = next;
-      draw();
+      fit();
     },
   };
 }

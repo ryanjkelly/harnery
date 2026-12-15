@@ -32,13 +32,7 @@ export const CodecEffectsLayer = forwardRef<CodecEffectRuntimeHandle, CodecEffec
       const runtime = createCodecEffectRuntime({
         layer,
         anchorRoot,
-        classes: {
-          route: styles.route,
-          guide: styles.guide,
-          sender: styles.sender,
-          receiver: styles.receiver,
-          envelope: styles.envelope,
-        },
+        routeClass: styles.route,
         onEndpointChange: (instanceId, endpoint) => endpointCallback.current(instanceId, endpoint),
         onAnnouncement: (message) => announcementCallback.current(message),
         reducedMotion: () => motion.matches,
