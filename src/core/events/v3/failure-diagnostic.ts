@@ -110,7 +110,10 @@ const signatures: readonly [RegExp, Diagnosis][] = [
     "authentication_required",
   ],
   [/^(?:too many requests|rate limit exceeded)(?:[.:,]|$)/i, "rate_limited"],
-  [/^(?:request timed out|connection timed out|timeout exceeded)(?:[.:,]|$)/i, "request_timeout"],
+  [
+    /^(?:(?:the )?(?:request|connection|operation) timed out|timeout exceeded)(?:[.:,]|$)/i,
+    "request_timeout",
+  ],
   [/^(?:cannot find module|cannot find package) ['"]/i, "module_not_found"],
   [/^(?:unknown|unrecognized|invalid) option(?:\s|:|$)/i, "unknown_option"],
   [/^(?:bash|sh|zsh): (?:line \d+: )?[^:]+: command not found$/, "command_not_found"],

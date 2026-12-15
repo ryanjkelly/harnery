@@ -53,6 +53,9 @@ describe("fixed failure diagnoses", () => {
       ],
       [{ error_message: "Error: getaddrinfo ENOTFOUND private" }, "dns_error"],
       [{ errorMessage: "connect ETIMEDOUT private" }, "request_timeout"],
+      [{ code: "provider_error", message: "The operation timed out." }, "request_timeout"],
+      ["Error: The request timed out", "request_timeout"],
+      ["Operation timed out: private", "request_timeout"],
       [{ stderr: "EADDRINUSE: private" }, "address_in_use"],
       [{ message: "file does not exist" }, "file_not_found"],
       ["Exit code 1\r\nbash: line 2: private: command not found", "command_not_found"],
@@ -113,6 +116,7 @@ describe("fixed failure diagnoses", () => {
     for (const extra of [
       "KeyError: private",
       "Timeout 10ms exceeded.",
+      "The operation timed out.",
       "private: ENOENT: private",
       "HTTP 404",
       "error: too many arguments for 'private'",
@@ -125,6 +129,7 @@ describe("fixed failure diagnoses", () => {
   test("does not use ordinary payloads, embedded examples or untrusted labels", () => {
     for (const input of [
       null,
+      "The operation timed out yesterday but succeeded on retry.",
       404,
       "403",
       "Exit code 1",
