@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { Value } from "@sinclair/typebox/value";
 import { eventV3Fixture, fixtureObject } from "../../../tests/helpers/event-v3.ts";
 import type { EventV3 } from "../events/v3/contract.ts";
 import type { ReadLedgerV3Result } from "../events/v3/reader.ts";
+import { SemanticEvidenceV1Schema } from "./contract.ts";
 import { projectSemanticEvidenceV1 } from "./evidence.ts";
 import { buildSemanticPrompt } from "./prompt.ts";
+import { hasSpecificIncidentReason, semanticIncident } from "./validate.ts";
 
 const INSTANCE = "inst_fixture";
 
@@ -36,13 +39,8 @@ function semanticRead(extra: EventV3[] = []): ReadLedgerV3Result {
   >;
   setGeneration(tool, generationId, attestationId);
   fixtureObject(tool.payload).tool = { namespace: "functions", name: "view_image" };
-  const output = eventV3Fixture("command.output_observed", 3) as unknown as EventV3;
-  setGeneration(output, generationId, attestationId);
-  const events: EventV3[] = [
-    start,
-    tool,
-    ...extra.map((event) => (setGeneration(event, generationId, attestationId), event)),
-  ];
+  for (const event of extra) setGeneration(event, generationId, attestationId);
+  const events: EventV3[] = [start, tool, ...extra];
   return {
     events: events.map((event, index) => ({
       event,
@@ -60,6 +58,21 @@ function setGeneration(event: EventV3, generationId: string, attestationId: stri
   scope.instance_id = INSTANCE;
   scope.generation_id = generationId;
   (event as EventV3 & { attestation_id?: string }).attestation_id = attestationId;
+}
+
+function commandAttempt(
+  sequence: number,
+  executable: string,
+  errorClass?: string,
+): [EventV3, EventV3] {
+  const start = eventV3Fixture("command.started", sequence) as unknown as EventV3;
+  const end = eventV3Fixture("command.completed", sequence + 1) as unknown as EventV3;
+  const span = start.event_id.replace("evt_", "span_");
+  for (const row of [start, end]) fixtureObject(row.links).span_id = span;
+  fixtureObject(start.payload).executable = executable;
+  if (errorClass)
+    Object.assign(end.payload, { outcome: "failed", error_class: errorClass, exit_code: 1 });
+  return [start, end];
 }
 
 describe("semantic evidence projection", () => {
@@ -115,7 +128,79 @@ describe("semantic evidence projection", () => {
     fixtureObject(command.payload).error_class = "private_customer_token";
     const fallback = projectSemanticEvidenceV1(semanticRead([command]))[0]!;
     expect(fallback.attention?.label).toBe("Command failed (exit 1)");
+    expect(hasSpecificIncidentReason(fallback)).toBe(false);
     expect(buildSemanticPrompt(fallback).prompt).not.toContain("private_customer_token");
+  });
+
+  test("pins a repeated failure across unrelated successes even when an explicit wait takes attention", () => {
+    const failure = commandAttempt(4, "private_fixture", "missing_option");
+    const repeat = commandAttempt(6, "private_fixture", "missing_option");
+    const burst = Array.from({ length: 12 }, (_, i) => commandAttempt(8 + i * 2, "other")).flat();
+    const events = [...failure, ...repeat, ...burst];
+    const repeated = projectSemanticEvidenceV1(semanticRead([...failure, ...repeat]))[0]!;
+    expect(repeated.source.observed_through_event_id).toBe(repeat[1].event_id);
+    expect(repeated.attention?.event_id).toBe(failure[1].event_id);
+    expect(repeated.recent.at(-1)).toMatchObject({
+      outcome: "repeated_failure",
+      label: "Same failure observed 2 times",
+    });
+    const evidence = projectSemanticEvidenceV1(semanticRead(events))[0]!;
+    expect(Value.Check(SemanticEvidenceV1Schema, evidence)).toBe(true);
+    expect(evidence.recent).toHaveLength(8);
+    expect(evidence.recent[0]).toEqual(evidence.attention!);
+    expect(evidence.recent.at(-1)?.event_id).toBe(burst.at(-1)!.event_id);
+    expect(semanticIncident(evidence)?.failure).toMatchObject({
+      event_id: failure[1].event_id,
+      label: "Required option missing (exit 1)",
+      outcome: "unresolved",
+    });
+    expect(hasSpecificIncidentReason(evidence)).toBe(true);
+    expect(evidence.evidence_event_ids).not.toContain(repeat[1].event_id);
+    const wait = eventV3Fixture("wait.started", 33) as unknown as EventV3;
+    const waiting = projectSemanticEvidenceV1(semanticRead([...events, wait]))[0]!;
+    expect(waiting.attention?.kind).toBe("wait");
+    expect(semanticIncident(waiting)).toEqual(semanticIncident(evidence));
+    const prompt = buildSemanticPrompt(waiting).prompt;
+    expect(prompt).not.toContain("private_fixture");
+    expect(prompt).not.toContain("sha256:");
+    expect(prompt).not.toContain(failure[1].event_id);
+    const wire = JSON.parse(prompt.split("Evidence JSON begins after this line:\n")[1]);
+    expect(waiting.evidence_event_ids[wire.recent[0].event_id - 1]).toBe(failure[1].event_id);
+  });
+
+  test("retains both citations for a retry and preserves an independent unresolved error", () => {
+    const first = commandAttempt(4, "one", "unknown_option");
+    const second = commandAttempt(6, "two", "permission_denied");
+    const retry = commandAttempt(8, "two");
+    const burst = Array.from({ length: 12 }, (_, i) => commandAttempt(10 + i * 2, "other")).flat();
+    const recovered = [...second, ...retry, ...burst];
+    const evidence = projectSemanticEvidenceV1(semanticRead(recovered))[0]!;
+    expect(evidence.attention).toBeUndefined();
+    expect(semanticIncident(evidence)).toMatchObject({
+      failure: { event_id: second[1].event_id, outcome: "recovered" },
+      recovery: { event_id: retry[1].event_id, outcome: "retry_succeeded" },
+    });
+    const mixed = projectSemanticEvidenceV1(semanticRead([...first, ...recovered]))[0]!;
+    expect(mixed.recent).toHaveLength(8);
+    expect(mixed.attention?.event_id).toBe(first[1].event_id);
+    expect(semanticIncident(mixed, "recovered")).toEqual(semanticIncident(evidence));
+    expect(semanticIncident(mixed, "unresolved")?.failure).toEqual(mixed.attention!);
+    const nextTurn = eventV3Fixture("turn.started", 40) as unknown as EventV3;
+    const next = projectSemanticEvidenceV1(semanticRead([...first, ...recovered, nextTurn]))[0]!;
+    expect(semanticIncident(next)).toBeUndefined();
+  });
+
+  test("a classified search miss is a neutral observation and cannot erase an earlier real failure", () => {
+    const search = commandAttempt(6, "search", "search_no_match");
+    const evidence = projectSemanticEvidenceV1(semanticRead(search))[0]!;
+    expect(evidence.attention).toBeUndefined();
+    expect(semanticIncident(evidence)).toBeUndefined();
+    expect(evidence.recent).toMatchObject([
+      { kind: "action", outcome: "no_match", event_id: search[1].event_id },
+    ]);
+    const failure = commandAttempt(4, "other", "file_not_found");
+    const mixed = projectSemanticEvidenceV1(semanticRead([...failure, ...search]))[0]!;
+    expect(mixed.attention?.event_id).toBe(failure[1].event_id);
   });
 
   test("changes the digest at a typed wait boundary", () => {

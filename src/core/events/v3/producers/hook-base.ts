@@ -10,6 +10,7 @@ import {
   type CursorExecutionModeV3,
 } from "../capabilities.ts";
 import { eventIdV3 } from "../ids.ts";
+import type { CommandErrorClass } from "../live-observation.ts";
 import {
   effectiveRuntimeTelemetryCapabilitiesV3,
   type RuntimeTelemetryCapabilitiesV3,
@@ -357,9 +358,7 @@ export function normalizeHookEventV3Base(
               typeof payload.tool_response === "string" ? "text/plain" : "application/json",
             bytes: byteLengthOfUnknown(payload.tool_response ?? null),
           },
-          ...(signal === "post-tool-use-failure"
-            ? { error: { class: "adapter_tool_failure" } }
-            : {}),
+          ...(signal === "post-tool-use-failure" ? { error: toolFailure(payload) } : {}),
         },
       }) as EventV3Base;
     }
@@ -681,6 +680,65 @@ function safeModelId(value: string): string {
 
 function safeToolName(value: string): string {
   return safeToken(value, "unknown-tool");
+}
+
+const TOOL_ERROR_CODES = new Map<string, CommandErrorClass>([
+  ["EACCES", "permission_denied"],
+  ["EPERM", "permission_denied"],
+  ["ENOENT", "file_not_found"],
+  ["ETIMEDOUT", "request_timeout"],
+  ["ECONNREFUSED", "connection_refused"],
+]);
+
+/** Only fixed classifications can leave the hook. Never lift arbitrary codes or error text. */
+function toolFailure(payload: ParsedPayload): {
+  class: CommandErrorClass | "adapter_tool_failure";
+  code?: "exit_1";
+} {
+  const response = payload.tool_response as { error?: unknown; code?: unknown } | undefined;
+  for (const error of [payload.raw.error, response?.error, response]) {
+    if (error && typeof error === "object" && "code" in error && typeof error.code === "string") {
+      const reason = TOOL_ERROR_CODES.get(error.code);
+      if (reason) return { class: reason };
+    }
+  }
+  // A pipeline, redirect, or another command can change the status or hide a
+  // failure, so require a single simple search and no other diagnostic.
+  if (payload.tool_name === "Bash" || payload.tool_name === "Shell") {
+    const input = payload.tool_input as { command?: unknown } | undefined;
+    const command = typeof input?.command === "string" ? input.command.trim() : "";
+    const error = typeof payload.raw.error === "string" ? payload.raw.error.trim() : "";
+    if (
+      isBareExitOne(payload) &&
+      /^(?:# intent:[^\n]*\n\s*)?(?:rg|grep|git[ \t]+grep)[ \t]+[^\r\n;&|<>$\x60()]+$/.test(command)
+    ) {
+      return { class: "search_no_match", code: "exit_1" };
+    }
+    if (/^Exit code 127\r?\n[^\r\n]*: command not found$/.test(error)) {
+      return { class: "command_not_found" };
+    }
+  }
+  return { class: "adapter_tool_failure" };
+}
+
+function isBareExitOne({ raw, tool_response }: ParsedPayload): boolean {
+  if (
+    tool_response ||
+    raw.stderr ||
+    raw.error_message ||
+    raw.errorMessage ||
+    raw.message ||
+    raw.output ||
+    raw.signal ||
+    raw.is_interrupt
+  )
+    return false;
+  const statuses = [raw.exit_code, raw.exitCode].filter((value) => value !== undefined);
+  if (statuses.some((status) => status !== 1)) return false;
+  // Claude reports a status-only failure as a dedicated one-line error.
+  return raw.error === undefined
+    ? statuses.length > 0
+    : typeof raw.error === "string" && raw.error.trim() === "Exit code 1";
 }
 
 function safeToken(value: string, fallback: string): string {

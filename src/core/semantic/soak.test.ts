@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import { createStorageCatalog } from "../storage/catalog.ts";
 import { encodeLogRecord, type HarneryLogRecordV1 } from "../storage/jsonl.ts";
+import { legacyLogFields } from "../storage/logger.ts";
 import { FileSegmentSink } from "../storage/segments.ts";
 import type { SemanticAgentReadModelV2 } from "./contract.ts";
 import { readSemanticSoakReport, semanticSoakReadings } from "./soak.ts";
@@ -13,6 +14,7 @@ import { semanticPaths, writeSemanticAgentDocument } from "./storage.ts";
 const roots: string[] = [];
 const generationId = "gen_01922e33-7abc-7def-8abc-0123456789ab";
 const originalSharedLogs = process.env.HARNERY_SHARED_LOGS;
+const interval = { minutes: 10, now: new Date("2026-08-24T10:10:00.000Z") };
 
 afterEach(() => {
   if (originalSharedLogs === undefined) delete process.env.HARNERY_SHARED_LOGS;
@@ -171,6 +173,265 @@ describe("semantic soak", () => {
     expect(report.coverage.pass_count).toBe(1);
     expect(report.outcomes).toEqual({ accepted: 0, invalid: 1, unavailable: 0, deferred: 0 });
   });
+
+  test("reads the active tail before archives and skips the split leading record", () => {
+    delete process.env.HARNERY_SHARED_LOGS;
+    const root = fixture();
+    const family = createStorageCatalog({ coord_root: root }).require("semantic-service-log");
+    const directory = join(root, ".harnery", "logs", "semantic-service");
+    mkdirSync(directory, { recursive: true });
+    const old = sharedPassRecord(
+      family,
+      1,
+      pass("2026-08-24T09:45:00.000Z", "planning", "accepted", 1),
+    );
+    const recent = sharedPassRecord(
+      family,
+      2,
+      pass("2026-08-24T10:05:00.000Z", "verifying", "accepted", 3),
+    );
+    writeFileSync(join(directory, "active.jsonl"), old.toString().repeat(1200) + recent);
+
+    const report = readSemanticSoakReport(root, interval);
+    expect(report.window).toMatchObject({
+      available_through: "2026-08-24T10:05:00.000Z",
+      truncated: true,
+      malformed_records: 0,
+      partial_tail: false,
+      window_complete: true,
+    });
+    expect(report.usage.native_tokens.input_tokens).toBe(3);
+    expect(report.coverage.pass_count).toBe(1);
+  });
+
+  test("keeps active and newest sealed passes when an older archive exceeds the inflation budget", async () => {
+    delete process.env.HARNERY_SHARED_LOGS;
+    const root = fixture();
+    const family = createStorageCatalog({ coord_root: root }).require("semantic-service-log");
+    const directory = join(root, ".harnery", "logs", "semantic-service");
+    const old = sharedPassRecord(
+      family,
+      1,
+      pass("2026-08-24T09:55:00.000Z", "verifying", "accepted", 100),
+    );
+    const records = Math.ceil((512 * 1024 + 1) / old.byteLength);
+    const sink = new FileSegmentSink({
+      directory,
+      family,
+      max_segment_bytes: old.byteLength * records,
+    });
+    await sink.append(Array(records).fill(old));
+    const second = sharedPassRecord(
+      family,
+      2,
+      pass("2026-08-24T10:01:00.000Z", "planning", "accepted", 2),
+    );
+    await sink.append([second]);
+    const rotate = new FileSegmentSink({ directory, family, max_segment_bytes: 1 });
+    await rotate.append([
+      sharedPassRecord(family, 3, pass("2026-08-24T10:04:00.000Z", "verifying", "accepted", 3)),
+    ]);
+
+    const report = readSemanticSoakReport(root, interval);
+    expect(report.window).toMatchObject({
+      truncated: true,
+      window_complete: false,
+      unreadable_sources: 0,
+      available_from: "2026-08-24T10:01:00.000Z",
+    });
+    expect(report.coverage.pass_count).toBe(2);
+    expect(report.usage.native_tokens.input_tokens).toBe(5);
+    expect(report.stability.transitions).toEqual([{ from: "planning", to: "verifying", count: 1 }]);
+  });
+
+  test("retains valid passes around a corrupt gzip but never claims uninterrupted coverage", async () => {
+    delete process.env.HARNERY_SHARED_LOGS;
+    const root = fixture();
+    const family = createStorageCatalog({ coord_root: root }).require("semantic-service-log");
+    const directory = join(root, ".harnery", "logs", "semantic-service");
+    const sink = new FileSegmentSink({ directory, family, max_segment_bytes: 1 });
+    for (const [i, time] of ["09:55", "10:01", "10:04"].entries()) {
+      await sink.append([
+        sharedPassRecord(
+          family,
+          i + 1,
+          pass(`2026-08-24T${time}:00.000Z`, "verifying", "accepted", 100),
+        ),
+      ]);
+    }
+    const segments = join(directory, "segments");
+    writeFileSync(join(segments, readdirSync(segments).sort()[1]!), "bad gzip");
+    const report = readSemanticSoakReport(root, interval);
+    expect(report.window).toMatchObject({
+      available_from: "2026-08-24T09:55:00.000Z",
+      unreadable_sources: 1,
+      window_complete: false,
+    });
+    expect(report.coverage.pass_count).toBe(1);
+  });
+
+  test("keeps the latest legacy passes within both bounds, including in rollback mode", () => {
+    process.env.HARNERY_SHARED_LOGS = "0";
+    const root = fixture();
+    const path = semanticPaths(root).log;
+    mkdirSync(dirname(path), { recursive: true });
+    const latest = JSON.stringify(legacyPass("2026-08-24T10:09:00.000Z"));
+    const old = JSON.stringify({ ts: "2026-08-24T09:59:00.000Z", event: "old" });
+    writeFileSync(path, `${old}\n${"x\n".repeat(10_000)}${latest}\n`);
+    const limited = readSemanticSoakReport(root, interval);
+    expect(limited.window).toMatchObject({
+      truncated: true,
+      malformed_records: 9999,
+      window_complete: false,
+    });
+    expect(limited.coverage.pass_count).toBe(1);
+    writeFileSync(path, `${"x".repeat(600_000)}\n${latest}\n`);
+    const tail = readSemanticSoakReport(root, interval);
+    expect(tail.window).toMatchObject({
+      truncated: true,
+      malformed_records: 0,
+      window_complete: false,
+    });
+    expect(tail.coverage.pass_count).toBe(1);
+  });
+
+  test("aggregates observed quality and known latency across shared and fallback logs", async () => {
+    delete process.env.HARNERY_SHARED_LOGS;
+    const root = fixture();
+    const family = createStorageCatalog({ coord_root: root }).require("semantic-service-log");
+    const directory = join(root, ".harnery", "logs", "semantic-service");
+    const sink = new FileSegmentSink({ directory, family });
+    const quality = {
+      failures_observed: 0,
+      failures_explained: 3,
+      failures_recovered: 2,
+      missing_reason: 0,
+      current_summaries: 3,
+      stale_summaries: 1,
+      explanation_ms: [1300, 0, 240],
+    };
+    const first = pass("2026-08-24T10:02:00.000Z", "verifying", "accepted", 10);
+    await sink.append([sharedPassRecord(family, 1, first, quality)]);
+    const legacy = semanticPaths(root).log;
+    mkdirSync(dirname(legacy), { recursive: true });
+    writeFileSync(
+      legacy,
+      `${[
+        { ...first, quality },
+        {
+          ...legacyPass("2026-08-24T10:03:00.000Z"),
+          quality: {
+            ...quality,
+            failures_observed: 1,
+            missing_reason: 1,
+            failures_explained: 2,
+            explanation_ms: [80],
+          },
+        },
+        legacyPass("2026-08-24T10:04:00.000Z"),
+        { ...first, ts: "2026-08-24T10:05:00.000Z", quality: { ...quality, explanation_ms: [-1] } },
+        { ...first, ts: "2026-08-24T10:11:00.000Z", quality },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join("\n")}\n`,
+    );
+    const report = readSemanticSoakReport(root, interval);
+    expect(report.quality).toEqual({
+      pass_count: 2,
+      unknown_pass_count: 2,
+      failures_observed: 1,
+      failures_explained: 5,
+      failures_recovered: 4,
+      missing_reason: 1,
+      current_summaries: 6,
+      stale_summaries: 2,
+      explanation_ms: { count: 4, p50: 80, p95: 1300, max: 1300 },
+      invalid_reasons: { schema: 2 },
+    });
+    expect(report.window.malformed_records).toBe(1);
+    expect(report.limitations).toContain(
+      "Explanation times were available for 4 of 5 explanations.",
+    );
+  });
+
+  test("separates measured zero from clipped, oversized and absent quality data", async () => {
+    delete process.env.HARNERY_SHARED_LOGS;
+    const root = fixture();
+    const family = createStorageCatalog({ coord_root: root }).require("semantic-service-log");
+    const directory = join(root, ".harnery", "logs", "semantic-service");
+    const sink = new FileSegmentSink({ directory, family });
+    const zero = {
+      failures_observed: 0,
+      failures_explained: 0,
+      failures_recovered: 0,
+      current_summaries: 0,
+      stale_summaries: 0,
+      missing_reason: 0,
+      explanation_ms: [],
+    };
+    const rows = [
+      zero,
+      '{"failures_observed":3,"explanation_ms":[',
+      { ...zero, failures_explained: 3000, explanation_ms: Array(3000).fill(1) },
+      undefined,
+    ];
+    await sink.append(
+      rows.map((quality, i) =>
+        sharedPassRecord(
+          family,
+          i + 1,
+          pass(`2026-08-24T10:0${i}:00.000Z`, "verifying", "accepted", 1),
+          quality,
+        ),
+      ),
+    );
+    const report = readSemanticSoakReport(root, interval);
+    expect(report.coverage.accepted_reading_count).toBe(4);
+    expect(report.window.malformed_records).toBe(1);
+    expect(report.quality).toMatchObject({
+      pass_count: 1,
+      unknown_pass_count: 3,
+      failures_observed: 0,
+      failures_explained: 0,
+      explanation_ms: { count: 0 },
+    });
+  });
+
+  test("skips partial and malformed lines without exposing arbitrary rejection details", () => {
+    const root = fixture();
+    const path = semanticPaths(root).log;
+    mkdirSync(dirname(path), { recursive: true });
+    const row = legacyPass("2026-08-24T10:03:00.000Z");
+    const unsafe = {
+      ...row,
+      usage: { ...row.usage, invalid_reasons: { "private task text": 1 } },
+      semantic_readings_omitted: "private task text",
+    };
+    writeFileSync(
+      path,
+      [
+        JSON.stringify({ ts: "2026-08-24T09:59:00.000Z", event: "service_started" }),
+        "{not JSON",
+        JSON.stringify(unsafe),
+        JSON.stringify(row),
+        '{"ts":"private task text',
+      ].join("\n"),
+    );
+    const report = readSemanticSoakReport(root, interval);
+    expect(report.window).toMatchObject({
+      malformed_records: 2,
+      partial_tail: true,
+      window_complete: false,
+    });
+    expect(report.quality).toMatchObject({
+      pass_count: 0,
+      unknown_pass_count: 2,
+      explanation_ms: { count: 0 },
+      invalid_reasons: { schema: 1 },
+    });
+    expect(report.quality.explanation_ms.p50).toBeUndefined();
+    expect(JSON.stringify(report)).not.toContain("private task text");
+  });
 });
 
 function fixture(): string {
@@ -267,6 +528,7 @@ function sharedPassRecord(
   family: ReturnType<typeof createStorageCatalog>["families"][number],
   sequence: number,
   row: ReturnType<typeof pass>,
+  quality?: unknown,
 ): Buffer {
   const record: HarneryLogRecordV1 = {
     schema: "harnery.log-record/v1",
@@ -281,6 +543,7 @@ function sharedPassRecord(
     writer_seq: sequence,
     context: {},
     fields: {
+      ...legacyLogFields({ quality }),
       usage: JSON.stringify(row.usage),
       semantic_readings: JSON.stringify(row.semantic_readings),
     },

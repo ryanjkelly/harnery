@@ -5,6 +5,7 @@ import { processAlive } from "../../lib/process-alive.ts";
 
 import type { CodeIdentityRecord } from "../code-identity.ts";
 import type { SemanticHarness } from "./contract.ts";
+import { rollingSemanticQuality } from "./quality.ts";
 import { SEMANTIC_READER_ROUTES } from "./routes.ts";
 import { activeSemanticCallHistory, semanticAllowance, semanticBudget } from "./scheduler.ts";
 import { readSemanticManifest, type SemanticReaderResolution, semanticPaths } from "./storage.ts";
@@ -71,6 +72,7 @@ export interface SemanticServiceStatus {
     reason_code?: string;
   }>;
   rolling_usage?: SemanticUsageAggregate;
+  rolling_quality?: ReturnType<typeof rollingSemanticQuality>;
   process_usage?: SemanticUsageAggregate;
 }
 
@@ -114,6 +116,9 @@ export function readSemanticServiceStatus(coordRootRaw: string): SemanticService
     },
     routes: semanticStatusRoutes(manifest?.adapter_resolutions),
     rolling_usage: rollingUsage,
+    ...(Array.isArray(manifest?.incidents)
+      ? { rolling_quality: rollingSemanticQuality(manifest.incidents, now) }
+      : {}),
     process_usage: processUsage,
   };
   if (!record) {

@@ -23,6 +23,7 @@ import type {
   SemanticInvalidReasonCode,
   SemanticUsageReceiptV1,
 } from "./contract.ts";
+import type { SemanticIncidentReceipt } from "./quality.ts";
 import { validateSemanticReadModel } from "./validate.ts";
 
 export const SEMANTIC_MANIFEST_SCHEMA_VERSION = 2 as const;
@@ -50,6 +51,7 @@ export interface SemanticPendingItem {
   evidence_digest: `sha256:${string}`;
   band: 1 | 2;
   attention_kind?: string;
+  incident_id?: string;
   pending_since: string;
 }
 
@@ -61,6 +63,7 @@ export interface SemanticCallReceipt {
   rate_limited?: true;
   priority?: true;
   attention_kind?: string;
+  incident_id?: string;
   configured_model?: SemanticConfiguredModel;
   resolved_model_id?: string;
   model_attestation?: "verified" | "requested-only";
@@ -82,6 +85,7 @@ export interface SemanticBudget {
 
 export interface SemanticManifestV2 {
   budget?: SemanticBudget;
+  incidents?: SemanticIncidentReceipt[];
   schema_version: typeof SEMANTIC_MANIFEST_SCHEMA_VERSION;
   ledger_genesis_id: string;
   cursor?: LedgerCursorV3;

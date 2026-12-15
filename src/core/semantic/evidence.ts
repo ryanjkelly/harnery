@@ -7,7 +7,6 @@ import {
   projectCoordinationViewV3,
 } from "../events/v3/coordination-view.ts";
 import { canonicalJsonV3, sha256V3 } from "../events/v3/index.ts";
-import { commandErrorLabel, isCommandErrorClass } from "../events/v3/live-observation.ts";
 import { type ReadLedgerV3Result, readLedgerV3 } from "../events/v3/reader.ts";
 import { type PresenceCodecDigest, projectPresenceCodecDigests } from "../presence/codec-digest.ts";
 import {
@@ -18,6 +17,7 @@ import {
   type SemanticEvidenceV1,
   type SemanticHarness,
 } from "./contract.ts";
+import { projectIncidents } from "./incidents.ts";
 import { isSemanticPrivacySafe, validateSemanticEvidencePrivacy } from "./validate.ts";
 
 const MAX_RECENT = 8;
@@ -117,7 +117,7 @@ function projectGeneration(
     event_id: wait.started_event_id,
     started_at: wait.started_at,
   }));
-  const recent = events.flatMap(toRecentObservation).slice(-MAX_RECENT);
+  const recent = recentObservations(events);
   const attention = attentionObservation(generation, events, recent);
   const dependencyIds = generation.waits
     .map((wait) => wait.authority_reference)
@@ -172,75 +172,117 @@ function projectGeneration(
   return validateSemanticEvidencePrivacy(evidence).ok ? evidence : undefined;
 }
 
-function toRecentObservation(event: EventV3): SemanticEvidenceObservationV1[] {
+/** Reserve space inside the existing eight-event limit, in ledger order.
+ * A burst of unrelated successes cannot evict an unresolved failure. */
+function recentObservations(events: readonly EventV3[]): SemanticEvidenceObservationV1[] {
+  const { unresolved, recovered, miss } = projectIncidents(events);
+  const pinned = new Map<string, SemanticEvidenceObservationV1>();
+  const optional = new Map<string, SemanticEvidenceObservationV1>();
+  if (miss) {
+    optional.set(miss.event_id, {
+      kind: "action",
+      event_id: miss.event_id,
+      observed_at: miss.observed_at,
+      label: miss.label,
+      outcome: "no_match",
+    });
+  }
+  for (const incident of [unresolved, recovered]) {
+    if (!incident) continue;
+    pinned.set(incident.first_event_id, {
+      kind: "error",
+      event_id: incident.first_event_id,
+      observed_at: incident.first_observed_at,
+      label: incident.label,
+      outcome: incident.recovery ? "recovered" : "unresolved",
+      ...(incident.error_class ? { error_class: incident.error_class } : {}),
+    });
+    // Keep the first citation stable, but advance freshness when retries keep failing.
+    if (incident.event_id !== incident.first_event_id) {
+      optional.set(incident.event_id, {
+        kind: "action",
+        event_id: incident.event_id,
+        observed_at: incident.observed_at,
+        label: `Same failure observed ${incident.count} times`,
+        outcome: "repeated_failure",
+      });
+    }
+    if (incident.recovery) {
+      pinned.set(incident.recovery.event_id, {
+        ...incident.recovery,
+        kind: "recovery",
+        label: "Retry succeeded",
+        outcome: "retry_succeeded",
+      });
+    }
+  }
+  const recent: SemanticEvidenceObservationV1[] = [];
+  let slots = MAX_RECENT - pinned.size;
+  for (let i = events.length - 1; i >= 0 && recent.length < MAX_RECENT; i--) {
+    const event = events[i];
+    const observation = pinned.get(event.event_id);
+    if (observation) {
+      recent.push(observation);
+      continue;
+    }
+    if (!slots) continue;
+    const item = optional.get(event.event_id) ?? toRecentObservation(event);
+    if (!item) continue;
+    recent.push(item);
+    slots--;
+  }
+  return recent.reverse();
+}
+
+function toRecentObservation(event: EventV3): SemanticEvidenceObservationV1 | undefined {
   const base = { event_id: event.event_id, observed_at: event.time.observed_at };
   switch (event.event_type) {
     case "progress.observed":
-      return [
-        {
-          ...base,
-          kind: "progress",
-          label: progressLabel(event.payload.kind),
-          outcome: "succeeded",
-        },
-      ];
+      return {
+        ...base,
+        kind: "progress",
+        label: progressLabel(event.payload.kind),
+        outcome: "succeeded",
+      };
     case "artifact.observed":
-      return [
-        {
-          ...base,
-          kind: "artifact",
-          label: artifactLabel(event.payload.operation),
-          outcome: "succeeded",
-        },
-      ];
+      return {
+        ...base,
+        kind: "artifact",
+        label: artifactLabel(event.payload.operation),
+        outcome: "succeeded",
+      };
     case "tool.completed":
-      return [
-        {
-          ...base,
-          kind: event.payload.outcome === "failed" ? "error" : "action",
-          label:
-            event.payload.outcome === "succeeded" ? "Tool action succeeded" : "Tool action ended",
-          outcome: event.payload.outcome,
-          ...(event.payload.error?.class === "adapter_tool_failure"
-            ? { error_class: event.payload.error.class }
-            : {}),
-        },
-      ];
     case "command.completed": {
-      const { outcome, error_class, exit_code } = event.payload;
-      const failure =
-        outcome === "failed" && isCommandErrorClass(error_class) ? error_class : undefined;
-      const exit = exit_code === undefined ? "" : ` (exit ${exit_code})`;
-      return [
-        {
-          ...base,
-          kind: outcome === "failed" ? "error" : "action",
-          label:
-            outcome === "failed"
-              ? `${commandErrorLabel(failure) ?? "Command failed"}${exit}`
-              : outcome === "succeeded"
-                ? "Command succeeded"
-                : "Command ended",
-          outcome,
-          ...(failure ? { error_class: failure } : {}),
-        },
-      ];
+      // The incident projection owns failures, including duplicate wrapper errors.
+      const { outcome } = event.payload;
+      if (outcome === "failed" || outcome === "denied" || outcome === "timed_out") return;
+      const action = event.event_type === "tool.completed" ? "Tool action" : "Command";
+      return {
+        ...base,
+        kind: "action",
+        label: `${action} ${outcome === "succeeded" ? "succeeded" : "ended"}`,
+        outcome,
+      };
     }
     case "turn.completed":
-      return [{ ...base, kind: "action", label: "Turn completed", outcome: event.payload.outcome }];
+      return { ...base, kind: "action", label: "Turn completed", outcome: event.payload.outcome };
     case "session.ended":
-      return [
-        { ...base, kind: "terminal", label: "Session ended", outcome: event.payload.outcome },
-      ];
+      return { ...base, kind: "terminal", label: "Session ended", outcome: event.payload.outcome };
     case "session.resumed":
     case "lifecycle.recovered":
-      return [{ ...base, kind: "recovery", label: "Work recovered", outcome: "succeeded" }];
+      return { ...base, kind: "recovery", label: "Session resumed", outcome: "succeeded" };
     case "coord.claim_changed":
-      return event.payload.operation === "denied"
-        ? [{ ...base, kind: "claim-conflict", label: "Write claim conflicted", outcome: "denied" }]
-        : [];
+      if (event.payload.operation === "denied") {
+        return {
+          ...base,
+          kind: "claim-conflict",
+          label: "Write claim conflicted",
+          outcome: "denied",
+        };
+      }
+      return;
     default:
-      return [];
+      return;
   }
 }
 
@@ -269,7 +311,10 @@ function attentionObservation(
   }
   return [...recent]
     .reverse()
-    .find((item) => item.kind === "error" || item.kind === "claim-conflict");
+    .find(
+      (item) =>
+        (item.kind === "error" && item.outcome === "unresolved") || item.kind === "claim-conflict",
+    );
 }
 
 function observedHarness(

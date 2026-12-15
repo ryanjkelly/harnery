@@ -8,6 +8,7 @@ import type {
 
 export const SEMANTIC_HARD_CALLS_PER_HOUR = 240;
 export const SEMANTIC_READER_CALLS_PER_HOUR = 120;
+const DISTINCT_FAILURE_INTERVAL_MS = 30_000;
 const HOUR_MS = 60 * 60_000;
 
 /** Count each session once, including work already charged to the same rolling
@@ -96,13 +97,19 @@ export function enqueueSemanticPending(
   pending: readonly SemanticPendingItem[],
   evidence: SemanticEvidenceV1,
   nowIso: string,
+  alreadyCited = false,
 ): SemanticPendingItem[] {
   const prior = pending.find((item) => item.generation_id === evidence.generation_id);
+  const failure = evidence.attention?.kind === "error" ? evidence.attention : undefined;
+  // Keep the original evidence (and cache key) intact. Once the reader has
+  // addressed the incident, further activity no longer needs the reserve.
+  const scheduling = failure && alreadyCited ? { ...evidence, attention: undefined } : evidence;
   const next: SemanticPendingItem = {
     generation_id: evidence.generation_id,
     evidence_digest: evidence.evidence_digest as `sha256:${string}`,
-    band: semanticPriorityBand(evidence),
-    ...(evidence.attention ? { attention_kind: evidence.attention.kind } : {}),
+    band: semanticPriorityBand(scheduling),
+    ...(scheduling.attention ? { attention_kind: scheduling.attention.kind } : {}),
+    ...(failure ? { incident_id: failure.event_id } : {}),
     pending_since: prior?.pending_since ?? nowIso,
   };
   return [...pending.filter((item) => item.generation_id !== evidence.generation_id), next];
@@ -219,6 +226,15 @@ export function semanticPendingEligible(
       .reverse()
       .find((call) => call.generation_id === item.generation_id);
     if (previous?.attention_kind !== item.attention_kind) return true;
+    if (
+      item.incident_id &&
+      previous.incident_id &&
+      item.incident_id !== previous.incident_id &&
+      !history.some((call) => call.incident_id === item.incident_id)
+    ) {
+      // A series of distinct failures still cannot consume the whole queue.
+      return nowMs - Date.parse(previous.started_at) >= DISTINCT_FAILURE_INTERVAL_MS;
+    }
   }
   return semanticGenerationCallEligible(
     history,

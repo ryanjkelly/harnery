@@ -117,21 +117,25 @@ stored.
 
 `harn semantic soak` summarizes the last 60 minutes by default. Pass
 `--minutes <count>` to choose another whole-minute lookback. The command makes
-no model request. It reads the bounded semantic service log and reports:
+no model request. It scans the newest entries first, up to 512 KiB or
+10,000 records. Check `window.window_complete` before comparing periods.
+The report flags partial records, gaps and older passes without quality data.
 
-- accepted, invalid, unavailable, and deferred outcomes;
-- native, estimated, and unreported token usage with the existing model and
-  harness breakdowns;
-- controlled phase, expression, abstention, confidence, and harness counts;
-- consecutive cue comparisons, changes, transition pairs, and rapid
-  A-to-B-to-A reversals within 10 minutes; and
-- how many passes contain expression instrumentation and whether the retained
-  log covers the entire requested window.
+- `quality.failures_observed` counts distinct failures the reader saw.
+  `missing_reason` counts those without a specific diagnostic.
+- `failures_explained` counts the first current summary that cites the
+  event and repeats the recorded cause, including the exit code when
+  present. `explanation_ms` gives the median, 95th percentile and longest
+  time from failure to that summary. Paraphrases can miss this check.
+- `failures_recovered` counts successful retries. A recovery or explanation
+  can refer to a failure seen before the requested period.
+- `current_summaries` and `stale_summaries` count observations across logged
+  passes. The same summary can appear more than once. `invalid_reasons`
+  groups rejected replies by reason.
 
-Frequency means accepted model readings, not time displayed in Codec. A cue
-change can reflect a real work transition. A rapid reversal is a review
-candidate, not proof of flicker, and the report does not claim that an inference
-is correct without a labeled review.
+The report also groups outcomes, usage, phases and expressions by harness.
+It counts changes and reversals within ten minutes. A change can reflect
+real work. Use a labeled review to judge accuracy.
 
 ## Human inference review
 
@@ -204,7 +208,12 @@ changes for five seconds, and consumes an incremental ledger cursor. Routine
 generation reads stay at least five minutes apart. Explicit attention,
 non-active lifecycle, and terminal evidence normally use a two-minute minimum
 interval. The first transition into a new kind of attention can bypass that
-wait. The service checks the ledger again between sessions. It skips evidence
+wait. A distinct failure during an error streak can go after 30 seconds.
+If the reader rejects a diagnosis with a known cause, it can try once more
+after the two-minute interval while the evidence is still fresh. Both
+attempts count against the budget. Once the reader cites the recorded
+reason, later updates for that incident use the routine interval.
+The service checks the ledger again between sessions. It skips evidence
 that has already expired in Codec, after five minutes for live sessions or
 30 minutes for ended sessions.
 
@@ -236,9 +245,18 @@ unavailable receipt.
 
 Theater can show a current AI headline when an operation has no specific
 intent. Open a card to see the summary or the reason it was unavailable.
-The last error stays visible in the card details for up to five minutes
-while its event is in the local window. A failed command can supply a known
-reason and exit code. The reader never receives raw error output.
+During an open turn, unrelated successes leave the latest failure visible
+while it remains in the local ledger window. A new turn or task clears it.
+After activity stops, the card drops old failures after five minutes.
+Codec reports recovery only when a later retry of the same operation
+succeeds. A confirmed empty search shows as a miss. When the command
+provides only an exit code, the cause stays unknown. The reader never
+receives raw error output.
+
+Open **Summaries** in Cards to see current and stale summaries and the
+failures observed in the past hour, up to 512. Counts cover incidents
+visible to the local reader. The panel shows how many received a cited
+explanation, how many lacked a recorded cause and how many recovered.
 
 Version 2 adds an optional `expression_cue`. The reader may choose `focused`,
 `curious`, `deliberating`, `investigating`, `building`, `coordinating`,

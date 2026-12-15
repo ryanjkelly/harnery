@@ -1,0 +1,50 @@
+---
+title: "ADR 0297: Keep a failed operation visible until a matching retry"
+description: How Codec separates a search miss from a failure and checks whether a summary explains it.
+sidebar:
+  order: 297
+---
+
+**Date:** 2026-12-15
+
+**Status:** Accepted
+
+## Context
+
+A session can issue eight successful commands right after one fails. That
+pushed the failure out of the reader’s eight observations and left the
+operator looking at a warning with the name of an unrelated command.
+A search with no matches also looked like a broken command.
+
+## Alternatives considered
+
+A larger window would cost more on every call and still lose the error
+during a long turn. Clearing the warning on any success would confuse
+an unrelated lookup with a fix. Sending the last line of error output
+could disclose a file path, a private value or a credential.
+
+## Decision
+
+Use the same rules for the local card and the semantic reader. Map known
+diagnostics to fixed labels. Keep an unknown cause unknown. An empty search
+needs both a recognized no-match signal and exit code 1.
+
+Identify an operation by its kind, tool, scope and exact input fingerprint.
+A retry must start after the failure and return success. A concurrent
+operation that finishes later cannot prove recovery. Group repeats that
+have the same cause. Start over on a new session, resume, task or turn.
+
+Keep the latest unresolved incident and the latest confirmed recovery
+inside the eight observations. Give a new failure its own place in the
+priority queue. Return later updates to routine scheduling once the reader
+has cited that failure and repeated its label.
+
+## Result
+
+A deterministic label can reach the card before a reader replies.
+Count a diagnosis only when a current summary cites the event and states
+the specific recorded reason. A generic exit code can explain why a warning
+appeared, but it cannot identify the cause. Count recovery separately.
+A local history of up to 512 failures prevents repeated sweeps and cached
+answers from inflating the counts. Logs carry counts and elapsed times.
+Human review still determines whether an interpretation was useful.

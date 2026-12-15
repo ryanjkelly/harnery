@@ -1,17 +1,22 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 import { coordEnv } from "../../lib/env.ts";
 import { createStorageCatalog } from "../storage/catalog.ts";
-import type { HarneryLogRecordV1 } from "../storage/jsonl.ts";
 import { parseLogRecord } from "../storage/jsonl.ts";
-import { familyLogDirectory, readSegmentManifest } from "../storage/segments.ts";
+import {
+  familyLogDirectory,
+  type HarneryLogSegmentV1,
+  logManifestFingerprint,
+  readSegmentManifest,
+} from "../storage/segments.ts";
 import {
   SEMANTIC_CONFIGURED_MODELS,
   SEMANTIC_EXPRESSION_CUES,
   SEMANTIC_HARNESSES,
+  SEMANTIC_INVALID_REASON_CODES,
   SEMANTIC_PHASES,
   type SemanticConfidence,
   type SemanticConfiguredModel,
@@ -50,10 +55,28 @@ export interface SemanticSoakReadingV1 {
   expression_confidence?: SemanticConfidence;
 }
 
+/** Incident transitions and summary observations, without identifiers or text. */
+export interface SemanticSoakQuality {
+  failures_observed: number;
+  failures_explained: number;
+  failures_recovered: number;
+  missing_reason: number;
+  explanation_ms: number[];
+  current_summaries: number;
+  stale_summaries: number;
+}
+
+interface LogCoverage {
+  truncated: boolean;
+  malformed_records: number;
+  unreadable_sources: number;
+  partial_tail: boolean;
+}
+
 export interface SemanticSoakReportV1 {
   schema_version: typeof SEMANTIC_SOAK_SCHEMA_VERSION;
   generated_at: string;
-  window: {
+  window: LogCoverage & {
     requested_minutes: number;
     requested_start_at: string;
     ended_at: string;
@@ -74,6 +97,12 @@ export interface SemanticSoakReportV1 {
   };
   outcomes: SemanticUsageAggregate["outcomes"];
   usage: SemanticUsageAggregate;
+  quality: Omit<SemanticSoakQuality, "explanation_ms"> & {
+    pass_count: number;
+    unknown_pass_count: number;
+    explanation_ms: { count: number; p50?: number; p95?: number; max?: number };
+    invalid_reasons: SemanticUsageAggregate["invalid_reasons"];
+  };
   readings: {
     phase_counts: Partial<Record<SemanticPhase, number>>;
     expression_counts: Partial<Record<SemanticExpressionCue | "abstained", number>>;
@@ -103,6 +132,7 @@ interface SemanticServiceLogEntry {
   model_calls?: number;
   cache_hits?: number;
   usage?: SemanticUsageAggregate;
+  quality?: SemanticSoakQuality;
   semantic_readings?: SemanticSoakReadingV1[];
   semantic_readings_truncated?: boolean;
   semantic_readings_omitted?: number;
@@ -163,24 +193,17 @@ export function readSemanticSoakReport(
   const now = options.now ?? new Date();
   const endedAt = now.toISOString();
   const requestedStart = new Date(now.getTime() - minutes * 60_000).toISOString();
-  const entries = readSemanticServiceLog(coordRoot);
-  const timestamped = entries.filter((entry) => validTimestamp(entry.ts));
+  const { entries: timestamped, coverage, gap } = readSemanticServiceLog(coordRoot, requestedStart);
   const passEntries = timestamped.filter(
     (entry) => entry.event === "pass" && entry.ts >= requestedStart && entry.ts <= endedAt,
   );
   const usage = passEntries.reduce(
-    (total, entry) =>
-      isSemanticUsageAggregate(entry.usage)
-        ? mergeSemanticUsageAggregates(total, entry.usage)
-        : total,
+    (total, entry) => (entry.usage ? mergeSemanticUsageAggregates(total, entry.usage) : total),
     emptySemanticUsageAggregate(),
   );
-  const readings = passEntries.flatMap((entry) =>
-    Array.isArray(entry.semantic_readings)
-      ? entry.semantic_readings
-          .filter(isSemanticSoakReading)
-          .map((reading) => ({ captured_at: entry.ts, reading }))
-      : [],
+  const readings = passEntries.flatMap(
+    (entry) =>
+      entry.semantic_readings?.map((reading) => ({ captured_at: entry.ts, reading })) ?? [],
   );
   const accepted = readings.filter(({ reading }) => reading.origin === "model-call");
   const cached = readings.filter(({ reading }) => reading.origin === "cache");
@@ -191,16 +214,19 @@ export function readSemanticSoakReport(
   const service = readSemanticServiceStatus(coordRoot);
   const availableFrom = timestamped[0]?.ts;
   const availableThrough = timestamped.at(-1)?.ts;
+  const quality = summarizeQuality(passEntries, usage);
+  const windowComplete = !gap && availableFrom !== undefined && availableFrom <= requestedStart;
   return {
     schema_version: SEMANTIC_SOAK_SCHEMA_VERSION,
     generated_at: endedAt,
     window: {
+      ...coverage,
       requested_minutes: minutes,
       requested_start_at: requestedStart,
       ended_at: endedAt,
       ...(availableFrom ? { available_from: availableFrom } : {}),
       ...(availableThrough ? { available_through: availableThrough } : {}),
-      window_complete: availableFrom !== undefined && availableFrom <= requestedStart,
+      window_complete: windowComplete,
     },
     service: { running: service.running, stale: service.stale },
     coverage: {
@@ -214,17 +240,84 @@ export function readSemanticSoakReport(
     },
     outcomes: usage.outcomes,
     usage,
+    quality,
     readings: summarizeReadings(accepted),
     stability: summarizeStability(accepted),
     limitations: [
       ...(omittedReadings > 0
         ? [`${omittedReadings} semantic readings were omitted at bounded log element boundaries.`]
         : []),
+      ...(!windowComplete
+        ? [
+            "The log covers only part of the requested window. Counts include observed records only.",
+          ]
+        : []),
+      ...(coverage.truncated
+        ? ["Older records exceeded the log scan limit of 512 KiB or 10,000 records."]
+        : []),
+      ...(coverage.malformed_records || coverage.unreadable_sources || coverage.partial_tail
+        ? ["The scan skipped unreadable log data. Valid fields from damaged records still count."]
+        : []),
+      ...(quality.unknown_pass_count
+        ? [
+            `Passes without quality data (${quality.unknown_pass_count}) contribute no incident or summary counts.`,
+          ]
+        : []),
+      ...(quality.explanation_ms.count < quality.failures_explained
+        ? [
+            `Explanation times were available for ${quality.explanation_ms.count} of ${quality.failures_explained} explanations.`,
+          ]
+        : []),
+      "Failure counts track separate events. An explanation or recovery may refer to a failure from an earlier window.",
+      "Summary counts are observations across passes. A summary can appear more than once.",
       "Expression frequency counts accepted model readings, not on-screen dwell time.",
       "Cue transitions can reflect real work changes; rapid reversals are review candidates, not proven flicker.",
       "Inference correctness requires labeled review and is not computed by this report.",
     ],
   };
+}
+
+function summarizeQuality(
+  passes: readonly SemanticServiceLogEntry[],
+  usage: SemanticUsageAggregate,
+): SemanticSoakReportV1["quality"] {
+  const result: SemanticSoakReportV1["quality"] = {
+    pass_count: 0,
+    unknown_pass_count: 0,
+    failures_observed: 0,
+    failures_explained: 0,
+    failures_recovered: 0,
+    missing_reason: 0,
+    current_summaries: 0,
+    stale_summaries: 0,
+    explanation_ms: { count: 0 },
+    invalid_reasons: usage.invalid_reasons,
+  };
+  const delays: number[] = [];
+  for (const { quality } of passes) {
+    if (!quality) {
+      result.unknown_pass_count++;
+      continue;
+    }
+    result.pass_count++;
+    result.failures_observed += quality.failures_observed;
+    result.failures_explained += quality.failures_explained;
+    result.failures_recovered += quality.failures_recovered;
+    result.missing_reason += quality.missing_reason;
+    result.current_summaries += quality.current_summaries;
+    result.stale_summaries += quality.stale_summaries;
+    for (const ms of quality.explanation_ms) delays.push(ms);
+  }
+  if (delays.length) {
+    delays.sort((a, b) => a - b);
+    result.explanation_ms = {
+      count: delays.length,
+      p50: delays[Math.ceil(delays.length * 0.5) - 1],
+      p95: delays[Math.ceil(delays.length * 0.95) - 1],
+      max: delays.at(-1),
+    };
+  }
+  return result;
 }
 
 function summarizeReadings(readings: readonly TimedReading[]): SemanticSoakReportV1["readings"] {
@@ -314,115 +407,187 @@ function summarizeStability(readings: readonly TimedReading[]): SemanticSoakRepo
   };
 }
 
-function readSemanticServiceLog(coordRoot: string): SemanticServiceLogEntry[] {
-  if (coordEnv("SHARED_LOGS") === "0") {
-    return readLegacySemanticServiceLog(coordRoot, MAX_LOG_BYTES).entries;
-  }
-  let shared: { entries: SemanticServiceLogEntry[]; bytes: number } = { entries: [], bytes: 0 };
-  try {
-    shared = readSharedSemanticServiceLog(coordRoot, MAX_LOG_BYTES, MAX_LOG_RECORDS);
-  } catch {
-    // A racing or corrupt best-effort generation yields to bounded historical fallback.
-  }
-  const remainingBytes = Math.max(0, MAX_LOG_BYTES - shared.bytes);
-  const remainingRecords = Math.max(0, MAX_LOG_RECORDS - shared.entries.length);
-  const legacy =
-    remainingBytes > 0 && remainingRecords > 0
-      ? readLegacySemanticServiceLog(coordRoot, remainingBytes, remainingRecords).entries
-      : [];
-  return mergeSemanticServiceEntries(shared.entries, legacy);
+interface LogScan {
+  bytesLeft: number;
+  recordsLeft: number;
+  coverage: LogCoverage;
+  gap: boolean;
 }
 
-function readSharedSemanticServiceLog(
-  coordRoot: string,
-  maxBytes: number,
-  maxRecords: number,
-): { entries: SemanticServiceLogEntry[]; bytes: number } {
-  const family = createStorageCatalog({ coord_root: coordRoot }).require("semantic-service-log");
-  const directory = familyLogDirectory(family);
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const manifest = readSegmentManifest(directory, family);
-    const generation = manifestGeneration(manifest);
-    const sources = [
-      ...manifest.segments.map((segment) => ({ path: join(directory, segment.file), gzip: true })),
-      { path: join(directory, "active.jsonl"), gzip: false },
-    ];
-    const entries: SemanticServiceLogEntry[] = [];
-    let bytes = 0;
-    for (const source of sources) {
-      if (!existsSync(source.path) || bytes >= maxBytes || entries.length >= maxRecords) continue;
-      let read: { body: string; bytes: number };
+function readSemanticServiceLog(coordRoot: string, requestedStart: string) {
+  const scan: LogScan = {
+    bytesLeft: MAX_LOG_BYTES,
+    recordsLeft: MAX_LOG_RECORDS,
+    coverage: {
+      truncated: false,
+      malformed_records: 0,
+      unreadable_sources: 0,
+      partial_tail: false,
+    },
+    gap: false,
+  };
+  const shared: SemanticServiceLogEntry[] = [];
+  const legacy: SemanticServiceLogEntry[] = [];
+  const legacyPath = semanticPaths(coordRoot).log;
+  const readLegacy = () => readLogSource(scan, legacy, requestedStart, legacyPath, "legacy");
+  const useShared = coordEnv("SHARED_LOGS") !== "0";
+  if (useShared) {
+    const family = createStorageCatalog({ coord_root: coordRoot }).require("semantic-service-log");
+    const directory = familyLogDirectory(family);
+    const activePath = join(directory, "active.jsonl");
+    const snapshot = () => {
       try {
-        read = readBoundedLogSource(source.path, source.gzip, maxBytes - bytes);
+        return readSegmentManifest(directory, family);
       } catch {
-        continue;
+        scan.coverage.unreadable_sources++;
+        return undefined;
       }
-      bytes += read.bytes;
-      for (const line of completeLines(read.body)) {
-        if (entries.length >= maxRecords) break;
-        try {
-          const entry = sharedRecordToEntry(parseLogRecord(line));
-          if (entry) entries.push(entry);
-        } catch {
-          // Malformed or partial best-effort records are skipped without widening the budget.
+    };
+    const manifest = snapshot();
+    // A fallback writer can be newer than an inactive shared stream. Avoid
+    // spending the whole budget on an old stream while the other is live.
+    const legacyFirst = modifiedAt(legacyPath) > modifiedAt(activePath);
+    if (legacyFirst) readLegacy();
+    readLogSource(scan, shared, requestedStart, activePath, "shared");
+    if (manifest) {
+      for (let index = manifest.segments.length - 1; index >= 0; index--) {
+        const oldest = shared.at(-1);
+        if (oldest && oldest.ts <= requestedStart) break;
+        const segment = manifest.segments[index]!;
+        // Deflate has no random access. Do not inflate a large archive to
+        // retrieve its tail or skip across the gap to older observations.
+        if (segment.bytes > scan.bytesLeft || !scan.recordsLeft) {
+          scan.coverage.truncated = true;
+          scan.gap = true;
+          break;
         }
+        readLogSource(
+          scan,
+          shared,
+          requestedStart,
+          join(directory, segment.file),
+          "shared",
+          segment,
+        );
+      }
+      const after = snapshot();
+      if (after && logManifestFingerprint(manifest) !== logManifestFingerprint(after)) {
+        // Rotation during the scan can leave a gap. Keep observed records
+        // without spending the same byte budget again on a second generation.
+        scan.coverage.unreadable_sources++;
       }
     }
-    const after = readSegmentManifest(directory, family);
-    if (manifestGeneration(after) === generation) return { entries, bytes };
+    if (!legacyFirst && (scan.bytesLeft || modifiedAt(legacyPath) >= Date.parse(requestedStart)))
+      readLegacy();
+  } else {
+    readLegacy();
   }
-  return { entries: [], bytes: 0 };
-}
-
-function readLegacySemanticServiceLog(
-  coordRoot: string,
-  maxBytes: number,
-  maxRecords = MAX_LOG_RECORDS,
-): { entries: SemanticServiceLogEntry[]; bytes: number } {
-  const path = semanticPaths(coordRoot).log;
-  if (!existsSync(path) || maxBytes <= 0 || maxRecords <= 0) return { entries: [], bytes: 0 };
-  const size = statSync(path).size;
-  if (size <= 0 || size > maxBytes) return { entries: [], bytes: 0 };
-  const body = readFileSync(path, "utf8");
-  const entries = body
-    .split("\n")
-    .filter(Boolean)
-    .flatMap((line) => {
-      try {
-        const value = JSON.parse(line) as unknown;
-        return isLogEntry(value) ? [value] : [];
-      } catch {
-        return [];
-      }
-    })
-    .slice(0, maxRecords);
-  return { entries, bytes: Buffer.byteLength(body) };
-}
-
-function sharedRecordToEntry(record: HarneryLogRecordV1): SemanticServiceLogEntry | undefined {
-  if (record.family_id !== "semantic-service-log") return undefined;
-  const usage = parseJsonField(record.fields.usage);
-  const semanticReadings = parseJsonField(record.fields.semantic_readings);
+  const { coverage } = scan;
   return {
-    ts: record.emitted_at,
-    event: record.event,
-    ...(nonNegativeInteger(record.fields.model_calls) !== undefined
-      ? { model_calls: record.fields.model_calls as number }
-      : {}),
-    ...(nonNegativeInteger(record.fields.cache_hits) !== undefined
-      ? { cache_hits: record.fields.cache_hits as number }
-      : {}),
-    ...(isSemanticUsageAggregate(usage) ? { usage } : {}),
-    ...(Array.isArray(semanticReadings)
-      ? { semantic_readings: semanticReadings.filter(isSemanticSoakReading) }
-      : {}),
-    ...(record.fields.semantic_readings_truncated === true
-      ? { semantic_readings_truncated: true }
-      : {}),
-    ...(nonNegativeInteger(record.fields.semantic_readings_omitted) !== undefined
-      ? { semantic_readings_omitted: record.fields.semantic_readings_omitted as number }
-      : {}),
+    entries: mergeSemanticServiceEntries(shared, legacy),
+    coverage,
+    gap:
+      scan.gap ||
+      coverage.partial_tail ||
+      coverage.malformed_records > 0 ||
+      coverage.unreadable_sources > 0,
   };
+}
+
+function modifiedAt(path: string): number {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  } catch {
+    // The attempted open below records an unreadable source.
+    return 0;
+  }
+}
+
+function readLogSource(
+  scan: LogScan,
+  entries: SemanticServiceLogEntry[],
+  requestedStart: string,
+  path: string,
+  format: "legacy" | "shared",
+  segment?: HarneryLogSegmentV1,
+): void {
+  const { coverage } = scan;
+  try {
+    if (!segment && !statSync(path, { throwIfNoEntry: false })) return;
+    if (!scan.bytesLeft || !scan.recordsLeft) {
+      coverage.truncated = true;
+      scan.gap = true;
+      return;
+    }
+    const { body, truncated } = readBoundedLogSource(path, scan, segment);
+    const first = entries.length;
+    const lines = body.split("\n");
+    if (lines.pop()) coverage.partial_tail = true;
+    // The byte boundary may bisect a character or a record.
+    if (truncated) lines.shift();
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i]!;
+      if (!line) continue;
+      if (!scan.recordsLeft) {
+        coverage.truncated = true;
+        scan.gap ||= entries.length === first || entries.at(-1)!.ts > requestedStart;
+        return;
+      }
+      scan.recordsLeft--;
+      try {
+        entries.push(parseServiceEntry(line, format, coverage));
+      } catch {
+        coverage.malformed_records++;
+      }
+    }
+    if (truncated) {
+      coverage.truncated = true;
+      scan.gap ||= entries.length === first || entries.at(-1)!.ts > requestedStart;
+    }
+  } catch {
+    coverage.unreadable_sources++;
+  }
+}
+
+function parseServiceEntry(
+  line: string,
+  format: "legacy" | "shared",
+  coverage: LogCoverage,
+): SemanticServiceLogEntry {
+  const record = format === "shared" ? parseLogRecord(line) : undefined;
+  if (record && record.family_id !== "semantic-service-log")
+    throw new Error("Unexpected log family");
+  const fields = objectValue(record ? record.fields : JSON.parse(line));
+  const ts = record ? record.emitted_at : fields?.ts;
+  const event = record ? record.event : fields?.event;
+  if (!fields || !validTimestamp(ts) || typeof event !== "string")
+    throw new Error("Invalid service record");
+  const usage = parseJsonField(fields.usage);
+  const quality = parseJsonField(fields.quality);
+  const readings = parseJsonField(fields.semantic_readings);
+  const validReadings = Array.isArray(readings)
+    ? readings.filter(isSemanticSoakReading)
+    : undefined;
+  const entry: SemanticServiceLogEntry = {
+    ts: new Date(ts).toISOString(),
+    event,
+    model_calls: nonNegativeInteger(fields.model_calls),
+    cache_hits: nonNegativeInteger(fields.cache_hits),
+    usage: isSemanticUsageAggregate(usage) ? usage : undefined,
+    quality: isSemanticSoakQuality(quality) ? quality : undefined,
+    semantic_readings: validReadings,
+    semantic_readings_truncated: fields.semantic_readings_truncated === true,
+    semantic_readings_omitted: nonNegativeInteger(fields.semantic_readings_omitted),
+  };
+  if (
+    (fields.usage !== undefined && !entry.usage) ||
+    (fields.quality !== undefined && !entry.quality) ||
+    (fields.semantic_readings !== undefined &&
+      (!Array.isArray(readings) || readings.length !== validReadings?.length))
+  ) {
+    coverage.malformed_records++;
+  }
+  return entry;
 }
 
 function mergeSemanticServiceEntries(
@@ -452,6 +617,7 @@ function logEntryIdentity(entry: SemanticServiceLogEntry): string {
         entry.model_calls ?? null,
         entry.cache_hits ?? null,
         entry.usage ?? null,
+        entry.quality ?? null,
         entry.semantic_readings ?? null,
         entry.semantic_readings_truncated ?? false,
         entry.semantic_readings_omitted ?? 0,
@@ -462,34 +628,37 @@ function logEntryIdentity(entry: SemanticServiceLogEntry): string {
 
 function readBoundedLogSource(
   path: string,
-  gzip: boolean,
-  maxBytes: number,
-): { body: string; bytes: number } {
-  if (maxBytes <= 0) return { body: "", bytes: 0 };
-  const size = statSync(path).size;
-  if (size <= 0) return { body: "", bytes: 0 };
-  if (gzip) {
-    if (size > maxBytes) return { body: "", bytes: maxBytes };
-    try {
-      const body = gunzipSync(readFileSync(path), { maxOutputLength: maxBytes });
-      return { body: body.toString("utf8"), bytes: body.byteLength };
-    } catch {
-      return { body: "", bytes: maxBytes };
-    }
-  }
-  const buffer = Buffer.allocUnsafe(Math.min(size, maxBytes));
+  scan: LogScan,
+  segment?: HarneryLogSegmentV1,
+): { body: string; truncated: boolean } {
   const descriptor = openSync(path, "r");
   try {
-    const bytes = readSync(descriptor, buffer, 0, buffer.byteLength, 0);
-    return { body: buffer.subarray(0, bytes).toString("utf8"), bytes };
+    const stat = fstatSync(descriptor);
+    if (!stat.isFile()) throw new Error("Expected a log file");
+    const size = Math.min(stat.size, scan.bytesLeft);
+    if (segment && stat.size > size) throw new Error("Compressed segment exceeds the scan budget");
+    // Charge both compressed input and inflation against the same upper
+    // bound, including on short reads, corrupt gzip or a digest mismatch.
+    scan.bytesLeft -= Math.max(size, segment?.bytes ?? 0);
+    const buffer = Buffer.allocUnsafe(size);
+    let offset = 0;
+    while (offset < size) {
+      const count = readSync(descriptor, buffer, offset, size - offset, stat.size - size + offset);
+      if (!count) throw new Error("Short log read");
+      offset += count;
+    }
+    if (!segment) return { body: buffer.toString("utf8"), truncated: size < stat.size };
+    const body = gunzipSync(buffer, { maxOutputLength: segment.bytes });
+    if (
+      body.length !== segment.bytes ||
+      createHash("sha256").update(body).digest("hex") !== segment.sha256
+    ) {
+      throw new Error("Invalid log segment");
+    }
+    return { body: body.toString("utf8"), truncated: false };
   } finally {
     closeSync(descriptor);
   }
-}
-
-function completeLines(body: string): string[] {
-  const lastNewline = body.lastIndexOf("\n");
-  return lastNewline < 0 ? [] : body.slice(0, lastNewline).split("\n").filter(Boolean);
 }
 
 function parseJsonField(value: unknown): unknown {
@@ -499,16 +668,6 @@ function parseJsonField(value: unknown): unknown {
   } catch {
     return undefined;
   }
-}
-
-function manifestGeneration(manifest: {
-  next_sequence: number;
-  segments: readonly { file: string; sha256: string }[];
-}): string {
-  return JSON.stringify([
-    manifest.next_sequence,
-    manifest.segments.map((segment) => [segment.file, segment.sha256]),
-  ]);
 }
 
 function stableJson(value: unknown): string {
@@ -541,10 +700,21 @@ function positiveMinutes(value: number): number {
   return value;
 }
 
-function isLogEntry(value: unknown): value is SemanticServiceLogEntry {
-  if (!objectValue(value)) return false;
-  const row = value as Record<string, unknown>;
-  return typeof row.ts === "string" && typeof row.event === "string";
+function isSemanticSoakQuality(value: unknown): value is SemanticSoakQuality {
+  const row = objectValue(value);
+  return (
+    !!row &&
+    nonNegativeInteger(row.failures_observed) !== undefined &&
+    nonNegativeInteger(row.failures_explained) !== undefined &&
+    nonNegativeInteger(row.failures_recovered) !== undefined &&
+    nonNegativeInteger(row.missing_reason) !== undefined &&
+    (row.missing_reason as number) <= (row.failures_observed as number) &&
+    nonNegativeInteger(row.current_summaries) !== undefined &&
+    nonNegativeInteger(row.stale_summaries) !== undefined &&
+    Array.isArray(row.explanation_ms) &&
+    row.explanation_ms.length <= (row.failures_explained as number) &&
+    row.explanation_ms.every((value) => nonNegativeInteger(value) !== undefined)
+  );
 }
 
 function isSemanticUsageAggregate(value: unknown): value is SemanticUsageAggregate {
@@ -554,6 +724,7 @@ function isSemanticUsageAggregate(value: unknown): value is SemanticUsageAggrega
     nonNegativeInteger(row.call_count) !== undefined &&
     nonNegativeInteger(row.unreported_calls) !== undefined &&
     isUsageOutcomes(row.outcomes) &&
+    (row.invalid_reasons === undefined || isInvalidReasons(row.invalid_reasons)) &&
     isTokenTotals(row.native_tokens) &&
     isTokenTotals(row.estimated_tokens) &&
     Array.isArray(row.breakdowns) &&
@@ -583,8 +754,20 @@ function isUsageOutcomes(value: unknown): boolean {
   const row = objectValue(value);
   return (
     !!row &&
+    Object.keys(row).length === 4 &&
     ["accepted", "invalid", "unavailable", "deferred"].every(
       (key) => nonNegativeInteger(row[key]) !== undefined,
+    )
+  );
+}
+
+function isInvalidReasons(value: unknown): boolean {
+  const row = objectValue(value);
+  return (
+    !!row &&
+    Object.entries(row).every(
+      ([key, count]) =>
+        member(SEMANTIC_INVALID_REASON_CODES, key) && nonNegativeInteger(count) !== undefined,
     )
   );
 }
@@ -609,12 +792,37 @@ function isUsageBreakdown(value: unknown): boolean {
   const row = objectValue(value);
   return (
     !!row &&
+    // The usage merger copies whole breakdowns. Keep unexpected fields and
+    // free-form rejection details out of the exported report.
+    Object.keys(row).every((key) =>
+      [
+        "harness",
+        "configured_model",
+        "resolved_model_id",
+        "model_attestation",
+        "call_count",
+        "unreported_calls",
+        "outcomes",
+        "native_tokens",
+        "estimated_tokens",
+        "invalid_reasons",
+      ].includes(key),
+    ) &&
+    (row.harness === undefined || member(SEMANTIC_HARNESSES, row.harness)) &&
+    (row.configured_model === undefined ||
+      member(SEMANTIC_CONFIGURED_MODELS, row.configured_model)) &&
+    (row.resolved_model_id === undefined ||
+      (typeof row.resolved_model_id === "string" &&
+        /^[a-zA-Z0-9][a-zA-Z0-9./:+@_-]{0,159}$/.test(row.resolved_model_id))) &&
+    (row.model_attestation === undefined ||
+      row.model_attestation === "verified" ||
+      row.model_attestation === "requested-only") &&
     nonNegativeInteger(row.call_count) !== undefined &&
     nonNegativeInteger(row.unreported_calls) !== undefined &&
     isUsageOutcomes(row.outcomes) &&
     isTokenTotals(row.native_tokens) &&
     isTokenTotals(row.estimated_tokens) &&
-    !!objectValue(row.invalid_reasons)
+    isInvalidReasons(row.invalid_reasons)
   );
 }
 

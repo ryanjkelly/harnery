@@ -169,6 +169,75 @@ describe("event ledger V3 hook producer", () => {
     ).toBeNull();
   });
 
+  test("classifies shell misses conservatively and never repeats a diagnostic", () => {
+    const failure = (command: string, error: unknown, extra: Partial<ParsedPayload> = {}) => {
+      const spanId = spanIdV3();
+      const event = normalizeHookEventV3(
+        "post-tool-use-failure",
+        parsed({
+          tool_name: "Bash",
+          tool_use_id: "native-tool-call",
+          tool_input: { command },
+          ...extra,
+          raw: { error, ...extra.raw },
+        }),
+        { ...producerContext(), span_id: spanId, terminal_span: terminalSpan(spanId) },
+      );
+      if (event?.event_type !== "tool.completed") throw new Error("Missing tool completion");
+      expect(event.payload.outcome).toBe("failed");
+      expect(JSON.stringify(event)).not.toContain("private-token");
+      return event.payload.error;
+    };
+    const miss = { class: "search_no_match", code: "exit_1" };
+    const unknown = { class: "adapter_tool_failure" };
+    for (const command of [
+      "rg private-token",
+      "# intent: find\ngrep -q private-token",
+      "git grep x",
+    ]) {
+      expect(failure(command, "Exit code 1")).toEqual(miss);
+    }
+    for (const command of [
+      "toolkit search private-token",
+      "rg x | false",
+      "rg x && false",
+      "rg x; false",
+      "rg x\nfalse",
+      "rg x 2>/dev/null",
+      "rg $(false)",
+      "rg `false`",
+    ]) {
+      expect(failure(command, "Exit code 1")).toEqual(unknown);
+    }
+    expect(failure("rg x", "Exit code 1\nprivate-token")).toEqual(unknown);
+    expect(failure("rg x", "Exit code 2")).toEqual(unknown);
+    expect(failure("rg x", undefined, { raw: { exit_code: 1 } })).toEqual(miss);
+    expect(failure("rg x", undefined, { raw: { exitCode: 1, stderr: "private-token" } })).toEqual(
+      unknown,
+    );
+    expect(failure("rg x", "Exit code 1", { raw: { exit_code: 2 } })).toEqual(unknown);
+    expect(failure("rg x", "Exit code 1", { tool_response: { stderr: "private-token" } })).toEqual(
+      unknown,
+    );
+    expect(failure("rg x", "Exit code 1", { tool_name: "Read" })).toEqual(unknown);
+    expect(failure("rg x", { code: "private-token" })).toEqual(unknown);
+    expect(failure("rg x", { code: "EACCES", message: "private-token" })).toEqual({
+      class: "permission_denied",
+    });
+    expect(
+      failure("rg x", undefined, {
+        tool_response: { error: { code: "ENOENT", path: "private-token" } },
+      }),
+    ).toEqual({
+      class: "file_not_found",
+    });
+    expect(
+      failure("private-token", "Exit code 127\nbash: private-token: command not found"),
+    ).toEqual({
+      class: "command_not_found",
+    });
+  });
+
   test("records unavailable session-name evidence without claiming observed absence", () => {
     const event = normalizeHookEventV3("stop", parsed({ session_id: "native-session" }), {
       ...producerContext(),

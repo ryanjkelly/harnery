@@ -1,12 +1,13 @@
 import { Value } from "@sinclair/typebox/value";
 import { sha256V3 } from "../events/v3/canonical.ts";
+import { COMMAND_ERROR_LABELS } from "../events/v3/live-observation.ts";
 import {
   SEMANTIC_INVALID_REASON_CODES,
   SEMANTIC_READ_MODEL_SCHEMA_VERSION,
   SEMANTIC_TAGS,
   type SemanticAgentReadModelV2,
   SemanticAgentReadModelV2Schema,
-  type SemanticEvidenceKind,
+  type SemanticEvidenceObservationV1,
   type SemanticEvidenceV1,
   type SemanticField,
   type SemanticInvalidReasonCode,
@@ -15,6 +16,7 @@ import {
   SemanticModelReplyV2Schema,
   SemanticReaderReplySchema,
 } from "./contract.ts";
+import { citedIncidentExplanation } from "./incident-explanation.ts";
 
 export interface SemanticValidationSuccess<T> {
   ok: true;
@@ -47,15 +49,62 @@ const FORBIDDEN_CLAIM_PATTERNS: Array<[RegExp, string]> = [
   [/\b(?:excellent|great|poor|bad)\s+(?:quality|work)\b/i, "quality"],
 ];
 
-const RESULT_KINDS = new Set<SemanticEvidenceKind>(["progress", "artifact", "action", "terminal"]);
-const ATTENTION_KINDS = new Set<SemanticEvidenceKind>([
-  "wait",
-  "lifecycle",
-  "error",
-  "claim-conflict",
-]);
 const COMPLETION_LANGUAGE =
   /\b(?:complete|completed|done|finished|shipped|passed|succeeded|deployed|published)\b/i;
+const FAILURE_LANGUAGE =
+  /\b(?:errors?|failed|failures?|denied|timed out|timeout|malfunctioned|crashed)\b/i;
+const RECOVERY_LANGUAGE =
+  /\b(?:recovered|resolved|fixed|successful retry|retry (?:succeeded|passed|worked)|(?:passed|worked|succeeded) (?:on|after) (?:a |the )?retry)\b/i;
+const DIAGNOSES = Object.values(COMMAND_ERROR_LABELS)
+  .filter((label) => label !== COMMAND_ERROR_LABELS.search_no_match)
+  .map((label) => label.toLowerCase());
+
+type IncidentState = "unresolved" | "recovered";
+
+/** An unresolved issue takes precedence. A lifecycle resume is never a successful retry. */
+export function semanticIncident(
+  evidence: SemanticEvidenceV1,
+  state?: IncidentState,
+):
+  | {
+      failure: SemanticEvidenceObservationV1;
+      recovery?: SemanticEvidenceObservationV1;
+    }
+  | undefined {
+  if (state !== "recovered") {
+    const failure =
+      evidence.attention?.kind === "error" && evidence.attention.outcome !== "recovered"
+        ? evidence.attention
+        : evidence.recent.find((item) => item.kind === "error" && item.outcome !== "recovered");
+    if (failure) return { failure };
+    if (state === "unresolved") return;
+  }
+  const failure = evidence.recent.find(
+    (item) => item.kind === "error" && item.outcome === "recovered",
+  );
+  const recovery = evidence.recent.find(
+    (item) => item.kind === "recovery" && item.outcome === "retry_succeeded",
+  );
+  if (failure && recovery) return { failure, recovery };
+  return undefined;
+}
+
+export function hasSpecificIncidentReason(
+  evidence: SemanticEvidenceV1,
+  state?: IncidentState,
+): boolean {
+  const label = semanticIncident(evidence, state)?.failure.label;
+  return Boolean(label && !/^(?:Command|Tool) failed(?: \(exit -?\d+\))?$/i.test(label));
+}
+
+export function hasCitedIncidentExplanation(
+  evidence: SemanticEvidenceV1,
+  meaning?: SemanticMeaningV2,
+  state?: IncidentState,
+): boolean {
+  const incident = semanticIncident(evidence, state);
+  return Boolean(incident && citedIncidentExplanation(incident, meaning));
+}
 
 export function semanticPrivacyIssue(value: string): string | undefined {
   for (const [pattern, issue] of PRIVATE_TEXT_PATTERNS) {
@@ -143,7 +192,24 @@ export function validateSemanticModelReply(
   if (reply.evidence_digest !== evidence.evidence_digest) issues.push("evidence_digest_mismatch");
 
   const knownIds = new Set(evidence.evidence_event_ids);
-  const kindById = evidenceKindByEventId(evidence);
+  const unresolved = semanticIncident(evidence, "unresolved");
+  const recovered = semanticIncident(evidence, "recovered");
+  const results = new Set<string>();
+  const blockers = new Set(evidence.waits.map((wait) => wait.event_id));
+  if (evidence.lifecycle?.state === "blocked") blockers.add(evidence.lifecycle.event_id);
+  const attention = new Set(blockers);
+  if (unresolved) attention.add(unresolved.failure.event_id);
+  if (recovered?.recovery) results.add(recovered.recovery.event_id);
+  for (const item of evidence.recent) {
+    if (item.kind === "claim-conflict") attention.add(item.event_id);
+    if (
+      item.kind === "progress" ||
+      item.kind === "artifact" ||
+      (item.kind === "terminal" && item.outcome !== "failed") ||
+      (item.kind === "action" && item.outcome === "succeeded")
+    )
+      results.add(item.event_id);
+  }
   for (const [name, field] of meaningFields(reply.meaning)) {
     if (name === "tags" && Array.isArray(field.value) && field.value.length === 0) {
       if (field.evidence_event_ids.length !== 0) issues.push("empty_tags_must_not_cite");
@@ -163,36 +229,76 @@ export function validateSemanticModelReply(
     if (name === "expression_cue" && field.confidence === "high") {
       issues.push("expression_cue:confidence_must_be_medium_or_low");
     }
+    const cites = (id?: string) => id !== undefined && field.evidence_event_ids.includes(id);
+    const citesResult = field.evidence_event_ids.some((id) => results.has(id));
+    const citesRetry = cites(recovered?.failure.event_id) && cites(recovered?.recovery?.event_id);
+    if (
+      ((name === "phase" && field.value === "recovering") ||
+        (name === "tags" && Array.isArray(field.value) && field.value.includes("recovery"))) &&
+      !citesRetry &&
+      !cites(unresolved?.failure.event_id)
+    ) {
+      issues.push(`${name}:unsupported_recovery_language`);
+    }
+    if (name === "recent_result" && !citesResult)
+      issues.push("recent_result:unsupported_evidence_kind");
+    if (
+      name === "attention" &&
+      (!field.evidence_event_ids.some((id) => attention.has(id)) ||
+        cites(recovered?.failure.event_id))
+    ) {
+      issues.push("attention:unsupported_evidence_kind");
+    }
     if (typeof field.value === "string") {
       const privacyIssue = semanticPrivacyIssue(field.value);
       if (privacyIssue) issues.push(`${name}:privacy_${privacyIssue}`);
       for (const [pattern, issue] of FORBIDDEN_CLAIM_PATTERNS) {
         if (pattern.test(field.value)) issues.push(`${name}:${issue}`);
       }
-      if (/\bblocked\b/i.test(field.value) && name !== "attention") {
+      const text = field.value.toLowerCase();
+      const failures = [unresolved, recovered]
+        .filter((incident) => cites(incident?.failure.event_id))
+        .map((incident) => incident?.failure.label?.toLowerCase() ?? "");
+      const claimsUnrecordedDiagnosis = DIAGNOSES.some(
+        (reason) => text.includes(reason) && !failures.some((label) => label.includes(reason)),
+      );
+      const wrongExit = [...text.matchAll(/\bexit(?: code)? (-?\d+)\b/g)].some(
+        ([, code]) =>
+          !failures.some((label) => label.includes(`(exit ${code})`)) &&
+          !evidence.recent.some(
+            (item) =>
+              item.outcome === "no_match" &&
+              cites(item.event_id) &&
+              item.label?.includes(`(exit ${code})`),
+          ),
+      );
+      if (
+        (FAILURE_LANGUAGE.test(text) && !failures.length) ||
+        claimsUnrecordedDiagnosis ||
+        wrongExit
+      ) {
+        issues.push(`${name}:unsupported_error_language`);
+      }
+      if (RECOVERY_LANGUAGE.test(text) && !citesRetry) {
+        issues.push(`${name}:unsupported_recovery_language`);
+      }
+      // A quoted diagnostic can describe a blocked page check, not blocked work.
+      const prose = failures.reduce(
+        (value, label) => (label ? value.replace(label, "") : value),
+        text,
+      );
+      if (
+        /\bblocked\b/i.test(prose) &&
+        (name !== "attention" || !field.evidence_event_ids.some((id) => blockers.has(id)))
+      ) {
         issues.push(`${name}:unsupported_blocker_language`);
       }
-      if (
-        COMPLETION_LANGUAGE.test(field.value) &&
-        !citationsSupport(field, kindById, RESULT_KINDS)
-      ) {
+      if (COMPLETION_LANGUAGE.test(text) && !citesResult) {
         issues.push(`${name}:unsupported_completion_language`);
       }
     }
   }
 
-  if (
-    reply.meaning.recent_result &&
-    !citationsSupport(reply.meaning.recent_result, kindById, RESULT_KINDS)
-  ) {
-    issues.push("recent_result:unsupported_evidence_kind");
-  }
-  if (
-    reply.meaning.attention &&
-    !citationsSupport(reply.meaning.attention, kindById, ATTENTION_KINDS)
-  ) {
-    issues.push("attention:unsupported_evidence_kind");
-  }
   if (reply.meaning.tags) {
     for (const tag of reply.meaning.tags.value) {
       if (!(SEMANTIC_TAGS as readonly string[]).includes(tag)) issues.push("tags:unsupported_tag");
@@ -262,27 +368,4 @@ function meaningFields(meaning: SemanticMeaningV2): Array<[string, SemanticField
   return (Object.entries(meaning) as Array<[string, SemanticField<unknown>]>).filter(([, value]) =>
     Boolean(value && typeof value === "object" && Array.isArray(value.evidence_event_ids)),
   );
-}
-
-function evidenceKindByEventId(evidence: SemanticEvidenceV1): Map<string, SemanticEvidenceKind> {
-  const map = new Map<string, SemanticEvidenceKind>();
-  if (evidence.task) map.set(evidence.task.event_id, "task");
-  if (evidence.lifecycle) map.set(evidence.lifecycle.event_id, "lifecycle");
-  if (evidence.intent) map.set(evidence.intent.event_id, "intent");
-  if (evidence.operation) map.set(evidence.operation.event_id, "operation");
-  for (const wait of evidence.waits) map.set(wait.event_id, "wait");
-  for (const recent of evidence.recent) map.set(recent.event_id, recent.kind);
-  if (evidence.attention) map.set(evidence.attention.event_id, evidence.attention.kind);
-  return map;
-}
-
-function citationsSupport(
-  field: SemanticField<unknown>,
-  kindById: Map<string, SemanticEvidenceKind>,
-  allowed: Set<SemanticEvidenceKind>,
-): boolean {
-  return field.evidence_event_ids.some((eventId) => {
-    const kind = kindById.get(eventId);
-    return kind !== undefined && allowed.has(kind);
-  });
 }

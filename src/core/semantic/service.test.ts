@@ -257,6 +257,15 @@ describe("semantic service", () => {
           evidence_by_harness: { "claude-code": 0, codex: 1, cursor: 0, antigravity: 0 },
           model_calls: 1,
           cache_hits: 0,
+          quality: {
+            failures_observed: 1,
+            failures_explained: 1,
+            missing_reason: 0,
+            failures_recovered: 0,
+            explanation_ms: [12600],
+            current_summaries: 1,
+            stale_summaries: 0,
+          },
           outcomes: [
             {
               generation_id: "gen_01922e33-7abc-7def-8abc-0123456789ab",
@@ -310,6 +319,11 @@ describe("semantic service", () => {
       .map((line) => JSON.parse(line) as { event: string; fields: Record<string, unknown> })
       .find((record) => record.event === "pass");
     expect(pass).toBeDefined();
+    expect(JSON.parse(String(pass?.fields.quality))).toMatchObject({
+      failures_observed: 1,
+      failures_explained: 1,
+      explanation_ms: [12600],
+    });
     expect(JSON.parse(String(pass?.fields.harness_metrics))).toMatchObject({
       codex: {
         evidence_count: 1,
@@ -343,6 +357,18 @@ describe("semantic service", () => {
       prompt_contract_version: 5,
       adapter_resolutions: {},
       pending: [],
+      incidents: [
+        { event_id: "evt_old", observed_ms: Date.now() - 3_601_000, specific: true },
+        {
+          event_id: "evt_ready",
+          observed_ms: Date.now() - 5000,
+          specific: true,
+          cited: true,
+          explanation_ms: 3200,
+          recovered: true,
+        },
+        { event_id: "evt_unknown", observed_ms: Date.now() - 4000, specific: false },
+      ],
       call_history: [
         {
           generation_id: "gen_01922e33-7abc-7def-8abc-0123456789ab",
@@ -391,6 +417,15 @@ describe("semantic service", () => {
     writeStatus("after-restart", 0);
     const after = readSemanticServiceStatus(root);
 
+    expect(after.rolling_quality).toEqual(before.rolling_quality);
+    expect(after.rolling_quality).toMatchObject({
+      failures_observed: 2,
+      failures_explained: 1,
+      failures_recovered: 1,
+      missing_reason: 1,
+      median_ms: 3200,
+    });
+    expect(JSON.stringify(after.rolling_quality)).not.toContain("evt_");
     expect(before.rolling_calls).toMatchObject({
       used: 2,
       limit: 60,

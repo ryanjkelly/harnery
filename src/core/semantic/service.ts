@@ -572,9 +572,26 @@ export async function runSemanticServiceDaemon(
             deferred: report.outcomes.filter((outcome) => outcome.action === "deferred").length,
             harness_metrics: semanticHarnessMetrics(report),
             usage: aggregateSemanticUsage(report.outcomes),
+            ...(report.quality
+              ? {
+                  // Shared log fields have a 4 KiB limit. Preserve the counters
+                  // even on an exceptionally large manual cache replay.
+                  quality: {
+                    ...report.quality,
+                    explanation_ms: report.quality.explanation_ms.slice(0, 128),
+                  },
+                }
+              : {}),
             semantic_readings: semanticSoakReadings(coordRoot, report.outcomes),
           };
-          if (report.model_calls > 0 || report.cache_hits > 0 || logEntry.unavailable > 0) {
+          if (
+            report.model_calls > 0 ||
+            report.cache_hits > 0 ||
+            logEntry.unavailable > 0 ||
+            report.quality?.failures_observed ||
+            report.quality?.failures_explained ||
+            report.quality?.failures_recovered
+          ) {
             appendSemanticServiceDiagnostic(coordRoot, logEntry);
           }
         }

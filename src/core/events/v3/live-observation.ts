@@ -40,12 +40,23 @@ export type LiveCoordinationObservationV3 =
 
 /** Closed vocabulary shared by emitters, the semantic reader and the dashboard.
  * A syntactically valid ledger token alone isn't safe to repeat to a reader. */
-const COMMAND_ERROR_LABELS = {
+export const COMMAND_ERROR_LABELS = Object.freeze({
   unknown_option: "Unknown option",
   unknown_command: "Unknown command",
   missing_argument: "Required argument missing",
   missing_option: "Required option missing",
   invalid_argument: "Invalid argument",
+  search_no_match: "Search found no matches",
+  search_failed: "Search failed",
+  command_not_found: "Command not found",
+  file_not_found: "File or directory not found",
+  resource_not_found: "Requested resource not found",
+  permission_denied: "Permission denied",
+  authentication_required: "Authentication required",
+  rate_limited: "Request rate limit reached",
+  request_timeout: "Request timed out",
+  connection_refused: "Connection refused",
+  http_error: "HTTP request failed",
   page_content_mismatch: "Expected text missing from page",
   page_status_mismatch: "Unexpected HTTP status",
   page_destination_mismatch: "Unexpected page destination",
@@ -56,7 +67,7 @@ const COMMAND_ERROR_LABELS = {
   page_transport_error: "Page request failed",
   page_redirect_limit: "Too many page redirects",
   page_document_redirect: "Page redirected before verification",
-} as const;
+} as const);
 
 export type CommandErrorClass = keyof typeof COMMAND_ERROR_LABELS;
 
@@ -66,4 +77,9 @@ export function isCommandErrorClass(value: unknown): value is CommandErrorClass 
 
 export function commandErrorLabel(value: unknown): string | undefined {
   return isCommandErrorClass(value) ? COMMAND_ERROR_LABELS[value] : undefined;
+}
+
+/** Exit 1 alone is also used for genuine errors, including failed searches. */
+export function isBenignCommandMiss(errorClass: unknown, exitCode: unknown): boolean {
+  return errorClass === "search_no_match" && exitCode === 1;
 }

@@ -793,3 +793,137 @@ test("the live reader pauses between sessions so later events can change the que
     removeDir(root);
   }
 });
+
+function failingEvidence(label = "Unknown option (exit 1)"): SemanticEvidenceV1 {
+  const source = evidence();
+  const failure = {
+    kind: "error" as const,
+    event_id: EVENT_TWO,
+    observed_at: NOW,
+    label,
+    outcome: "unresolved",
+  };
+  return { ...source, attention: failure, recent: [failure] };
+}
+
+test("counts the first cited reason at completion once, even through cache replay, and releases the priority slot", async () => {
+  const root = fixtureRoot();
+  try {
+    const source = failingEvidence();
+    const output = reply(source);
+    output.meaning.summary.value = "Unknown option (exit 1)";
+    let ms = Date.parse(NOW) + 3_000;
+    const adapters = fakeAdapters(source, { count: 0 }, output);
+    const invoke = adapters.codex.invoke;
+    adapters.codex.invoke = async (...args) => {
+      ms += 8_000;
+      return invoke(...args);
+    };
+    const input = { coordRoot: root, evidence: [source], adapters, now: () => new Date(ms) };
+    const first = await runSemanticOnce(input);
+    expect(first.outcomes[0]?.action).toBe("accepted");
+    expect(first.quality).toMatchObject({
+      failures_observed: 1,
+      failures_explained: 1,
+      missing_reason: 0,
+      explanation_ms: [11000],
+      current_summaries: 1,
+    });
+    expect((await runSemanticOnce(input)).quality).toMatchObject({
+      failures_observed: 0,
+      failures_explained: 0,
+      explanation_ms: [],
+    });
+    rmSync(join(semanticPaths(root).agents, `${GENERATION}.json`));
+    expect(await runSemanticOnce(input)).toMatchObject({
+      cache_hits: 1,
+      model_calls: 0,
+      quality: { failures_observed: 0, failures_explained: 0 },
+    });
+    const busy = { ...source, evidence_digest: evidence("b").evidence_digest };
+    await runSemanticOnce({ ...input, evidence: [busy] });
+    expect(readSemanticManifest(root)?.pending[0]?.band).toBe(2);
+    const retry = {
+      kind: "recovery" as const,
+      event_id: EVENT_ONE,
+      observed_at: new Date(ms).toISOString(),
+      outcome: "retry_succeeded",
+      label: "Retry succeeded",
+    };
+    const recovered = {
+      ...busy,
+      attention: undefined,
+      source: { ...busy.source, observed_through_ts: retry.observed_at },
+      recent: [{ ...source.attention!, outcome: "recovered" }, retry],
+      evidence_digest: evidence("c").evidence_digest,
+    };
+    const result = await runSemanticOnce({ ...input, evidence: [recovered] });
+    expect(result.quality).toMatchObject({
+      failures_observed: 0,
+      failures_explained: 0,
+      failures_recovered: 1,
+      stale_summaries: 1,
+    });
+    expect(
+      (await runSemanticOnce({ ...input, evidence: [recovered] })).quality?.failures_recovered,
+    ).toBe(0);
+    expect(JSON.stringify(readSemanticManifest(root)?.incidents)).not.toContain("Unknown option");
+  } finally {
+    removeDir(root);
+  }
+});
+
+test("a generic exit code, an unrelated accepted summary and a rejected claim are not diagnoses", async () => {
+  for (const mode of ["generic", "unrelated", "rejected"]) {
+    const root = fixtureRoot();
+    try {
+      const source =
+        mode === "generic" ? failingEvidence("Command failed (exit 1)") : failingEvidence();
+      const output = reply(source);
+      if (mode === "generic") output.meaning.summary.value = "Command failed (exit 1)";
+      if (mode === "rejected")
+        output.meaning.summary.value = "Unknown option (exit 1). Deployment completed.";
+      const result = await runSemanticOnce({
+        coordRoot: root,
+        evidence: [source],
+        adapters: fakeAdapters(source, { count: 0 }, output),
+        now: () => new Date(NOW),
+      });
+      expect(result.outcomes[0]?.action).toBe(mode === "rejected" ? "invalid" : "accepted");
+      expect(result.quality).toMatchObject({
+        failures_observed: 1,
+        failures_explained: 0,
+        missing_reason: mode === "generic" ? 1 : 0,
+        explanation_ms: [],
+      });
+      if (mode === "rejected")
+        expect(result.outcomes[0]?.invalid_reason_codes).toContain("unsupported_claim");
+    } finally {
+      removeDir(root);
+    }
+  }
+});
+
+test("a rejected diagnosis gets one paced retry before quiet evidence expires", async () => {
+  const root = fixtureRoot();
+  try {
+    const source = failingEvidence();
+    const adapters = fakeAdapters(source, { count: 0 }, {});
+    const run = (age: number) =>
+      runSemanticOnce({
+        coordRoot: root,
+        evidence: [source],
+        adapters,
+        now: () => new Date(Date.parse(NOW) + age),
+      });
+    expect((await run(0)).model_calls).toBe(1);
+    expect(readSemanticManifest(root)?.pending).toHaveLength(1);
+    expect((await run(119999)).model_calls).toBe(0);
+    expect((await run(120000)).model_calls).toBe(1);
+    expect(readSemanticManifest(root)?.pending).toHaveLength(0);
+    expect((await run(240000)).model_calls).toBe(0);
+    expect((await run(300000)).model_calls).toBe(0);
+  } finally {
+    removeDir(root);
+  }
+});

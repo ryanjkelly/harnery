@@ -2,6 +2,7 @@ import { buildEventV3 } from "../builder.ts";
 import { type FingerprintContextV3, fingerprintV3, normalizeNativeIdV3 } from "../canonical.ts";
 import type { EventV3, SpanSummaryV3 } from "../contract.ts";
 import { eventIdV3 } from "../ids.ts";
+import { isBenignCommandMiss, isCommandErrorClass } from "../live-observation.ts";
 
 export type CommandSignalV3 = "command.started" | "command.output_observed" | "command.completed";
 
@@ -154,6 +155,7 @@ export function normalizeCommandEventV3(
     case "command.completed": {
       if (!context.terminal_span) return null;
       const outcome = observation.outcome ?? outcomeFromExit(observation.exit_code);
+      const errorClass = observation.error_class;
       return buildEventV3("command.completed", {
         ...common,
         payload: {
@@ -164,8 +166,12 @@ export function normalizeCommandEventV3(
             : {}),
           duration_ms: context.terminal_span.duration_ms,
           span: context.terminal_span,
-          ...(observation.error_class
-            ? { error_class: safeToken(observation.error_class, "command_error") }
+          ...(outcome === "failed" &&
+          observation.exit_code !== 0 &&
+          isCommandErrorClass(errorClass) &&
+          (errorClass !== "search_no_match" ||
+            isBenignCommandMiss(errorClass, observation.exit_code))
+            ? { error_class: errorClass }
             : {}),
         },
       }) as EventV3;

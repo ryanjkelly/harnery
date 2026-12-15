@@ -153,6 +153,7 @@ export {
   SEMANTIC_SOAK_DEFAULT_MINUTES,
   SEMANTIC_SOAK_REVERSAL_WINDOW_MS,
   SEMANTIC_SOAK_SCHEMA_VERSION,
+  type SemanticSoakQuality,
   type SemanticSoakReadingV1,
   type SemanticSoakReportV1,
   semanticSoakReadings,

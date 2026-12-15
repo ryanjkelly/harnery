@@ -36,6 +36,7 @@ import { loadOrCreateFingerprintKeyStoreV3 } from "../fingerprint-keys.ts";
 import { EVENT_V3_SCHEMA_DIGEST, EVENT_V3_SCHEMA_LINEAGE } from "../generated.ts";
 import { projectLatencyV3 } from "../latency.ts";
 import { listLiveDisplayV3 } from "../live-feed.ts";
+import { commandErrorLabel, isBenignCommandMiss } from "../live-observation.ts";
 import {
   eventV3ControlCheckpointPathV3,
   eventV3ControlWitnessPathV3,
@@ -52,6 +53,45 @@ afterEach(() => {
 });
 
 describe("event ledger V3 persistent session-tee recorder", () => {
+  test("retains only known failures and requires an exit-1 search verdict for a miss", () => {
+    const root = startedTurnRoot();
+    for (const [native_command_id, exit_code, error_class] of [
+      ["unknown", 1, "private_customer_token"],
+      ["prototype", 1, "constructor"],
+      ["success", 0, "missing_option"],
+      ["option", 1, "missing_option"],
+      ["search", 1, "search_no_match"],
+      ["failed-search", 2, "search_no_match"],
+    ] as const) {
+      recordCommandSignalV3({
+        ...commandInput(root, "command.started"),
+        observation: { native_command_id, executable: "toolkit" },
+      });
+      recordCommandSignalV3({
+        ...commandInput(root, "command.completed"),
+        observation: { native_command_id, exit_code, error_class },
+      });
+    }
+    const events = readLedgerV3(root).events.map(({ event }) => event);
+    const results = events.flatMap((event) =>
+      event.event_type === "command.completed" ? [event.payload] : [],
+    );
+    expect(JSON.stringify(events)).not.toContain("private_customer_token");
+    expect(results.map((result) => commandErrorLabel(result.error_class))).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      "Required option missing",
+      "Search found no matches",
+      undefined,
+    ]);
+    expect(
+      results.map((result) => isBenignCommandMiss(result.error_class, result.exit_code)),
+    ).toEqual([false, false, false, false, true, false]);
+    expect(isBenignCommandMiss("search_no_match", undefined)).toBe(false);
+    expect(isBenignCommandMiss("search_no_match", 2)).toBe(false);
+  });
+
   test("is inert until an exact gate and hook generation are both available", () => {
     const result = recordCommandSignalV3(commandInput(temporaryRoot(), "command.started"));
     expect(result).toEqual({ state: "gate_closed", reason: "closed" });

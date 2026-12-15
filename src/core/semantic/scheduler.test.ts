@@ -286,3 +286,28 @@ test("a new incident jumps the backlog only on the transition into attention", (
     selectSemanticPending([routine, urgent], undefined, [{ ...old, attention_kind: "error" }]),
   ).toBe(routine);
 });
+
+test("distinct failures get a faster turn but cannot bypass a configured interval or starve peers", () => {
+  const now = Date.parse("2026-08-22T20:30:00.000Z");
+  const item = {
+    ...pending("gen_a"),
+    band: 1 as const,
+    attention_kind: "error",
+    incident_id: "evt_2",
+  };
+  const previous = {
+    generation_id: "gen_a",
+    started_at: new Date(now - 30_000).toISOString(),
+    attention_kind: "error",
+    incident_id: "evt_1",
+  };
+  expect(semanticPendingEligible([previous], item, now - 1)).toBe(false);
+  expect(semanticPendingEligible([previous], item, now)).toBe(true);
+  expect(semanticPendingEligible([previous], item, now, 90_000)).toBe(false);
+  expect(semanticPendingEligible([previous], { ...item, incident_id: "evt_1" }, now)).toBe(false);
+  expect(
+    semanticPendingEligible([{ ...previous, incident_id: "evt_2" }, previous], item, now),
+  ).toBe(false);
+  const peer = pending("gen_other");
+  expect(selectSemanticPending([item, peer], undefined, [previous])).toBe(peer);
+});

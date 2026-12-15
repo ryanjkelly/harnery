@@ -6,9 +6,7 @@ import {
 } from "./adapters.ts";
 import {
   SEMANTIC_EVIDENCE_CONTRACT_VERSION,
-  SEMANTIC_LIVE_WINDOW_MS,
   SEMANTIC_PROMPT_CONTRACT_VERSION,
-  SEMANTIC_TERMINAL_WINDOW_MS,
   type SemanticAgentReadModelV2,
   type SemanticConfiguredModel,
   type SemanticEvidenceV1,
@@ -19,6 +17,7 @@ import {
 import { buildSemanticEvidenceV1 } from "./evidence.ts";
 import { semanticReaderTight } from "./headroom.ts";
 import { buildSemanticPrompt, extractSemanticJson } from "./prompt.ts";
+import { evidenceExpiry, measureSemanticQuality } from "./quality.ts";
 import { captureSemanticReviewCandidate } from "./review.ts";
 import {
   activeSemanticCallHistory,
@@ -33,6 +32,7 @@ import {
   semanticReaderCooldown,
   semanticRosterSize,
 } from "./scheduler.ts";
+import type { SemanticSoakQuality } from "./soak.ts";
 import {
   invalidateSemanticDerivedState,
   pruneSemanticStorage,
@@ -49,7 +49,11 @@ import {
   writeSemanticManifest,
 } from "./storage.ts";
 import { unreportedSemanticUsage } from "./usage.ts";
-import { classifySemanticValidationIssues, validateSemanticReaderReply } from "./validate.ts";
+import {
+  classifySemanticValidationIssues,
+  hasSpecificIncidentReason,
+  validateSemanticReaderReply,
+} from "./validate.ts";
 
 export interface SemanticOnceOutcome {
   generation_id: string;
@@ -75,6 +79,7 @@ export interface SemanticOnceReport {
   model_calls: number;
   cache_hits: number;
   outcomes: SemanticOnceOutcome[];
+  quality?: SemanticSoakQuality;
   completed_at: string;
 }
 
@@ -99,17 +104,16 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
   const projected = input.evidence ?? buildSemanticEvidenceV1(input.coordRoot, nowDate.getTime());
   const ledgerGenesisId = projected[0]?.source.ledger_genesis_id;
   // A newly generated summary cannot make an expired source event current.
-  const evidence = projected.filter((item) => {
-    const ttl = item.recent.some((event) => event.kind === "terminal")
-      ? SEMANTIC_TERMINAL_WINDOW_MS
-      : SEMANTIC_LIVE_WINDOW_MS;
-    return nowDate.getTime() - Date.parse(item.source.observed_through_ts) < ttl;
-  });
+  const evidence = projected.filter((item) => evidenceExpiry(item) > nowDate.getTime());
   const backups = semanticFallbackReaders(input.coordRoot);
   const adapters = input.adapters ?? createSemanticAdapters(input.coordRoot);
   const resolutions = resolveReaders(adapters, now);
   const configurationDigest = semanticConfigurationDigest(resolutions);
   let manifest = safeManifest(input.coordRoot);
+  const previousIncidents =
+    manifest?.ledger_genesis_id === ledgerGenesisId && Array.isArray(manifest?.incidents)
+      ? manifest.incidents
+      : [];
   let preservedCallHistory: SemanticCallReceipt[] = [];
   if (
     manifest &&
@@ -167,17 +171,28 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
   const previousBudget = current.budget;
   current.budget = budget();
 
+  const documents = new Map<string, SemanticAgentReadModelV2>();
+  function save(document: SemanticAgentReadModelV2) {
+    writeSemanticAgentDocument(input.coordRoot, document);
+    documents.set(document.generation_id, document);
+  }
+  const cited = new Set(previousIncidents.filter((row) => row.cited).map((row) => row.event_id));
   const outcomes: SemanticOnceOutcome[] = [];
   const evidenceByGeneration = new Map(evidence.map((item) => [item.generation_id, item]));
-  for (const item of evidence) {
+  for (const item of projected) {
     const existing = safeAgentDocument(input.coordRoot, item.generation_id);
+    if (existing) documents.set(item.generation_id, existing);
+    if (!evidenceByGeneration.has(item.generation_id)) {
+      removePending(current, item.generation_id);
+      continue;
+    }
     const expanded =
       existing?.reader_outcome === "deferred" &&
       previousBudget &&
       (current.budget.limit > previousBudget.limit ||
         current.budget.eligible_readers > previousBudget.eligible_readers);
     const scheduled =
-      existing?.reader_outcome === "deferred" &&
+      (existing?.reader_outcome === "deferred" || existing?.reader_outcome === "invalid") &&
       current.pending.some(
         (p) => p.generation_id === item.generation_id && p.evidence_digest === item.evidence_digest,
       );
@@ -191,7 +206,12 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
       });
       continue;
     }
-    current.pending = enqueueSemanticPending(current.pending, item, nowIso);
+    current.pending = enqueueSemanticPending(
+      current.pending,
+      item,
+      nowIso,
+      !!item.attention && cited.has(item.attention.event_id),
+    );
   }
 
   let calls = 0;
@@ -240,7 +260,7 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
         cached.reader.configured_model === resolution.configured_model &&
         cached.source.evidence_digest === item.evidence_digest
       ) {
-        writeSemanticAgentDocument(input.coordRoot, cached);
+        save(cached);
         captureReviewCandidateSafely(input.coordRoot, item, cached);
         cacheHits += 1;
         outcomes.push({
@@ -258,7 +278,7 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
     }
     if (!readers.length) {
       const resolution = resolutions[item.source_harness];
-      writeSemanticAgentDocument(input.coordRoot, unavailableDocument(item, resolution, nowIso));
+      save(unavailableDocument(item, resolution, nowIso));
       outcomes.push({
         generation_id: item.generation_id,
         source_harness: item.source_harness,
@@ -275,6 +295,7 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
       removePending(current, pending.generation_id);
       continue;
     }
+    let retryDiagnosis = false;
     let prompt: ReturnType<typeof buildSemanticPrompt> | undefined;
     let nextReaderSlot: string | undefined;
     for (const [index, { resolution, cacheKey }] of readers.entries()) {
@@ -306,7 +327,7 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
           nowIso,
           allowance.shared.available > 0 && !lane.available ? "priority_reserve" : "rate_cap",
         );
-        writeSemanticAgentDocument(input.coordRoot, deferred);
+        save(deferred);
         outcomes.push({
           generation_id: item.generation_id,
           source_harness: item.source_harness,
@@ -340,6 +361,7 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
         generation_id: item.generation_id,
         started_at: attempt.toISOString(),
         ...(pending.band === 1 ? { priority: true as const } : {}),
+        ...(pending.incident_id ? { incident_id: pending.incident_id } : {}),
         ...(pending.attention_kind ? { attention_kind: pending.attention_kind } : {}),
         source_harness: item.source_harness,
         reader_harness: resolution.harness,
@@ -359,7 +381,7 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
         undefined,
         prompt.response_schema,
       );
-      const outcome = materializeAdapterResult(item, resolution, result, attempt.toISOString());
+      const outcome = materializeAdapterResult(item, resolution, result, now().toISOString());
       callReceipt.outcome = outcome.document.reader_outcome as
         | "accepted"
         | "invalid"
@@ -411,14 +433,37 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
         !input.shouldStop?.()
       )
         continue;
-      writeSemanticAgentDocument(input.coordRoot, outcome.document);
+      save(outcome.document);
+      // A five-minute cooldown would outlive a quiet session's evidence.
+      // Give a rejected diagnosis one more normal priority turn. No fast
+      // fallback or repeated retries of identical rejected evidence.
+      retryDiagnosis =
+        outcome.document.reader_outcome === "invalid" &&
+        pending.attention_kind === "error" &&
+        !!pending.incident_id &&
+        hasSpecificIncidentReason(item, "unresolved") &&
+        !current.call_history.some(
+          (call) =>
+            call !== callReceipt &&
+            call.incident_id === pending.incident_id &&
+            call.outcome === "invalid",
+        );
       break;
     }
-    removePending(current, pending.generation_id);
+    if (retryDiagnosis) heldGenerations.add(pending.generation_id);
+    else removePending(current, pending.generation_id);
     if (input.yieldAfterReading && calls > 0) break;
   }
 
-  current.updated_at = nowIso;
+  const completed = now();
+  const { history, quality } = measureSemanticQuality(
+    previousIncidents,
+    projected,
+    documents,
+    completed.getTime(),
+  );
+  current.incidents = history;
+  current.updated_at = completed.toISOString();
   writeSemanticManifest(input.coordRoot, current);
   pruneSemanticStorage(input.coordRoot, {
     keepGenerations: new Set(evidence.map((item) => item.generation_id)),
@@ -432,7 +477,8 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
     model_calls: calls,
     cache_hits: cacheHits,
     outcomes,
-    completed_at: nowIso,
+    completed_at: current.updated_at,
+    quality,
   };
 }
 

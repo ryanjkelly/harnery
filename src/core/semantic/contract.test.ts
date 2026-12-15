@@ -11,6 +11,8 @@ import {
 import { buildSemanticPrompt } from "./prompt.ts";
 import {
   classifySemanticValidationIssues,
+  hasCitedIncidentExplanation,
+  hasSpecificIncidentReason,
   isSemanticPrivacySafe,
   semanticReaderRequestId,
   validateSemanticEvidencePrivacy,
@@ -20,6 +22,8 @@ import {
 
 const EVENT_ONE = "evt_01922e33-7abc-7def-8abc-0123456789ab";
 const EVENT_TWO = "evt_01922e33-7abd-7def-8abc-0123456789ab";
+const FAILURE = "evt_01922e33-7abe-7def-8abc-0123456789ac";
+const RETRY = "evt_01922e33-7abf-7def-8abc-0123456789ad";
 const GENERATION = "gen_01922e33-7abc-7def-8abc-0123456789ab";
 const DIGEST = `sha256:${"a".repeat(64)}` as const;
 
@@ -105,6 +109,143 @@ function reply(): SemanticModelReplyV2 {
 }
 
 describe("semantic read-model contract", () => {
+  const diagnosis = "Expected text missing from page (exit 1)";
+
+  function incidentSource(recovered = false): SemanticEvidenceV1 {
+    const source = evidence();
+    const observed_at = source.source.observed_through_ts;
+    const failure = {
+      kind: "error" as const,
+      event_id: FAILURE,
+      observed_at,
+      label: diagnosis,
+      outcome: recovered ? "recovered" : "unresolved",
+      error_class: "page_content_mismatch",
+    };
+    source.recent.unshift(failure);
+    source.evidence_event_ids.push(FAILURE);
+    if (recovered) {
+      source.recent.push({
+        kind: "recovery",
+        event_id: RETRY,
+        observed_at,
+        label: "Retry succeeded",
+        outcome: "retry_succeeded",
+      });
+      source.evidence_event_ids.push(RETRY);
+    } else source.attention = failure;
+    return source;
+  }
+
+  test("counts a quoted diagnosis with the failure citation, not unrelated sentences or bare IDs", () => {
+    const source = incidentSource();
+    const candidate = reply();
+    expect(hasSpecificIncidentReason(source)).toBe(true);
+    candidate.meaning.summary.evidence_event_ids = [FAILURE];
+    expect(hasCitedIncidentExplanation(source, candidate.meaning)).toBe(false);
+    candidate.meaning.summary.value = diagnosis;
+    expect(hasCitedIncidentExplanation(source, candidate.meaning)).toBe(true);
+    expect(validateSemanticModelReply(candidate, source).ok).toBe(true);
+    candidate.meaning.summary.evidence_event_ids = [EVENT_TWO];
+    expect(hasCitedIncidentExplanation(source, candidate.meaning)).toBe(false);
+    expect(validateSemanticModelReply(candidate, source)).toEqual({
+      ok: false,
+      issues: ["summary:unsupported_error_language"],
+    });
+  });
+
+  test("rejects invented diagnoses, exit codes, fixes and blockers even with a genuine failure citation", () => {
+    const source = incidentSource();
+    for (const value of [
+      "Permission denied",
+      "Command failed (exit 126)",
+      "Retry succeeded",
+      "The issue was resolved",
+    ]) {
+      const candidate = reply();
+      candidate.meaning.summary = {
+        ...candidate.meaning.summary,
+        value,
+        evidence_event_ids: [FAILURE, EVENT_TWO],
+      };
+      const result = validateSemanticModelReply(candidate, source);
+      expect(result.ok).toBe(false);
+      if (!result.ok)
+        expect(classifySemanticValidationIssues(result.issues)).toEqual(["unsupported_claim"]);
+    }
+    const candidate = reply();
+    candidate.meaning.attention = {
+      ...candidate.meaning.summary,
+      value: "Work is blocked.",
+      evidence_event_ids: [FAILURE],
+    };
+    expect(validateSemanticModelReply(candidate, source)).toEqual({
+      ok: false,
+      issues: ["attention:unsupported_blocker_language"],
+    });
+  });
+
+  test("requires the correlated pair for a recovery and expands compact citations before validation", () => {
+    const source = incidentSource(true);
+    const wire = readerReply(source);
+    wire.meaning.summary.value = `${diagnosis}. Retry succeeded.`;
+    for (const refs of [[3, 2], [4], [3]]) {
+      wire.meaning.summary.evidence_event_ids = refs;
+      expect(validateSemanticReaderReply(wire, source).ok).toBe(false);
+    }
+    wire.meaning.summary.evidence_event_ids = [3, 4];
+    const accepted = validateSemanticReaderReply(wire, source);
+    expect(accepted.ok).toBe(true);
+    if (!accepted.ok) return;
+    const { meaning } = accepted.value;
+    expect(meaning.summary.evidence_event_ids).toEqual([FAILURE, RETRY]);
+    expect(hasCitedIncidentExplanation(source, meaning)).toBe(true);
+    meaning.attention = { ...meaning.summary, value: diagnosis, evidence_event_ids: [FAILURE] };
+    expect(validateSemanticModelReply(accepted.value, source)).toEqual({
+      ok: false,
+      issues: ["attention:unsupported_evidence_kind"],
+    });
+    meaning.summary.evidence_event_ids = [FAILURE];
+    expect(hasCitedIncidentExplanation(source, meaning)).toBe(false);
+  });
+
+  test("neither a no-match action nor a session resume supports a failure or successful retry", () => {
+    const source = evidence();
+    source.recent = [
+      {
+        kind: "action",
+        outcome: "no_match",
+        event_id: EVENT_ONE,
+        observed_at: source.source.observed_through_ts,
+      },
+      {
+        kind: "recovery",
+        outcome: "succeeded",
+        event_id: EVENT_TWO,
+        observed_at: source.source.observed_through_ts,
+      },
+    ];
+    const candidate = reply();
+    delete candidate.meaning.recent_result;
+    for (const text of [
+      "Search failed",
+      "An error occurred",
+      "The retry worked",
+      "The search passed",
+    ]) {
+      candidate.meaning.summary.value = text;
+      expect(validateSemanticModelReply(candidate, source).ok).toBe(false);
+    }
+    candidate.meaning.summary.value = "The search found no matches.";
+    expect(validateSemanticModelReply(candidate, source).ok).toBe(true);
+    candidate.meaning.phase.value = "recovering";
+    candidate.meaning.tags!.value = ["recovery"];
+    expect(validateSemanticModelReply(candidate, source)).toEqual({
+      ok: false,
+      issues: ["phase:unsupported_recovery_language", "tags:unsupported_recovery_language"],
+    });
+  });
+
   test("accepts one evidence-cited model reply", () => {
     const source = evidence();
     expect(Value.Check(SemanticEvidenceV1Schema, source)).toBe(true);
