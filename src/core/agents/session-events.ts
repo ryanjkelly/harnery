@@ -7,7 +7,7 @@
 import { createHash, type Hash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { isCommandErrorClass } from "../events/v3/command-errors.ts";
+import { isCommandErrorClass } from "../events/v3/live-observation.ts";
 // Kept dependency-light: vendored verbatim into a downstream consumer, so no coordEnv import.
 import {
   LIVE_COMMAND_V3_PRODUCER_ID,
@@ -21,7 +21,7 @@ import { writeProducerDiagnosticV3 } from "../events/v3/producers/intake.ts";
 import { readHookProducerStateByInstanceV3 } from "../events/v3/producers/recorder.ts";
 import { resolveEmitRoot } from "./canonical-emit.ts";
 
-export type { CommandErrorClass } from "../events/v3/command-errors.ts";
+export type { CommandErrorClass } from "../events/v3/live-observation.ts";
 
 /** Event types accepted by `writeSessionEvent`. */
 export type SessionEventType = "command.started" | "command.output_observed" | "command.completed";

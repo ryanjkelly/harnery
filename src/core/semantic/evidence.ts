@@ -1,6 +1,6 @@
 import type { V3HeartbeatMaterialization } from "../agents/state/live-coordination-view.ts";
 import { readLiveCoordinationRows } from "../agents/state/live-coordination-view.ts";
-import { commandErrorLabel, isCommandErrorClass } from "../events/v3/command-errors.ts";
+import { commandErrorLabel, isCommandErrorClass } from "../events/v3/live-observation.ts";
 import type { EventV3 } from "../events/v3/contract.ts";
 import {
   type CoordinationGenerationViewV3,

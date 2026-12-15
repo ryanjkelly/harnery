@@ -13,7 +13,7 @@
  * rows are dropped, and accepted rows keep their canonical V3 event names.
  */
 
-import { commandErrorLabel } from "../../../src/core/events/v3/command-errors";
+import { commandErrorLabel } from "../../../src/core/events/v3/live-observation";
 import type { EventV3, RuntimeAttestationV3 } from "../../../src/core/events/v3/contract";
 import { validateEventV3 } from "../../../src/core/events/v3/validate";
 import type {
