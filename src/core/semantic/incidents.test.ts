@@ -205,7 +205,12 @@ describe("semantic incident projection", () => {
     for (const code of ["exit_0", "exit_01", "exit_256", "exit_1_secret", "unknown"]) {
       expect(shell(code)?.label).toBe("Tool failed");
     }
-    for (const error_class of ["browser_token_missing", "firewall_blocked"]) {
+    for (const error_class of [
+      "browser_token_missing",
+      "browser_script_unverified",
+      "browser_action_refused",
+      "firewall_blocked",
+    ]) {
       expect(projectIncidents([end(1, "failed", { error_class })]).unresolved?.severity).toBe(
         "blocker",
       );

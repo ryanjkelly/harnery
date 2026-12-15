@@ -122,6 +122,8 @@ const BLOCKERS = new Set([
   "permission_denied",
   "authentication_required",
   "browser_token_missing",
+  "browser_script_unverified",
+  "browser_action_refused",
   "firewall_blocked",
   "rate_limited",
   "page_access_denied",
