@@ -1,0 +1,45 @@
+---
+title: "ADR 0299: Classify failures before discarding private output"
+description: How the recorder can identify a failed operation without sending raw error text to Codec or a model.
+sidebar:
+  order: 299
+---
+
+**Date:** 2026-12-15
+
+**Status:** Accepted
+
+## Context
+
+A shell and a command-line client can report the same missing file in
+different ways. One prints a diagnostic. The other returns an error with
+`ENOENT` buried in a cause. Once the recorder has reduced the output to
+byte counts and fingerprints, the reader cannot recover either clue.
+
+## Alternatives considered
+
+Each integration could maintain its own translations. That duplicates the
+rules for common failures and leaves unfamiliar clients without coverage.
+Sending even a short excerpt to a model could expose an account name, a
+path or a credential. A process exit code alone rarely identifies a cause.
+
+## Decision
+
+The command and tool recorders call `classifyFailure` while they still hold
+the error. It checks a bounded set of diagnostic fields and recognizable
+message formats. It returns only a class from a fixed vocabulary. Integrations
+can still supply a more precise verdict when they understand the operation.
+An empty lookup needs the evidence described in
+[ADR 0297](/decisions/0297-codec-incidents/).
+
+When the recorder cannot identify the cause, it distinguishes a bare exit
+status from unrecognized details or a missing diagnostic. The card can say
+what the tool reported. None of these cases counts as a recorded cause,
+even if a model repeats the label and cites the right event.
+
+## Result
+
+Codec reports how many failures have a recorded cause separately from how
+often the AI cites one. A successful retry of a different operation stays
+in the inspector while the unresolved failure remains visible on the card.
+Neither the card nor the reader needs to open private failure files.
