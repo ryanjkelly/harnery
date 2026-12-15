@@ -50,7 +50,7 @@ also work with reduced motion. Dispatch proves that an agent sent a message.
 Only the recipient can establish that it read one. Name other changes
 directly, such as work resuming or a dependency completing.
 
-Keep each change on its own portrait so the effect follows the card as the
+Keep card effects on their own portraits so they follow the cards as the
 grid moves. A passing build or test earns a check mark. Only a task that
 moves from active to done earns the winged star. Drawing either on page
 load could make old work look new. Start both from changes in the scene
@@ -71,9 +71,27 @@ alone proves nothing. Likewise, a child finishing work gives the parent a
 delegation update. Only the child gets the completion star. Use the event
 ID to distinguish successive checks within a single heartbeat.
 
+Use the same expression rules for local and remote portraits. A remote
+machine can report a test or an edit without sending the command. A quiet
+relay tells us little, so let the pose expire. Three shell commands alone
+can't establish that an agent is investigating. Look for a research action
+in the sequence. A short pause after several successful commands can
+suggest that the agent is weighing the results.
+
+In Theater, a brief banner names the agent who joined, signed off, finished
+a task or retried an operation successfully. A local agent can leave the
+grid before the browser receives the next scene. Keep the session end
+event ID for 15 seconds so the browser can use the departing portrait.
+Filtering the grid or losing a connection must never trigger a signoff.
+Only a confirmed retry from [ADR 0297](../0297-codec-incidents/) earns
+a recovery banner. Keep the text and icon visible with motion turned off.
+
 ## Verification
 
 The expression tests cover all 21 portraits. The card tests render mobile
 and desktop scenes with conflicting summaries, missing fields and explicit
 waits. The motion tests cover unequal cards, interrupted effects and reduced
 motion.
+The Scene Lab previews all four banners. The expression audit samples an
+hour of local events every ten seconds. It excludes remote activity and
+temporary hints that the event log can't reproduce.
