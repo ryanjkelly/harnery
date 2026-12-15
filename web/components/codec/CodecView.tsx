@@ -599,7 +599,11 @@ export function CodecView({
             <div className={styles.agentCounts}>
               <span>{current.length} online</span>
               <strong>{working} working</strong>
-              {needsInput > 0 && <span data-input>{needsInput} need input</span>}
+              {needsInput > 0 && (
+                <span data-input>
+                  {needsInput} {needsInput === 1 ? "needs" : "need"} input
+                </span>
+              )}
               {stale.length > 0 && <span>{stale.length} stale</span>}
               {ended.length > 0 && <span>{ended.length} ended</span>}
             </div>
@@ -721,34 +725,37 @@ const MobileCodecDeck = memo(function MobileCodecDeck({
 
   return (
     <section data-codec-mobile-view className={styles.mobileDeck} aria-label="Mobile Codec view">
-      <div data-codec-mobile-overview className={styles.mobileOverview}>
-        <div className={styles.mobileOverviewLead}>
-          <p className={styles.mobileEyebrow}>Team activity</p>
-          <h2>{panels.length} agents in view</h2>
-          <p>
-            {working} working · {needsInput} need input · {summary.machines.length} machine
-            {summary.machines.length === 1 ? "" : "s"}
-          </p>
+      {(summary.relationships.length > 0 || summary.machines.length > 1) && (
+        <div data-codec-mobile-overview className={styles.mobileOverview}>
+          <div className={styles.mobileOverviewLead}>
+            <p className={styles.mobileEyebrow}>Team activity</p>
+            <h2>{panels.length} agents in view</h2>
+            <p>
+              {working} working · {needsInput} {needsInput === 1 ? "needs" : "need"} input ·{" "}
+              {summary.machines.length} machine
+              {summary.machines.length === 1 ? "" : "s"}
+            </p>
+          </div>
+          <dl className={styles.mobileMetrics}>
+            <div>
+              <dt>Links</dt>
+              <dd>{summary.relationships.length}</dd>
+            </div>
+            <div>
+              <dt>Active deps</dt>
+              <dd>{summary.dependencies.active}</dd>
+            </div>
+            <div>
+              <dt>Waiting</dt>
+              <dd>{summary.dependencies.waiting}</dd>
+            </div>
+            <div>
+              <dt>Blocked</dt>
+              <dd>{summary.dependencies.blocked}</dd>
+            </div>
+          </dl>
         </div>
-        <dl className={styles.mobileMetrics}>
-          <div>
-            <dt>Links</dt>
-            <dd>{summary.relationships.length}</dd>
-          </div>
-          <div>
-            <dt>Active deps</dt>
-            <dd>{summary.dependencies.active}</dd>
-          </div>
-          <div>
-            <dt>Waiting</dt>
-            <dd>{summary.dependencies.waiting}</dd>
-          </div>
-          <div>
-            <dt>Blocked</dt>
-            <dd>{summary.dependencies.blocked}</dd>
-          </div>
-        </dl>
-      </div>
+      )}
 
       <nav
         data-codec-mobile-agent-rail

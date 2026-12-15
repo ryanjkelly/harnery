@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import type { CodecScene } from "../contracts";
 import type { CodecEffectEndpoint } from "./contracts";
 import { effectForPreview } from "./derive";
-import { createCodecEffectRuntime, measurePingFlightFrame, measurePingGeometry } from "./runtime";
+import {
+  createCodecEffectRuntime,
+  measurePingFlightFrame,
+  measurePingGeometry,
+  pingProgress,
+} from "./runtime";
 
 describe("message route", () => {
   const source = { left: 100, top: 40, width: 320, height: 240 };
@@ -125,4 +130,17 @@ test("hidden documents and self-directed messages create no effects", () => {
     expect(endpoints.size).toBe(0);
     expect(announcements).toEqual([]);
   }
+});
+
+test("slow frames still reach the target before the message labels expire", () => {
+  let progress = 0;
+  for (const elapsed of [400, 800, 1200, 1600]) {
+    const next = pingProgress(progress, elapsed, 1250);
+    expect(next).toBeGreaterThanOrEqual(progress);
+    expect(next - progress).toBeLessThan(0.34);
+    progress = next;
+  }
+  expect(progress).toBe(1);
+  expect(pingProgress(0, -10, 800)).toBe(0);
+  expect(pingProgress(0, 3000, 800)).toBeLessThan(0.5);
 });

@@ -159,6 +159,12 @@ export function measurePingFlightFrame(geometry: PingGeometry, progress: number)
   return { x: coordinate("x"), y: coordinate("y") };
 }
 
+/** Follow elapsed time even on a throttled display. Limit any single jump
+ * to a third of the path so the envelope stays visible after a long frame. */
+export function pingProgress(previous: number, elapsed: number, duration: number): number {
+  return Math.min(1, previous + 1 / 3, Math.max(previous, elapsed / duration));
+}
+
 function animateMessage(
   options: CodecEffectRuntimeOptions,
   id: string,
@@ -215,7 +221,7 @@ function animateMessage(
   route.append(guide, sender, receiver, envelope);
 
   let progress = 0;
-  let previous: number | undefined;
+  const startedAt = view.performance.now();
   let frame = 0;
   let stopped = false;
   const placeEnvelope = () => {
@@ -246,9 +252,7 @@ function animateMessage(
     onArrival();
   };
   const animate = (now: number) => {
-    // A slow frame may delay the animation, never skip the whole trip.
-    progress = Math.min(1, progress + Math.min(64, now - (previous ?? now)) / geometry.duration);
-    previous = now;
+    progress = pingProgress(progress, now - startedAt, geometry.duration);
     if (progress === 1) return arrive();
     placeEnvelope();
     frame = view.requestAnimationFrame(animate);

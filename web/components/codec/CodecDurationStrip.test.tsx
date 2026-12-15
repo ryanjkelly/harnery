@@ -45,7 +45,7 @@ test("renders all four duration labels and precise short values", () => {
   const html = renderToStaticMarkup(<CodecDurationStrip panel={panel} nowMs={null} />);
   expect(html).toContain("data-codec-durations");
   expect(html).toContain("session");
-  expect(html).toContain("last turn");
+  expect(html).toContain("this turn");
   expect(html).toContain("working");
   expect(html).toContain("idle");
   expect(html).toContain("5m 0s");
@@ -62,7 +62,7 @@ test("marks partial working and idle durations as lower bounds", () => {
   expect(html).toContain("≥ 3m 0s");
   expect(html).toContain("≥ 2m 0s");
   expect(html).toContain('aria-label="session duration: 5m 0s"');
-  expect(html).toContain('aria-label="last turn duration: 3m 0s"');
+  expect(html).toContain('aria-label="this turn duration: 3m 0s"');
 });
 
 test("explains partial lifecycle coverage and its measurement start in the tooltip", () => {
@@ -105,3 +105,32 @@ function durationTooltipMarkup(panel: CodecPanelScene, field: string): string {
 
   throw new Error(`duration tooltip not found for ${field}`);
 }
+
+test("shows only session time until turn boundaries are observed", () => {
+  const panel = {
+    timing: {
+      ...PARTIAL_TIMING,
+      value: {
+        ...PARTIAL_TIMING.value,
+        last_turn_duration_ms: undefined,
+        last_turn_active: false,
+        working_duration_ms: 0,
+        idle_duration_ms: 0,
+        current_bucket: "unknown",
+      },
+    },
+  } as CodecPanelScene;
+  const html = renderToStaticMarkup(<CodecDurationStrip panel={panel} nowMs={null} />);
+  expect(html).toContain("Turn timing unavailable");
+  expect(html).toContain("5m 0s");
+  expect(html).not.toContain("≥ 0s");
+  expect(html).not.toContain("—");
+});
+
+test("a completed turn is labeled as the last turn", () => {
+  const panel = {
+    timing: { ...TIMING, value: { ...TIMING.value, last_turn_active: false } },
+  } as CodecPanelScene;
+  const html = renderToStaticMarkup(<CodecDurationStrip panel={panel} nowMs={null} />);
+  expect(html).toContain('aria-label="last turn duration: 3m 0s"');
+});

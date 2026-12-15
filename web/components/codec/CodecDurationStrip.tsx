@@ -31,22 +31,20 @@ export function CodecDurationStrip({
   const timing = panel.timing;
   if (!timing) return null;
   const values = liveDurationValues(timing, nowMs);
+  const sessionOnly = timing.value.current_bucket === "unknown";
 
   return (
     <ul data-codec-durations className={styles.durationStrip} aria-label="Agent session durations">
       {(Object.keys(LABELS) as DurationField[]).map((field) => {
         const value = values[field];
-        const formattedValue = value === undefined ? undefined : formatCodecDuration(value);
+        if (value === undefined || (sessionOnly && field !== "session")) return null;
+        const label =
+          field === "last-turn" && timing.value.last_turn_active ? "this turn" : LABELS[field];
+        const formattedValue = formatCodecDuration(value);
         const isPartialLifecycleDuration =
           timing.value.observed_from !== undefined && (field === "working" || field === "idle");
-        const visibleValue =
-          formattedValue === undefined
-            ? "—"
-            : `${isPartialLifecycleDuration ? "≥ " : ""}${formattedValue}`;
-        const accessibleValue =
-          formattedValue === undefined
-            ? "unavailable"
-            : `${isPartialLifecycleDuration ? "at least " : ""}${formattedValue}`;
+        const visibleValue = `${isPartialLifecycleDuration ? "≥ " : ""}${formattedValue}`;
+        const accessibleValue = `${isPartialLifecycleDuration ? "at least " : ""}${formattedValue}`;
         return (
           <li key={field} className={styles.runtimeListItem}>
             <Tooltip
@@ -56,7 +54,7 @@ export function CodecDurationStrip({
               content={
                 <div className="space-y-1">
                   <p className="font-semibold">
-                    {LABELS[field]} · {formattedValue === undefined ? "unavailable" : visibleValue}
+                    {label} · {visibleValue}
                   </p>
                   <p>{DETAILS[field]}</p>
                   {isPartialLifecycleDuration && (
@@ -77,21 +75,17 @@ export function CodecDurationStrip({
               <button
                 type="button"
                 data-duration-field={field}
-                data-runtime-missing={value === undefined ? "true" : undefined}
                 className={styles.runtimeField}
-                aria-label={`${LABELS[field]} duration: ${accessibleValue}`}
+                aria-label={`${label} duration: ${accessibleValue}`}
               >
-                <span className={styles.runtimeLabel}>
-                  {field === "last-turn" && timing.value.last_turn_active
-                    ? "this turn"
-                    : LABELS[field]}
-                </span>
+                <span className={styles.runtimeLabel}>{label}</span>
                 <strong className={styles.runtimeValue}>{visibleValue}</strong>
               </button>
             </Tooltip>
           </li>
         );
       })}
+      {sessionOnly && <li className={styles.timingNote}>Turn timing unavailable</li>}
     </ul>
   );
 }

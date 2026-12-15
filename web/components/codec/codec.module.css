@@ -1206,6 +1206,14 @@
   gap: 0.35rem;
 }
 
+.timingNote {
+  grid-column: 2 / -1;
+  align-self: center;
+  color: rgb(180 185 201);
+  font-size: 0.75rem;
+  list-style: none;
+}
+
 .runtimeTooltipTrigger,
 .runtimeField {
   display: grid;
