@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { CodecPanelScene, CodecRuntimeValue } from "@/lib/codec/contracts";
 import { badgeModel, EFFORT_LEVELS, reportedRuntime } from "@/lib/codec/runtime-labels";
@@ -26,6 +27,29 @@ test("one square badge and four labeled details even when no telemetry arrives",
     expect(tip.match(/Not reported/g)).toHaveLength(4);
     expect(tip).not.toContain("unknown-model");
   }
+});
+
+test("the badge and tooltip load the same local harness logo, independently of model provider", () => {
+  const harnesses = ["codex", "claude-code", "antigravity", "cursor", "opencode"];
+  const providers = ["openai", "anthropic", "google", "gemini"];
+  for (const id of [...harnesses, ...providers]) {
+    const href = `/codec-logos/${id}.svg`;
+    const svg = readFileSync(new URL(`../../public${href}`, import.meta.url), "utf8");
+    expect(svg).toContain('viewBox="0 0 24 24"');
+    expect(svg).toContain("<path");
+    if (harnesses.includes(id)) {
+      const { icon, tip } = badge({ harness: id });
+      expect(icon).toContain(href);
+      expect(tip).toContain(href);
+    }
+    const { icon, tip } = badge({ harness: "cursor", model_provider: id });
+    expect(icon).toContain("/codec-logos/cursor.svg");
+    expect(tip).toContain(href);
+  }
+  const unknown = badge({ harness: "future-shell", model_provider: "example/provider" });
+  expect(unknown.icon).toContain(">FU</text>");
+  expect(unknown.tip).toContain("example/provider");
+  expect(unknown.tip).not.toContain("<image");
 });
 
 test("the tooltip pairs the actual glyphs with all four settings and preserves extra metadata", () => {

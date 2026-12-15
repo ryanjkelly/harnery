@@ -7,34 +7,33 @@ import type { CodecPanelScene } from "@/lib/codec/contracts";
 import { badgeModel, EFFORT_LEVELS, reportedRuntime } from "@/lib/codec/runtime-labels";
 import styles from "./codecRuntime.module.css";
 
-const harnesses = new Map([
-  ["codex", { color: "#65eeff", path: "M2 2l6 6-6 6M9 14h6" }],
-  [
-    "claude-code",
-    { color: "#ffad83", path: "M8 1v14M1 8h14M3 3l10 10M3 13L13 3M5 1.6l6 12.8M1.6 11l12.8-6" },
-  ],
-  ["antigravity", { color: "#cea1ff", path: "M1 13C5 13 5 2 8 2S11 13 15 13M6 11l2-3 2 3" }],
-  ["cursor", { color: "#fbfdff", path: "M2 1l12 8-6 1-3 5zM8 10l5 5" }],
-  ["opencode", { color: "#9ef68b", path: "M2 2h12v12H2zM6 7h4v7H6z" }],
+// Keep asset URLs local and independent of arbitrary runtime identifiers.
+// SVG artwork and attribution live together in public/codec-logos.
+const harnessColors = new Map([
+  ["codex", "#65eeff"],
+  ["claude-code", "#ffad83"],
+  ["antigravity", "#cea1ff"],
+  ["cursor", "#fbfdff"],
+  ["opencode", "#9ef68b"],
 ]);
+const providers = new Set(["openai", "anthropic", "google", "gemini"]);
+
+function logoUrl(name?: string | null) {
+  const id = name?.trim().toLowerCase();
+  return id && (harnessColors.has(id) || providers.has(id)) ? `/codec-logos/${id}.svg` : null;
+}
 
 function HarnessMark({ name }: { name: string | null }) {
-  const mark = harnesses.get(name ?? "");
-  return mark ? (
-    <path
-      d={mark.path}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.1"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
+  const logo = logoUrl(name);
+  return logo ? (
+    <image href={logo} width="16" height="16" />
   ) : (
     <text x="8" y="13" textAnchor="middle" fontSize="12" fill="currentColor">
       {name?.slice(0, 2).toUpperCase() ?? "?"}
     </text>
   );
 }
+
 function SpeedMark({ speed }: { speed: string | null }) {
   if (!speed) return <path d="M4 8h8" stroke="#9faac2" strokeWidth="2" strokeLinecap="round" />;
   if (speed === "fast") return <path fill="#ffe276" d="M9 0h6L9 6h5L3 16l3-7H1z" />;
@@ -86,7 +85,8 @@ export function CodecRuntimeBadge({ panel }: { panel: CodecPanelScene }) {
   const values = reportedRuntime(runtime);
   const { harness, speed, effort } = values;
   const model = badgeModel(values);
-  const accent = harnesses.get(harness ?? "")?.color ?? "#bbccdf";
+  const providerLogo = logoUrl(runtime?.model_provider);
+  const accent = harnessColors.get(harness ?? "") ?? "#bbccdf";
   const ink = { "--badge-ink": accent } as CSSProperties;
   const rows = [
     {
@@ -131,7 +131,16 @@ export function CodecRuntimeBadge({ panel }: { panel: CodecPanelScene }) {
                 </dt>
                 <dd>
                   {row.value ?? "Not reported"}
-                  {row.extra && <small>{row.extra}</small>}
+                  {row.extra && (
+                    <small>
+                      {row.name === "Model" && providerLogo && (
+                        <svg aria-hidden="true" role="presentation" viewBox="0 0 16 16">
+                          <image href={providerLogo} width="16" height="16" />
+                        </svg>
+                      )}
+                      {row.extra}
+                    </small>
+                  )}
                 </dd>
               </div>
             ))}
@@ -149,23 +158,23 @@ export function CodecRuntimeBadge({ panel }: { panel: CodecPanelScene }) {
         style={ink}
       >
         <svg viewBox="0 0 48 48" aria-hidden="true" role="presentation">
-          <g transform="translate(6 4)">
+          <g transform="translate(4.5 2) scale(1.25)">
             <HarnessMark name={harness} />
           </g>
-          <g transform="translate(27 4)">
+          <g transform="translate(28 5) scale(.9)">
             <SpeedMark speed={speed} />
           </g>
           <text
             x="24"
-            y="34"
+            y="35"
             textAnchor="middle"
             fill="white"
-            fontSize={(model?.code.length ?? 0) > 4 ? 12 : 15}
+            fontSize={(model?.code.length ?? 0) > 4 ? 13.5 : 16.5}
             letterSpacing="-.6"
           >
             {model?.code ?? "?"}
           </text>
-          <g transform="translate(5.6 38)">
+          <g transform="translate(5.6 39)">
             <EffortMark effort={effort} />
           </g>
         </svg>

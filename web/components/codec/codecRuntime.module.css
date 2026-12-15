@@ -61,6 +61,7 @@
   z-index: 7;
 }
 .badge {
+  position: relative;
   display: block;
   width: var(--badge-size);
   aspect-ratio: 1;
@@ -68,13 +69,19 @@
   font-family: var(--font-geist-mono), ui-monospace, monospace;
   font-weight: 800;
   cursor: help;
-  border-radius: 0.65rem;
+  border-radius: 0.5rem;
   background:
     linear-gradient(130deg, color-mix(in srgb, currentColor 18%, transparent), transparent 68%),
     #050916f5;
   box-shadow:
     inset 0 0 0 1px color-mix(in srgb, currentColor 68%, transparent),
     0 3px 12px #0008;
+}
+/* Keep the full touch target without covering more of the portrait. */
+.badge::after {
+  content: "";
+  position: absolute;
+  inset: min(0px, (var(--badge-size) - 44px) / 2);
 }
 .badge svg {
   display: block;
@@ -146,8 +153,15 @@
   font-weight: 600;
 }
 .legend small {
-  display: block;
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
   font-size: 0.74rem;
   color: #b3c3db;
   font-weight: 400;
+}
+.legend small svg {
+  width: 0.85rem;
+  height: 0.85rem;
+  flex: none;
 }
