@@ -824,8 +824,10 @@ const MobileCodecDeck = memo(function MobileCodecDeck({
     const root = track.current;
     const card = document.getElementById(`mobile-agent-${panel.instance_id}`);
     if (!root || !card) return;
-    root.scrollBy({
-      left: card.getBoundingClientRect().left - root.getBoundingClientRect().left,
+    // A relative scroll obeys scroll-snap-stop and stops at the next card.
+    // An absolute target reaches any agent while a swipe still moves one card.
+    root.scrollTo({
+      left: root.scrollLeft + card.getBoundingClientRect().left - root.getBoundingClientRect().left,
       behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
         ? "instant"
         : "smooth",
