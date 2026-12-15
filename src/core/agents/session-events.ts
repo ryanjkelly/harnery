@@ -7,6 +7,7 @@
 import { createHash, type Hash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { isCommandErrorClass } from "../events/v3/command-errors.ts";
 // Kept dependency-light: vendored verbatim into a downstream consumer, so no coordEnv import.
 import {
   LIVE_COMMAND_V3_PRODUCER_ID,
@@ -19,6 +20,8 @@ import { recordCommandSignalV3 } from "../events/v3/producers/command-recorder.t
 import { writeProducerDiagnosticV3 } from "../events/v3/producers/intake.ts";
 import { readHookProducerStateByInstanceV3 } from "../events/v3/producers/recorder.ts";
 import { resolveEmitRoot } from "./canonical-emit.ts";
+
+export type { CommandErrorClass } from "../events/v3/command-errors.ts";
 
 /** Event types accepted by `writeSessionEvent`. */
 export type SessionEventType = "command.started" | "command.output_observed" | "command.completed";
@@ -239,6 +242,9 @@ function commandSignalAndObservation(
     observation: {
       native_command_id: commandId,
       ...(exitCode === undefined ? {} : { exit_code: exitCode }),
+      ...(exitCode !== undefined && exitCode !== 0 && isCommandErrorClass(fields.error_class)
+        ? { error_class: fields.error_class }
+        : {}),
       outcome: exitCode === undefined ? "unknown" : exitCode === 0 ? "succeeded" : "failed",
       duration_ms:
         typeof fields.duration_ms === "number" && fields.duration_ms >= 0

@@ -179,14 +179,14 @@ function sampleCard() {
   const panel = scene.panels.find((candidate) => candidate.semantic?.summary)!;
   scene.panels = [panel];
   scene.relationships = [];
-  const render = (width: number) =>
+  const render = (width: number, theater = false) =>
     renderToStaticMarkup(
       <AppRouterContext.Provider
         value={{} as NonNullable<React.ContextType<typeof AppRouterContext>>}
       >
         <CodecView
           initialScene={scene}
-          initialTheater={false}
+          initialTheater={theater}
           viewportOverride={{ width, height: 900 }}
         />
       </AppRouterContext.Provider>,
@@ -248,4 +248,29 @@ test("Theater is the default and renders all live anchors, inspectors and a way 
     expect(html).toContain(`data-codec-effect-anchor="${panel.instance_id}"`);
     expect(html).toContain(`aria-label="Inspect ${panel.identity.display_name} on`);
   }
+});
+
+test("Theater shows fresh AI context instead of a generic operation, retaining specific intent and errors", () => {
+  const { panel, render } = sampleCard();
+  const summary = panel.semantic!.summary!.value;
+  panel.operation!.value.label = "Running a command";
+  panel.attention.value = "error";
+  panel.last_failure = {
+    ...panel.activity,
+    value: { reason: "Unknown option", exit_code: 1, action: "Read package info" },
+  };
+  expect(render(1600, true)).toContain(`AI · ${summary}`);
+  panel.operation!.value.intent = "Run the build";
+  const theater = render(1600, true);
+  expect(theater).toContain("Run the build");
+  expect(theater).toContain("Last error · Unknown option");
+  expect(theater).not.toContain(summary);
+  delete panel.operation!.value.intent;
+  panel.semantic!.state = "stale";
+  expect(render(1600, true)).not.toContain(summary);
+  const cards = render(1600);
+  expect(cards).toContain("Unknown option");
+  expect(cards).toContain("Read package info");
+  expect(cards).toContain("Out of date");
+  expect(cards).not.toContain(summary);
 });

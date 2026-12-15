@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { plantFakeCli } from "../../../tests/helpers/fake-cli.ts";
@@ -186,6 +186,49 @@ describe("semantic reader process", () => {
     if (savedPath === undefined) delete process.env.PATH;
     else process.env.PATH = savedPath;
     removeDir(dir);
+  });
+
+  test("only the local profile selects the Claude account, for both discovery and calls", async () => {
+    const configDir = join(dir, ".harnery");
+    mkdirSync(configDir);
+    const profile = join(dir, "selected");
+    const config = JSON.stringify({ semantic: { claudeConfigDir: profile } });
+    writeFileSync(join(configDir, "config.jsonc"), config);
+    plantFakeCli(
+      dir,
+      "claude",
+      `
+      const selected = process.env.CLAUDE_CONFIG_DIR === ${JSON.stringify(profile)};
+      if (process.argv.includes("auth")) {
+        console.log(JSON.stringify({loggedIn:selected}));
+        process.exit(selected ? 0 : 1);
+      }
+      if (!selected || process.argv[process.argv.indexOf("--max-turns")+1] !== "2") process.exit(1);
+      console.log(JSON.stringify({structured_output:{ok:true}}));
+    `,
+    );
+    expect(createSemanticAdapters(dir)["claude-code"].discover()).toMatchObject({
+      available: false,
+      reason_code: "authentication_unavailable",
+    });
+    writeFileSync(join(configDir, "config.local.jsonc"), config);
+    const reader = createSemanticAdapters(dir)["claude-code"];
+    expect(reader.discover().available).toBe(true);
+    expect((await reader.invoke("p", 5000)).ok).toBe(true);
+  });
+
+  test("a turn limit with credential metadata is not a sign-in failure", async () => {
+    plantFakeCli(
+      dir,
+      "claude",
+      `
+      console.log(JSON.stringify({is_error:true,subtype:"error_max_turns",errors:["Reached maximum number of turns"],credential_expires_at:0}));
+      process.exit(1);`,
+    );
+    expect(await createSemanticAdapters()["claude-code"].invoke("p", 5000)).toMatchObject({
+      ok: false,
+      reason_code: "model_unavailable",
+    });
   });
 
   test("a timeout stops the reader and everything it started", async () => {

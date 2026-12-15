@@ -82,6 +82,7 @@ interface InstanceActivityState {
   lastTargetFingerprint?: string;
   artifact?: { value: CodecArtifactValue; ts: string; eventId: string };
   friction?: FrictionRecord;
+  lastFailure?: CodecPanelScene["last_failure"];
   telemetry?: { ts: string; eventId: string; reason: CodecTelemetryReason };
   activeWriteClaims: Map<string, { ts: string; eventId: string }>;
 }
@@ -90,6 +91,7 @@ export interface CodecActivityChannels {
   operation?: Presented<CodecOperationValue>;
   artifact_cue?: Presented<CodecArtifactValue>;
   friction?: Presented<CodecFriction>;
+  last_failure?: CodecPanelScene["last_failure"];
   telemetry: Presented<CodecTelemetry>;
   telemetry_reason?: Presented<CodecTelemetryReason>;
 }
@@ -317,6 +319,31 @@ function recordTerminal(
     : undefined;
   const key = matchedKey ?? (directKey && slot.open.has(directKey) ? directKey : requestMatchedKey);
   const open = key ? slot.open.get(key) : undefined;
+  // Pair only with this terminal's own span. The latest intent or operation
+  // can already belong to another command when several tools run together.
+  if (
+    event.outcome === "error" &&
+    event.event_type !== "wait.ended" &&
+    Number.isFinite(millis(event.ts)) &&
+    (!slot.lastFailure || millis(event.ts) >= millis(slot.lastFailure.observed_at))
+  ) {
+    const action =
+      event.intent ?? (open && inheritedIntent(slot, open)) ?? open?.toolName ?? event.tool_name;
+    slot.lastFailure = present(
+      {
+        ...(action ? { action } : {}),
+        reason:
+          event.failure_reason ??
+          (event.event_type === "command.completed" ? "Command failed" : "Tool failed"),
+        ...(event.exit_code !== undefined ? { exit_code: event.exit_code } : {}),
+      },
+      "event",
+      "high",
+      event.ts,
+      open ? [open.eventId, event.event_id] : [event.event_id],
+      expiry(event.ts, ERROR_TTL_MS),
+    );
+  }
   if (key) slot.open.delete(key);
   if (open) {
     if (directKey) slot.pendingTerminals.delete(directKey);
@@ -538,6 +565,10 @@ export function projectActivityChannels(
         slot.compaction = undefined;
         slot.pendingTerminals.clear();
         if (event.event_type !== "session.resumed") slot.activeWriteClaims.clear();
+        if (event.event_type !== "session.ended") {
+          slot.lastFailure = undefined;
+          if (slot.friction?.value === "recent-error") slot.friction = undefined;
+        }
         break;
       default:
         break;
@@ -655,6 +686,9 @@ export function projectActivityChannels(
         : undefined;
     projected.set(instanceId, {
       ...(operation ? { operation } : {}),
+      ...(slot.lastFailure && nowMs - millis(slot.lastFailure.observed_at) <= ERROR_TTL_MS
+        ? { last_failure: slot.lastFailure }
+        : {}),
       ...(artifactFresh
         ? {
             artifact_cue: present(

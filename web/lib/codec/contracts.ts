@@ -333,6 +333,9 @@ export interface CodecSourceEvidence {
   tool_namespace?: string;
   /** Tool/command name only, never inputs or outputs. */
   tool_name?: string;
+  /** Controlled labels only, never raw error text or an arbitrary adapter token. */
+  failure_reason?: string;
+  exit_code?: number;
   operation_fingerprint?: CodecComparableFingerprint;
   target_kind?: string;
   target_access?: string;
@@ -419,6 +422,8 @@ export interface CodecPanelScene {
   }>;
   progress_rhythm: Presented<CodecProgressRhythm>;
   recent_actions: CodecRecentAction[];
+  /** Local only. Kept apart from the current operation and three-action trail. */
+  last_failure?: Presented<{ action?: string; reason: string; exit_code?: number }>;
   /** Newest first, capped at three; omitted from remote relay payloads. */
   intent_history?: CodecIntentSignal[];
   focus_bubble?: Presented<{

@@ -103,6 +103,29 @@
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+.lastFailure {
+  min-width: 0;
+  padding: 0.42rem 0.65rem;
+  border-left: 3px solid #ff849a;
+  background: rgb(255 105 140 / 0.09);
+  color: #ffecf0;
+  overflow-wrap: anywhere;
+  font-size: 0.9em;
+  line-height: 1.45;
+}
+.lastFailure > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 0.4rem;
+  color: #ffb4be;
+  font-weight: 650;
+}
+.lastFailure time {
+  color: #c8cedd;
+  font-size: 0.9em;
+  font-weight: 400;
+}
 .inspector::backdrop {
   background: rgb(2 4 10 / 0.78);
 }

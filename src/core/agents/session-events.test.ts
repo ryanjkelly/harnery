@@ -103,6 +103,40 @@ describe("session event live ledger routing", () => {
     );
   });
 
+  test("only failed commands retain approved classifications, never free-form diagnostics", () => {
+    const root = activeRoot();
+    process.env.HARNERY_COORD_ROOT_OVERRIDE = root;
+    const instanceId = "agent-v3-errors";
+    const route = resolveLiveEventLedgerRouteV3(root);
+    if (route.state !== "v3") throw new Error("expected V3 route");
+    recordLiveHookSignalV3({
+      coordRoot: root,
+      route,
+      eventName: "session-start",
+      payload: { session_id: "native-errors", raw: {} },
+      adapter: "claude-code",
+      instanceId,
+    });
+    for (const [cmd_id, exit, error_class] of [
+      ["known", 1, "unknown_option"],
+      ["success", 0, "unknown_option"],
+      ["untrusted", 1, "private_customer_token"],
+      ["inherited", 1, "constructor"],
+      ["unspecified", 1, undefined],
+    ] as const) {
+      const key = { instance_id: instanceId, cmd_id };
+      writeSessionEvent("command.started", { ...key, cmd: "acme test" });
+      writeSessionEvent("command.completed", { ...key, exit, error_class });
+    }
+    const completions = readLedgerV3(root).events.flatMap(({ event }) =>
+      event.event_type === "command.completed" ? [event.payload.error_class] : [],
+    );
+    expect(completions).toEqual(["unknown_option", undefined, undefined, undefined, undefined]);
+    expect(readFileSync(join(root, ".harnery/ledgers/v3/active.ndjson"), "utf8")).not.toContain(
+      "private_customer_token",
+    );
+  });
+
   test("counts the lines and bytes of a multi-line output chunk", () => {
     const root = activeRoot();
     const instanceId = "agent-v3-chunk";

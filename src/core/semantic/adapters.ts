@@ -1,6 +1,7 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { TSchema } from "@sinclair/typebox";
 import {
   antigravityProfile,
@@ -16,6 +17,7 @@ import {
   runAgent,
   whichBin,
 } from "../../lib/agent-launch/index.ts";
+import { readLocalConfig } from "../config.ts";
 import {
   type SemanticHarness,
   SemanticModelReplyV2Schema,
@@ -78,9 +80,13 @@ export interface SemanticAdapter {
 
 export { SEMANTIC_READER_ROUTES, type SemanticReaderRoute } from "./routes.ts";
 
-export function createSemanticAdapters(): Record<SemanticHarness, SemanticAdapter> {
+export function createSemanticAdapters(
+  coordRoot?: string,
+): Record<SemanticHarness, SemanticAdapter> {
+  const profile = coordRoot ? readLocalConfig(coordRoot).semantic?.claudeConfigDir : undefined;
+  const claudeDir = typeof profile === "string" && isAbsolute(profile) ? profile : undefined;
   return {
-    "claude-code": createAdapter(SEMANTIC_READER_ROUTES["claude-code"]),
+    "claude-code": createAdapter(SEMANTIC_READER_ROUTES["claude-code"], claudeDir),
     codex: createAdapter(SEMANTIC_READER_ROUTES.codex),
     cursor: createAdapter(SEMANTIC_READER_ROUTES.cursor),
     antigravity: createAdapter(SEMANTIC_READER_ROUTES.antigravity),
@@ -98,11 +104,42 @@ export function discoverSemanticReaders(
   };
 }
 
-function createAdapter(route: SemanticReaderRoute): SemanticAdapter {
+// The CLI also supports keychain sign-ins. Only an explicit negative answer
+// establishes that the account is signed out. Older CLIs may lack this probe.
+let lastAuth: { key: string; until: number; signedOut: boolean } | undefined;
+function claudeSignedOut(binary: string, env: Record<string, string>): boolean {
+  const key = JSON.stringify([binary, env.HOME, env.CLAUDE_CONFIG_DIR]);
+  const now = Date.now();
+  if (lastAuth?.key === key && lastAuth.until > now) return lastAuth.signedOut;
+  let signedOut = false;
+  try {
+    const result = spawnSync(binary, ["--safe-mode", "auth", "status", "--json"], {
+      cwd: tmpdir(),
+      env: env as NodeJS.ProcessEnv,
+      encoding: "utf8",
+      timeout: 3000,
+      maxBuffer: 32_768,
+      windowsHide: true,
+    });
+    signedOut = JSON.parse(result.stdout)?.loggedIn === false;
+  } catch {
+    // The actual call still has its own failure classification and retry limit.
+  }
+  lastAuth = { key, until: now + 60_000, signedOut };
+  return signedOut;
+}
+
+function createAdapter(route: SemanticReaderRoute, claudeDir?: string): SemanticAdapter {
+  const childEnv = () => ({
+    ...semanticReaderEnv(),
+    ...(claudeDir ? { CLAUDE_CONFIG_DIR: claudeDir } : {}),
+  });
   return {
     route,
     discover(now = () => new Date()) {
-      const installed = whichBin(route.binary) !== undefined;
+      const installed = whichBin(route.binary);
+      const signedOut =
+        installed && route.harness === "claude-code" && claudeSignedOut(installed, childEnv());
       return {
         harness: route.harness,
         configured_model: route.configured_model,
@@ -110,7 +147,8 @@ function createAdapter(route: SemanticReaderRoute): SemanticAdapter {
           ? {
               resolved_model_id: route.invocation_model_id,
               model_attestation: "requested-only" as const,
-              available: true,
+              available: !signedOut,
+              ...(signedOut ? { reason_code: "authentication_unavailable" as const } : {}),
             }
           : { available: false, reason_code: "harness_unavailable" as const }),
         discovered_at: now().toISOString(),
@@ -129,7 +167,7 @@ function createAdapter(route: SemanticReaderRoute): SemanticAdapter {
           usage: unreportedSemanticUsage(),
         };
       }
-      return await invokeRoute(route, prompt, timeoutMs, responseSchema);
+      return await invokeRoute(route, prompt, timeoutMs, responseSchema, childEnv());
     },
   };
 }
@@ -150,6 +188,7 @@ async function invokeRoute(
   prompt: string,
   timeoutMs: number,
   responseSchema: TSchema,
+  env: Record<string, string>,
 ): Promise<SemanticAdapterResult> {
   const dir = mkdtempSync(join(tmpdir(), "harnery-semantic-"));
   const started = Date.now();
@@ -161,7 +200,7 @@ async function invokeRoute(
     const invocation = buildSemanticInvocation(route, prompt, dir, responseSchema, timeoutMs);
     const raw = await runAgent(invocation.argv, {
       cwd: dir,
-      env: semanticReaderEnv(),
+      env,
       timeoutMs,
       maxOutputBytes: MAX_OUTPUT_BYTES,
       ...(invocation.outputFile ? { outputFile: invocation.outputFile } : {}),
@@ -237,6 +276,26 @@ export function semanticReplyFailure(
   reply: CliReply,
 ): string | undefined {
   if (reply.ok) return undefined;
+  if (harness === "claude-code" && !raw.timedOut) {
+    // A nonzero exit can put the tail of the JSON envelope in reply.error.
+    // Metadata keys such as credential_expires_at are not sign-in failures.
+    try {
+      const envelope = JSON.parse(raw.stdout);
+      if (envelope?.is_error === true) {
+        return (
+          [
+            envelope.subtype,
+            ...(Array.isArray(envelope.errors) ? envelope.errors : []),
+            envelope.result,
+          ]
+            .filter((value) => typeof value === "string")
+            .join(" ") || "Claude error"
+        );
+      }
+    } catch {
+      // Plain CLI errors use the profile's diagnostic.
+    }
+  }
   if (reply.limit && raw.exitCode === 0 && !raw.timedOut) {
     const text = parseSemanticHarnessOutput(harness, raw.stdout, raw.outputFileText).text;
     if (lastJsonObject(text)) return undefined;
@@ -271,7 +330,8 @@ export function buildSemanticInvocation(
       argv: claudeProfile.buildArgv({
         ...base,
         effort: "low",
-        maxTurns: 1,
+        // StructuredOutput consumes the first turn. Allow the result turn too.
+        maxTurns: 2,
         mcp: "none",
         jsonSchema,
         extraArgs: ["--safe-mode"],
@@ -556,7 +616,11 @@ function modelIdsMatch(attested: string, requested: string): boolean {
 }
 
 function classifySemanticFailure(message: string): SemanticAdapterFailure["reason_code"] {
-  if (/auth|login|credential|unauthorized|forbidden/i.test(message)) {
+  if (
+    /\b(?:auth(?:entication)?|login|credentials?|unauthorized|forbidden|not (?:logged|signed) in)\b/i.test(
+      message,
+    )
+  ) {
     return "authentication_unavailable";
   }
   return "model_unavailable";

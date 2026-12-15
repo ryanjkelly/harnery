@@ -149,7 +149,13 @@ function presentSemantic(
       : CODEC_SEMANTIC_LIVE_WINDOW_MS;
   const expiresAtMs = observedThroughMs + ttl;
   const expiresAt = new Date(expiresAtMs).toISOString();
-  const stale = nowMs >= expiresAtMs;
+  // A fresh-looking success can precede a more recent failed command.
+  // Do not let that old interpretation explain the new failure.
+  const stale =
+    nowMs >= expiresAtMs ||
+    (document.reader_outcome === "accepted" &&
+      panel.last_failure !== undefined &&
+      observedThroughMs < Date.parse(panel.last_failure.observed_at));
   const usage = semanticDocumentUsage(document);
   const common = {
     state: stale ? ("stale" as const) : semanticState(document.reader_outcome),
@@ -171,7 +177,6 @@ function presentSemantic(
     expires_at: expiresAt,
     ...(usage ? { usage } : {}),
   };
-  if (stale) return common;
   if (document.reader_outcome !== "accepted") {
     return {
       ...common,
@@ -183,6 +188,7 @@ function presentSemantic(
       },
     };
   }
+  if (stale) return common;
   const meaning = document.meaning;
   // The reader may finish after the agent stops or begins a different
   // turn. Preserve the last result and reader receipt, but never project

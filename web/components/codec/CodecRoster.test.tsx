@@ -128,3 +128,38 @@ test("tablet users reach the first cards before opening the optional side panels
   expect(html).toContain('aria-label="Show Team panel"');
   expect(html).toContain("data-codec-card");
 });
+
+test("the inspector keeps the failed step separate from the current one and explains missing summaries", () => {
+  const scene = createCodecReplayPhases()[0]!.scene;
+  const panel = scene.panels.find((candidate) => candidate.semantic?.summary)!;
+  const render = () =>
+    renderToStaticMarkup(
+      <AppRouterContext.Provider
+        value={{} as NonNullable<React.ContextType<typeof AppRouterContext>>}
+      >
+        <SessionInspector scene={scene} panel={panel} live stale={false} onClose={() => {}}>
+          {null}
+        </SessionInspector>
+      </AppRouterContext.Provider>,
+    );
+  panel.last_failure = {
+    ...panel.activity,
+    value: { reason: "Unknown option", exit_code: 1, action: "Read package info" },
+  };
+  panel.operation!.value.intent = "Build the client";
+  const summary = panel.semantic!.summary!.value;
+  const html = render();
+  expect(html).toContain("Read package info");
+  expect(html).toContain("Unknown option");
+  expect(html).toContain("exit 1");
+  expect(html).toContain(panel.last_failure.observed_at);
+  expect(html).toContain("Build the client");
+  expect(html).toContain(summary);
+  panel.semantic!.state = "deferred";
+  panel.semantic!.receipt = { reason_code: "rate_cap" };
+  expect(render()).toContain("Hourly call limit reached");
+  expect(render()).not.toContain(summary);
+  panel.semantic!.state = "unavailable";
+  panel.semantic!.receipt = { reason_code: "authentication_unavailable" };
+  expect(render()).toContain("Sign-in required");
+});

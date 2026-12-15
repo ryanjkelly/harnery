@@ -1,5 +1,6 @@
 import type { V3HeartbeatMaterialization } from "../agents/state/live-coordination-view.ts";
 import { readLiveCoordinationRows } from "../agents/state/live-coordination-view.ts";
+import { commandErrorLabel, isCommandErrorClass } from "../events/v3/command-errors.ts";
 import type { EventV3 } from "../events/v3/contract.ts";
 import {
   type CoordinationGenerationViewV3,
@@ -199,19 +200,31 @@ function toRecentObservation(event: EventV3): SemanticEvidenceObservationV1[] {
           label:
             event.payload.outcome === "succeeded" ? "Tool action succeeded" : "Tool action ended",
           outcome: event.payload.outcome,
-          ...(event.payload.error?.class ? { error_class: event.payload.error.class } : {}),
+          ...(event.payload.error?.class === "adapter_tool_failure"
+            ? { error_class: event.payload.error.class }
+            : {}),
         },
       ];
-    case "command.completed":
+    case "command.completed": {
+      const { outcome, error_class, exit_code } = event.payload;
+      const failure =
+        outcome === "failed" && isCommandErrorClass(error_class) ? error_class : undefined;
+      const exit = exit_code === undefined ? "" : ` (exit ${exit_code})`;
       return [
         {
           ...base,
-          kind: event.payload.outcome === "failed" ? "error" : "action",
-          label: event.payload.outcome === "succeeded" ? "Command succeeded" : "Command ended",
-          outcome: event.payload.outcome,
-          ...(event.payload.error_class ? { error_class: event.payload.error_class } : {}),
+          kind: outcome === "failed" ? "error" : "action",
+          label:
+            outcome === "failed"
+              ? `${commandErrorLabel(failure) ?? "Command failed"}${exit}`
+              : outcome === "succeeded"
+                ? "Command succeeded"
+                : "Command ended",
+          outcome,
+          ...(failure ? { error_class: failure } : {}),
         },
       ];
+    }
     case "turn.completed":
       return [{ ...base, kind: "action", label: "Turn completed", outcome: event.payload.outcome }];
     case "session.ended":

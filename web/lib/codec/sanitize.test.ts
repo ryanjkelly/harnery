@@ -197,6 +197,32 @@ describe("sanitizeEvent", () => {
     expect(context?.context_remaining_tokens).toBeUndefined();
   });
 
+  test("only a controlled failure label and exit code cross from a command failure", () => {
+    const duration_ms = { state: "unknown", reason: "not_reported" };
+    const failed = (error_class: string) =>
+      sanitizeEvent(
+        v3Event(
+          "command.completed",
+          {
+            outcome: "failed",
+            duration_ms,
+            span: fixtureSpan(duration_ms),
+            exit_code: 1,
+            error_class,
+          },
+          true,
+        ),
+      );
+    expect(failed("page_content_mismatch")).toMatchObject({
+      outcome: "error",
+      failure_reason: "Expected text missing from page",
+      exit_code: 1,
+    });
+    const unknown = failed(SECRET_INPUT);
+    expect(unknown?.failure_reason).toBe("Command failed");
+    expect(JSON.stringify(unknown)).not.toContain(SECRET_INPUT);
+  });
+
   test("does not treat command intent_kind as operator-visible intent", () => {
     const command = sanitizeEvent(
       v3Event(

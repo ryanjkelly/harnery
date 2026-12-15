@@ -24,6 +24,7 @@ import {
   semanticGenerationCallEligible,
   semanticPendingCallIntervalMs,
   semanticRateCap,
+  semanticReaderCooldown,
 } from "./scheduler.ts";
 import {
   invalidateSemanticDerivedState,
@@ -86,7 +87,7 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
   const nowIso = nowDate.toISOString();
   const evidence = input.evidence ?? buildSemanticEvidenceV1(input.coordRoot, nowDate.getTime());
   const ledgerGenesisId = evidence[0]?.source.ledger_genesis_id;
-  const adapters = input.adapters ?? createSemanticAdapters();
+  const adapters = input.adapters ?? createSemanticAdapters(input.coordRoot);
   const resolutions = resolveReaders(adapters, now);
   const configurationDigest = semanticConfigurationDigest(resolutions);
   let manifest = safeManifest(input.coordRoot);
@@ -117,6 +118,14 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
     } satisfies SemanticManifestV2);
   current.adapter_resolutions = resolutions;
   current.call_history = activeSemanticCallHistory(current.call_history, nowDate.getTime());
+
+  function updateHealth(reader: SemanticReaderResolution) {
+    const reason = semanticReaderCooldown(current.call_history, reader, nowDate.getTime());
+    if (reader.available && reason) {
+      resolutions[reader.harness] = { ...reader, available: false, reason_code: reason };
+    }
+  }
+  for (const reader of Object.values(resolutions)) updateHealth(reader);
 
   const outcomes: SemanticOnceOutcome[] = [];
   const evidenceByGeneration = new Map(evidence.map((item) => [item.generation_id, item]));
@@ -258,6 +267,10 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
     );
     const outcome = materializeAdapterResult(item, resolution, result, nowIso);
     callReceipt.outcome = outcome.document.reader_outcome as "accepted" | "invalid" | "unavailable";
+    if (!result.ok) {
+      callReceipt.reason_code = result.reason_code;
+      updateHealth(resolution);
+    }
     callReceipt.duration_ms = result.duration_ms;
     callReceipt.usage = result.usage;
     if (outcome.invalid_reason_codes) {

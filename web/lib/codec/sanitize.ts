@@ -13,6 +13,7 @@
  * rows are dropped, and accepted rows keep their canonical V3 event names.
  */
 
+import { commandErrorLabel } from "../../../src/core/events/v3/command-errors";
 import type { EventV3, RuntimeAttestationV3 } from "../../../src/core/events/v3/contract";
 import { validateEventV3 } from "../../../src/core/events/v3/validate";
 import type {
@@ -202,6 +203,13 @@ function sanitizeEventV3(raw: unknown): CodecSourceEvidence | null {
       base.tool_name = event.payload.tool.name;
       base.category = categorizeOperation(event.payload.tool.namespace, event.payload.tool.name);
       base.outcome = codecOutcome(event.payload.outcome);
+      if (base.outcome === "error") {
+        base.failure_reason = failureReason(
+          event.payload.outcome,
+          event.payload.error?.class,
+          "Tool",
+        );
+      }
       liftDuration(base, event.payload.duration_ms);
       return base;
     }
@@ -220,6 +228,14 @@ function sanitizeEventV3(raw: unknown): CodecSourceEvidence | null {
     case "command.completed":
       base.category = "diagnostic";
       base.outcome = codecOutcome(event.payload.outcome);
+      if (base.outcome === "error") {
+        base.failure_reason = failureReason(
+          event.payload.outcome,
+          event.payload.error_class,
+          "Command",
+        );
+        if (event.payload.exit_code !== undefined) base.exit_code = event.payload.exit_code;
+      }
       liftDuration(base, event.payload.duration_ms);
       return base;
     case "wait.started":
@@ -442,6 +458,21 @@ function liftMeasurement(
     measurement.confidence ?? "",
   );
   return base;
+}
+
+function failureReason(outcome: string, errorClass: string | undefined, kind: string): string {
+  switch (outcome) {
+    case "cancelled":
+      return "Cancelled";
+    case "timed_out":
+      return "Timed out";
+    case "denied":
+      return "Permission denied";
+    case "interrupted":
+      return "Interrupted";
+    default:
+      return commandErrorLabel(errorClass) ?? `${kind} failed`;
+  }
 }
 
 function codecOutcome(outcome: string): CodecSourceEvidence["outcome"] {

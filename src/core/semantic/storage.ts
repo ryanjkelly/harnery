@@ -59,6 +59,7 @@ export interface SemanticCallReceipt {
   resolved_model_id?: string;
   model_attestation?: "verified" | "requested-only";
   outcome?: "accepted" | "invalid" | "unavailable";
+  reason_code?: SemanticReaderResolution["reason_code"];
   invalid_reason_codes?: SemanticInvalidReasonCode[];
   duration_ms?: number;
   input_bytes?: number;
@@ -121,8 +122,12 @@ export function semanticConfigurationDigest(
               ...(resolution.model_attestation
                 ? { model_attestation: resolution.model_attestation }
                 : {}),
-              available: resolution.available,
-              ...(resolution.reason_code ? { reason_code: resolution.reason_code } : {}),
+              // A temporary sign-out must not erase other readers' documents.
+              available:
+                resolution.available || resolution.reason_code === "authentication_unavailable",
+              ...(resolution.reason_code && resolution.reason_code !== "authentication_unavailable"
+                ? { reason_code: resolution.reason_code }
+                : {}),
             }
           : null,
       ]),

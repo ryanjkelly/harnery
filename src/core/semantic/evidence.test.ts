@@ -3,6 +3,7 @@ import { eventV3Fixture, fixtureObject } from "../../../tests/helpers/event-v3.t
 import type { EventV3 } from "../events/v3/contract.ts";
 import type { ReadLedgerV3Result } from "../events/v3/reader.ts";
 import { projectSemanticEvidenceV1 } from "./evidence.ts";
+import { buildSemanticPrompt } from "./prompt.ts";
 
 const INSTANCE = "inst_fixture";
 
@@ -92,6 +93,29 @@ describe("semantic evidence projection", () => {
     const result = projectSemanticEvidenceV1(semanticRead([command]));
     expect(result).toHaveLength(1);
     expect(result[0]?.source.observed_through_event_id).toBe(command.event_id);
+  });
+
+  test("cites failed command evidence with a controlled reason and the observed exit", () => {
+    const command = eventV3Fixture("command.completed", 4) as unknown as EventV3;
+    Object.assign(command.payload, {
+      outcome: "failed",
+      error_class: "page_content_mismatch",
+      exit_code: 1,
+    });
+    const evidence = projectSemanticEvidenceV1(semanticRead([command]))[0]!;
+    expect(evidence.attention).toMatchObject({
+      event_id: command.event_id,
+      kind: "error",
+      label: "Expected text missing from page (exit 1)",
+      error_class: "page_content_mismatch",
+    });
+    expect(buildSemanticPrompt(evidence).prompt).toContain(
+      "Expected text missing from page (exit 1)",
+    );
+    fixtureObject(command.payload).error_class = "private_customer_token";
+    const fallback = projectSemanticEvidenceV1(semanticRead([command]))[0]!;
+    expect(fallback.attention?.label).toBe("Command failed (exit 1)");
+    expect(buildSemanticPrompt(fallback).prompt).not.toContain("private_customer_token");
   });
 
   test("changes the digest at a typed wait boundary", () => {

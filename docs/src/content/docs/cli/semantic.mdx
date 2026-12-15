@@ -28,6 +28,7 @@ from another harness.
 | Claude Code | Haiku 4.5 |
 | Codex | GPT-5.6 Luna |
 | Cursor | Composer 2.5 |
+| Antigravity | Gemini 4 Hydrogen |
 
 The adapters request those exact models. When a harness does not attest the
 executed model in its result envelope, the stored reader records
@@ -49,7 +50,7 @@ harn semantic doctor                       # check readers without a model call
 harn semantic inspect <instance-or-generation>
 ```
 
-`once` is the only command here that spends model calls. It projects safe evidence
+Both `once` and the running service can make model calls. Each pass projects safe evidence
 from active V3 generations, schedules the oldest eligible work, reuses an exact
 input cache, validates citations and privacy boundaries, and atomically publishes
 the resulting agent document.
@@ -68,7 +69,7 @@ limit is still a call ceiling. The same response contains token usage for the
 current reader process and active rolling hour. It keeps native and estimated
 token maps separate, counts unreported calls, and groups calls and outcomes by
 source harness, configured model, resolved model, and model attestation. It also
-lists the three fixed harness routes, pending work, and the latest reader error.
+lists the four fixed harness routes, pending work, and the latest reader error.
 Invalid outcomes are grouped into bounded reason categories such as `schema`,
 `citation`, `privacy`, and `unsupported_claim`; rejected model text is not
 stored.
@@ -137,7 +138,19 @@ No current reader supplies authoritative billed cost. Claude Code's
 native cost.
 
 `doctor` reports which harness binaries are available, the configured model for
-each one, and the current semantic manifest. It makes no model request.
+each one, and the current semantic manifest. For Claude Code it also checks
+sign-in with the CLI's local status command. It makes no model request.
+
+To select a Claude profile for this checkout, set `semantic.claudeConfigDir`
+to the absolute path of its sign-in folder in `.harnery/config.local.jsonc`.
+Only this machine-local file can set the path. Without it, Claude uses the
+environment of the process that started the reader. The reader never copies
+credentials. The service caches the sign-in check for up to one minute.
+
+A confirmed sign-out skips the model call. After a call reports a sign-in
+failure or two consecutive calls to the same reader report an outage, that
+reader pauses for five minutes. Other readers keep their turns. Attempts
+already made still count toward the hourly limit.
 
 `inspect` accepts either an instance ID or generation ID and returns the current
 semantic document. Consumers decide whether a document is fresh by comparing its
@@ -177,6 +190,12 @@ operation, attention, relationship, or freshness state. Expanded panel detail
 labels model synthesis and prediction, shows the reader, attestation, and usage
 provenance, and removes expired meaning while retaining a typed stale or
 unavailable receipt.
+
+Theater can show a current AI headline when an operation has no specific
+intent. Open a card to see the summary or the reason it was unavailable.
+The last error stays visible in the card details for up to five minutes
+while its event is in the local window. A failed command can supply a known
+reason and exit code. The reader never receives raw error output.
 
 Version 2 adds an optional `expression_cue`. The reader may choose `focused`,
 `curious`, `deliberating`, `investigating`, `building`, `coordinating`,

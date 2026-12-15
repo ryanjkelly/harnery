@@ -183,6 +183,27 @@ function unavailable(): SemanticAgentReadModelV2 {
 }
 
 describe("Codec semantic read model", () => {
+  test("a newer failure invalidates earlier prose until a summary covers the failure", () => {
+    const root = fixtureRoot();
+    const p = panel({
+      last_failure: {
+        value: { reason: "Unknown option" },
+        observed_at: NOW,
+        provenance: "event",
+        confidence: "high",
+      },
+    });
+    writeSemanticAgentDocument(root, accepted());
+    applySemanticReadModel(scene(p), source(), root);
+    expect(p.semantic?.state).toBe("stale");
+    expect(p.semantic?.summary).toBeUndefined();
+    expect(p.focus_bubble).toBeUndefined();
+    writeSemanticAgentDocument(root, accepted(NOW));
+    applySemanticReadModel(scene(p), source(), root);
+    expect(p.semantic?.state).toBe("current");
+    expect(p.semantic?.summary).toBeDefined();
+  });
+
   test("reads only requested generations without scanning historical documents", () => {
     const root = fixtureRoot();
     const current = accepted();

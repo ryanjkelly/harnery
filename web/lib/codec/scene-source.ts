@@ -648,6 +648,7 @@ export function stripLiveFeedOverlay(scene: CodecScene): CodecScene {
     panels: scene.panels.map((panel) => {
       const {
         intent_history: _localIntents,
+        last_failure: _localFailure,
         has_artifact_workspace: _localArtifactOwnership,
         ...withoutLocalPresentation
       } = panel;

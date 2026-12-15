@@ -1,5 +1,9 @@
 import type { SemanticAgentReadModelV2, SemanticEvidenceV1 } from "./contract.ts";
-import type { SemanticCallReceipt, SemanticPendingItem } from "./storage.ts";
+import type {
+  SemanticCallReceipt,
+  SemanticPendingItem,
+  SemanticReaderResolution,
+} from "./storage.ts";
 
 export const SEMANTIC_HARD_CALLS_PER_HOUR = 120;
 export const SEMANTIC_INVALID_RETRY_COOLDOWN_MS = 5 * 60_000;
@@ -89,6 +93,27 @@ export function semanticRateCap(
     available: 0,
     eligible_after: new Date(Date.parse(active[0]!.started_at) + 60 * 60_000).toISOString(),
   };
+}
+
+/** Pause the affected reader across sessions, even after a daemon restart.
+ * A sign-in failure is conclusive. Allow one retry for a transient failure. */
+export function semanticReaderCooldown(
+  history: readonly SemanticCallReceipt[],
+  reader: SemanticReaderResolution,
+  nowMs: number,
+): SemanticReaderResolution["reason_code"] {
+  let reason: SemanticReaderResolution["reason_code"];
+  for (let i = history.length - 1; i >= 0; i--) {
+    const call = history[i]!;
+    if (call.source_harness !== reader.harness || call.configured_model !== reader.configured_model)
+      continue;
+    if (call.outcome !== "unavailable" || !call.reason_code) break;
+    if (reason) return reason;
+    if (nowMs - Date.parse(call.started_at) >= SEMANTIC_INVALID_RETRY_COOLDOWN_MS) break;
+    reason = call.reason_code;
+    if (reason === "authentication_unavailable") return reason;
+  }
+  return undefined;
 }
 
 export function semanticGenerationCallEligible(

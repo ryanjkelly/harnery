@@ -1,9 +1,10 @@
 "use client";
 
-import { Expand, ExternalLink, Search, X } from "lucide-react";
+import { Expand, ExternalLink, Search, TriangleAlert, X } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useRef } from "react";
 import { AgentChip } from "@/components/AgentChip";
 import type { CodecPanelScene, CodecScene } from "@/lib/codec/contracts";
+import { summaryIssue } from "@/lib/codec/semantic-brief";
 import styles from "./codecRosterControls.module.css";
 
 export const InspectAgent = createContext<(id: string) => void>(() => {});
@@ -143,6 +144,55 @@ function stamp(value: string) {
       })
     : "Time unavailable";
 }
+
+export function LastFailure({ panel }: { panel: CodecPanelScene }) {
+  const failure = panel.last_failure;
+  if (!failure) return null;
+  const { reason, action, exit_code } = failure.value;
+  return (
+    <div className={styles.lastFailure} data-codec-last-failure>
+      <div>
+        <TriangleAlert aria-hidden size={14} /> Last error
+        <time dateTime={failure.observed_at} suppressHydrationWarning>
+          {stamp(failure.observed_at)}
+        </time>
+      </div>
+      <strong>{reason}</strong>
+      {exit_code !== undefined && ` · exit ${exit_code}`}
+      {action && <p>{action}</p>}
+    </div>
+  );
+}
+
+function InspectorSummary({ panel }: { panel: CodecPanelScene }) {
+  const semantic = panel.semantic;
+  if (!semantic) return null;
+  const model = semantic.reader.configured_model;
+  if (semantic.state !== "current") {
+    return (
+      <small>
+        AI summary · {model} · {summaryIssue(semantic)}
+      </small>
+    );
+  }
+  const working =
+    panel.presence.value === "online" &&
+    panel.activity.value === "working" &&
+    panel.lifecycle.value !== "done" &&
+    panel.lifecycle.value !== "blocked";
+  const summary = working ? (semantic.summary?.value ?? semantic.headline?.value) : undefined;
+  const result = semantic.recent_result?.value;
+  if (!summary && !result) return null;
+  return (
+    <section>
+      <h3>AI summary · {model}</h3>
+      {summary && <p>{summary}</p>}
+      {result && result !== summary && <p>Last result · {result}</p>}
+      <small>Based on events through {stamp(semantic.observed_through_ts)}</small>
+    </section>
+  );
+}
+
 export function SessionInspector({
   panel,
   scene,
@@ -225,6 +275,8 @@ export function SessionInspector({
             activityLabel(panel) !== "Done" &&
             " · Assignment marked done"}
         </small>
+        <LastFailure panel={panel} />
+        {!stale && <InspectorSummary panel={panel} />}
         {children}
         {usage && (
           <p>

@@ -211,7 +211,7 @@ export function registerSemanticCommand(
           schema_version: 1,
           root,
           storage: semanticPaths(root).root,
-          readers: discoverSemanticReaders(createSemanticAdapters()),
+          readers: discoverSemanticReaders(createSemanticAdapters(root)),
           manifest: readManifestSafe(root),
         });
       } catch (error) {

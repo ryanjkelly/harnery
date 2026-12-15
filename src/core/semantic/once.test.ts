@@ -18,7 +18,7 @@ import {
   semanticPaths,
   writeSemanticManifest,
 } from "./storage.ts";
-import { estimateVisibleSemanticUsage } from "./usage.ts";
+import { estimateVisibleSemanticUsage, unreportedSemanticUsage } from "./usage.ts";
 
 const EVENT_ONE = "evt_01922e33-7abc-7def-8abc-0123456789ab";
 const EVENT_TWO = "evt_01922e33-7abd-7def-8abc-0123456789ab";
@@ -148,6 +148,59 @@ function fixtureRoot(): string {
 }
 
 describe("semantic once", () => {
+  test("a failed login pauses one route across sessions and passes, then recovers", async () => {
+    const root = fixtureRoot();
+    const source = evidence();
+    const other = {
+      ...source,
+      generation_id: `${GENERATION.slice(0, -1)}c`,
+      source_harness: "claude-code" as const,
+    };
+    const sibling = { ...other, generation_id: `${GENERATION.slice(0, -1)}d` };
+    const calls = { count: 0 };
+    const adapters = fakeAdapters(source, calls);
+    adapters["claude-code"].invoke = async () => ({
+      ok: false,
+      reason_code: "authentication_unavailable",
+      duration_ms: 1,
+      usage: unreportedSemanticUsage(),
+    });
+    const input = {
+      coordRoot: root,
+      evidence: [other, sibling, source],
+      adapters,
+      now: () => new Date(NOW),
+    };
+    try {
+      const result = await runSemanticOnce(input);
+      expect(result.model_calls).toBe(2);
+      expect(inspectSemanticDocument(root, GENERATION)?.reader_outcome).toBe("accepted");
+      expect(readSemanticManifest(root)?.adapter_resolutions["claude-code"]).toMatchObject({
+        available: false,
+        reason_code: "authentication_unavailable",
+      });
+      expect(inspectSemanticDocument(root, sibling.generation_id)).toMatchObject({
+        reader_outcome: "unavailable",
+        receipt: { reason_code: "authentication_unavailable" },
+      });
+      const changed = { ...other, evidence_digest: evidence("b").evidence_digest };
+      expect((await runSemanticOnce({ ...input, evidence: [source, changed] })).model_calls).toBe(
+        0,
+      );
+      const recovered = await runSemanticOnce({
+        ...input,
+        evidence: [source, changed],
+        adapters: fakeAdapters(changed, calls),
+        now: () => new Date(Date.parse(NOW) + 300_001),
+      });
+      expect(recovered.model_calls).toBe(1);
+      expect(inspectSemanticDocument(root, other.generation_id)?.reader_outcome).toBe("accepted");
+      expect(readSemanticManifest(root)?.call_history).toHaveLength(3);
+    } finally {
+      removeDir(root);
+    }
+  });
+
   test("materializes one accepted document and skips an unchanged replay", async () => {
     const root = fixtureRoot();
     const source = evidence();

@@ -2723,6 +2723,11 @@
   line-height: 1.3;
   color: #ebf3ff;
 }
+.posterFailure {
+  color: #ffb4be;
+  font-size: clamp(0.75rem, 4.5cqi, 1rem);
+  font-weight: 650;
+}
 .poster[data-activity="needs-input"] .posterState {
   color: #ffdc7b;
 }

@@ -63,6 +63,34 @@ function line(
   };
 }
 
+export function readerIssue(code?: string): string {
+  switch (code) {
+    case "authentication_unavailable":
+      return "Sign-in required";
+    case "harness_unavailable":
+      return "Reader unavailable";
+    case "invalid_output":
+      return "Reader returned an invalid summary";
+    case "model_mismatch":
+      return "Unexpected model";
+    case "model_unavailable":
+      return "Model unavailable";
+    case "rate_cap":
+      return "Hourly call limit reached";
+    default:
+      return "Unavailable";
+  }
+}
+
+export function summaryIssue(semantic: CodecSemanticChannel): string {
+  if (semantic.state === "stale") {
+    return semantic.receipt?.reason_code
+      ? `Last attempt · ${readerIssue(semantic.receipt.reason_code)}`
+      : "Out of date";
+  }
+  return readerIssue(semantic.receipt?.reason_code);
+}
+
 function humanizeToken(value: string): string {
   return value.replace(/[_-]+/g, " ");
 }

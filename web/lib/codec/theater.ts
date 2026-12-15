@@ -39,12 +39,14 @@ export function theaterCaption(panel: CodecPanelScene) {
   )
     return task;
   const op = panel.operation?.value;
-  return (
-    op?.intent ??
-    op?.label ??
-    (panel.focus_bubble?.value.basis === "event-backed"
-      ? panel.focus_bubble.value.text
-      : undefined) ??
-    task
-  );
+  if (op?.intent) return op.intent;
+  if (!op && panel.focus_bubble?.value.basis === "event-backed") {
+    return panel.focus_bubble.value.text;
+  }
+  const semantic = panel.semantic;
+  if (semantic?.state === "current") {
+    const summary = semantic.headline?.value ?? semantic.summary?.value;
+    if (summary) return `AI · ${summary}`;
+  }
+  return op?.label ?? task;
 }

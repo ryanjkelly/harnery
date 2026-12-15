@@ -8,6 +8,7 @@ import {
   semanticPendingPassDue,
   semanticPriorityBand,
   semanticRateCap,
+  semanticReaderCooldown,
 } from "./scheduler.ts";
 
 const pending = (generationId: string, pendingSince = "2026-08-22T20:00:00.000Z") => ({
@@ -18,6 +19,35 @@ const pending = (generationId: string, pendingSince = "2026-08-22T20:00:00.000Z"
 });
 
 describe("semantic fair scheduler", () => {
+  test("two consecutive outages pause only that model until the retry time", () => {
+    const at = "2026-08-22T20:00:00.000Z";
+    const now = Date.parse(at);
+    const reader = {
+      harness: "codex",
+      configured_model: "gpt-5.6-luna",
+      available: true,
+      discovered_at: at,
+    } as const;
+    const failure = {
+      generation_id: "gen_a",
+      started_at: at,
+      source_harness: reader.harness,
+      configured_model: reader.configured_model,
+      outcome: "unavailable",
+      reason_code: "model_unavailable",
+    } as const;
+    expect(semanticReaderCooldown([failure], reader, now)).toBeUndefined();
+    const interrupted = [failure, { ...failure, outcome: "accepted" as const }, failure];
+    expect(semanticReaderCooldown(interrupted, reader, now)).toBeUndefined();
+    const history = [
+      failure,
+      { ...failure, source_harness: "cursor" as const, outcome: "accepted" as const },
+      failure,
+    ];
+    expect(semanticReaderCooldown(history, reader, now)).toBe("model_unavailable");
+    expect(semanticReaderCooldown(history, reader, now + 300_000)).toBeUndefined();
+  });
+
   test("serves first-band items in a stable round robin", () => {
     const pending = [
       {

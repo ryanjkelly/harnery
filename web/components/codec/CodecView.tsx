@@ -96,7 +96,7 @@ import {
   recordPortraitFailure,
 } from "@/lib/codec/portrait";
 import type { CodecReplayPhase } from "@/lib/codec/replay-scene";
-import { codecSemanticBriefLines } from "@/lib/codec/semantic-brief";
+import { codecSemanticBriefLines, readerIssue, summaryIssue } from "@/lib/codec/semantic-brief";
 import { codecSemantic } from "@/lib/codec/semantic-contract";
 import {
   formatSemanticUsageAggregate,
@@ -112,6 +112,7 @@ import {
   activityLabel,
   InspectAgent,
   InspectName,
+  LastFailure,
   RosterControls,
   type RosterFilter,
   SessionInspector,
@@ -1610,6 +1611,17 @@ function Poster({
           </span>
           <strong className={styles.posterName}>{panel.identity.display_name}</strong>
           {caption && <span className={styles.posterCaption}>{caption}</span>}
+          {panel.last_failure &&
+            (panel.attention.value === "error" || panel.attention.value === "friction") && (
+              <span
+                className={cn(styles.posterCaption, styles.posterFailure)}
+                data-codec-last-failure
+              >
+                Last error · {panel.last_failure.value.reason}
+                {panel.last_failure.value.exit_code !== undefined &&
+                  ` · exit ${panel.last_failure.value.exit_code}`}
+              </span>
+            )}
         </span>
       </button>
     </div>
@@ -1796,6 +1808,7 @@ function CardActivity({ panel, parentName }: { panel: CodecPanelScene; parentNam
     <>
       <SessionDurations panel={panel} />
       <PanelStatusRail panel={panel} parentName={parentName} />
+      <LastFailure panel={panel} />
       {operation ? (
         <OperationCue panel={panel} operation={operation} />
       ) : currentFocus ? (
@@ -1898,13 +1911,13 @@ function PanelStatusRail({ panel, parentName }: { panel: CodecPanelScene; parent
           ending
         </Badge>
       )}
-      {panel.attention.value === "error" && (
+      {panel.attention.value === "error" && !panel.last_failure && (
         <Badge variant="destructive" title="A recent operation reported an error.">
           Recent error
         </Badge>
       )}
       {panel.artifact_cue && <ArtifactCue cue={panel.artifact_cue} />}
-      {panel.friction && (
+      {panel.friction && !(panel.friction.value === "recent-error" && panel.last_failure) && (
         <Badge
           variant="secondary"
           className="border-amber-400/50 text-amber-700 dark:text-amber-300"
@@ -1942,7 +1955,10 @@ function PanelStatusRail({ panel, parentName }: { panel: CodecPanelScene; parent
 
 function SemanticRead({ panel, current }: { panel: CodecPanelScene; current?: string }) {
   const semantic = codecSemantic(panel);
-  if (semantic?.state !== "current") return null;
+  if (!semantic) return null;
+  if (semantic.state !== "current") {
+    return panel.last_failure ? <small>AI summary · {summaryIssue(semantic)}</small> : null;
+  }
   const working = isWorking(panel);
   const briefLines = codecSemanticBriefLines(semantic).filter(
     (line) =>
@@ -2060,8 +2076,9 @@ function SemanticServiceUsage({ status }: { status: CodecSemanticServiceStatus }
           variant={status.running ? "outline" : "secondary"}
           title="Open semantic reader usage details"
         >
-          Summaries {status.running ? "on" : "off"} · {status.rolling_calls.used}/
-          {status.rolling_calls.limit} calls
+          Summaries{" "}
+          {!status.running ? "off" : status.rolling_calls.available === 0 ? "at limit" : "on"} ·{" "}
+          {status.rolling_calls.used}/{status.rolling_calls.limit} calls
           {status.last_error_code ? ` · ${humanizeCueToken(status.last_error_code)}` : ""}
         </Badge>
       </summary>
@@ -2078,9 +2095,11 @@ function SemanticServiceUsage({ status }: { status: CodecSemanticServiceStatus }
               <span>{route.harness}</span>
               {" → "}
               {route.resolved_model_id ?? route.invocation_model_id}
-              {route.model_attestation
-                ? ` · ${humanizeCueToken(route.model_attestation)}`
-                : " · not yet attested"}
+              {route.available === false
+                ? ` · ${readerIssue(route.reason_code)}`
+                : route.model_attestation
+                  ? ` · ${humanizeCueToken(route.model_attestation)}`
+                  : " · not yet attested"}
             </p>
           ))}
         </div>

@@ -28,6 +28,15 @@ export function codecEvidenceReceiptRows(panel: CodecPanelScene): CodecEvidenceR
   add(rows, "state", "context", panel.context_band);
   add(rows, "activity", "progress", panel.progress_rhythm);
   if (panel.operation) add(rows, "activity", "operation", panel.operation);
+  if (panel.last_failure) {
+    const { reason, action, exit_code } = panel.last_failure.value;
+    add(rows, "activity", "last error", {
+      ...panel.last_failure,
+      value: [reason, exit_code !== undefined && `exit ${exit_code}`, action]
+        .filter(Boolean)
+        .join(" · "),
+    });
+  }
   if (panel.artifact_cue) add(rows, "activity", "artifact", panel.artifact_cue);
   if (panel.friction) add(rows, "activity", "friction", panel.friction);
   if (panel.telemetry) add(rows, "source", "telemetry", panel.telemetry);

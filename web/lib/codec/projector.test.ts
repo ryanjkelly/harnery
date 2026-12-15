@@ -967,6 +967,49 @@ describe("projectScene", () => {
     expect(rhythm([duplicate, duplicate, duplicate, duplicate])).toBe("in-motion");
   });
 
+  test("last failure keeps its own span and timestamp after three other successes", () => {
+    const parent = ev({
+      event_type: "tool.requested",
+      span_id: "shell",
+      intent: "Verify the page",
+    });
+    const start = ev({
+      event_type: "command.started",
+      parent_span_id: "shell",
+      span_id: "verify",
+      tool_name: "sample",
+    });
+    const other = ev({
+      event_type: "command.started",
+      span_id: "build",
+      intent: "Build the client",
+      ts: "2026-08-16T10:04:50.000Z",
+    });
+    const failure = ev({
+      event_type: "command.completed",
+      span_id: "verify",
+      outcome: "error",
+      exit_code: 1,
+      failure_reason: "Expected text missing from page",
+      ts: "2026-08-16T10:04:55.000Z",
+    });
+    const successes = [56, 57, 58].map((second) =>
+      ev({ event_type: "tool.completed", outcome: "ok", ts: `2026-08-16T10:04:${second}.000Z` }),
+    );
+    const events = [parent, start, other, failure, ...successes];
+    const project = (now: string) =>
+      projectScene({ snapshot: snapshot([hb({})]), events, now }).panels[0]!;
+    const panel = project(NOW);
+    expect(panel.recent_actions.map((a) => a.outcome)).toEqual(["ok", "ok", "ok"]);
+    expect(panel.operation?.value.intent).toBe("Build the client");
+    expect(panel.last_failure).toMatchObject({
+      value: { action: "Verify the page", reason: "Expected text missing from page", exit_code: 1 },
+      observed_at: failure.ts,
+      evidence_event_ids: [start.event_id, failure.event_id],
+    });
+    expect(project("2026-08-16T10:10:00.000Z").last_failure).toBeUndefined();
+  });
+
   test("recent actions keep the newest three closed actions only", () => {
     const scene = projectScene({
       snapshot: snapshot([hb({})]),

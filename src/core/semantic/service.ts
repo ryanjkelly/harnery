@@ -51,7 +51,7 @@ import {
 import { stateDirMode, stateFileMode } from "../storage/modes.ts";
 import type { SemanticHarness } from "./contract.ts";
 import { runSemanticOnce, type SemanticOnceReport } from "./once.ts";
-import { semanticPendingPassDue } from "./scheduler.ts";
+import { SEMANTIC_INVALID_RETRY_COOLDOWN_MS, semanticPendingPassDue } from "./scheduler.ts";
 import {
   readSemanticServiceStatus,
   SEMANTIC_SERVICE_STATUS_SCHEMA_VERSION,
@@ -519,14 +519,17 @@ export async function runSemanticServiceDaemon(
               ...(input.callsPerHour !== undefined ? { callsPerHour: input.callsPerHour } : {}),
             })
           : false;
-        const hasEligibleDeferred = listSemanticAgentDocuments(coordRoot).some(
+        const hasRetryDue = listSemanticAgentDocuments(coordRoot).some(
           (document) =>
-            document.reader_outcome === "deferred" &&
-            Date.parse(document.receipt.eligible_after) <= sweepAt.getTime(),
+            (document.reader_outcome === "deferred" &&
+              Date.parse(document.receipt.eligible_after) <= sweepAt.getTime()) ||
+            (document.reader_outcome === "unavailable" &&
+              Date.parse(document.generated_at) + SEMANTIC_INVALID_RETRY_COOLDOWN_MS <=
+                sweepAt.getTime()),
         );
         if (
           hasPendingPassDue ||
-          hasEligibleDeferred ||
+          hasRetryDue ||
           (dirtySince !== undefined && sweepAt.getTime() - dirtySince >= debounceMs)
         ) {
           const report = await runOnce({

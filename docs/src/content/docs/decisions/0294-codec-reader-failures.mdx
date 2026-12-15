@@ -1,0 +1,44 @@
+---
+title: "ADR 0294: Explain command failures when a reader is offline"
+description: Keep a failed operation visible while the agent moves on and limit retries across sessions that share a reader.
+sidebar:
+  order: 294
+---
+
+**Date:** 2026-12-15
+
+**Status:** Accepted
+
+## Context
+
+An agent can run several successful commands while the previous error alert
+is still on screen. The current command and the three latest results can all
+describe different work from the command that failed. A signed-out reader
+could also spend most of the shared hourly allowance trying the same account
+for different sessions.
+
+## Alternatives considered
+
+Passing error output to the reader would expose arguments and potentially
+sensitive text. Switching providers on failure would send evidence outside
+the source harness chosen in ADR 0097. Raising the hourly limit would allow
+more failed attempts.
+
+## Decision
+
+Keep the four fixed reader routes. Check Claude sign-in with the same local
+profile used for model calls. Give structured replies a second turn to finish.
+Pause a failing reader across sessions while preserving the rolling count.
+The dashboard can report a missing sign-in even when the CLI is installed.
+
+Pair the failure with its own operation. Translate known error codes into
+short descriptions shared by Codec and the reader. Show the time and exit
+code when available. Keep the current action separate. A summary that
+predates a failure cannot explain it.
+
+## Consequences
+
+The last error can outlive the animation and newer successes. It stays local
+and expires with the evidence window or after five minutes. An unclassified
+failure may have only an exit code. Earlier events cannot gain a reason
+that the producer never recorded.
