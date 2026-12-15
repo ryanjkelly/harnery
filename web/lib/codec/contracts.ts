@@ -165,7 +165,12 @@ export interface CodecSemanticServiceStatus {
   state: "starting" | "running" | "stopping" | "stopped" | "not-started";
   pending_count: number;
   model_calls: number;
+  cache_hits?: number;
   rolling_calls: {
+    active_sessions?: number;
+    eligible_readers?: number;
+    priority_reserve?: number;
+    routine_available?: number;
     used: number;
     limit: number;
     available: number;

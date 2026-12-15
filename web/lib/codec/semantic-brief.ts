@@ -75,6 +75,10 @@ export function readerIssue(code?: string): string {
       return "Unexpected model";
     case "model_unavailable":
       return "Model unavailable";
+    case "subscription_low":
+      return "Low subscription allowance";
+    case "priority_reserve":
+      return "Remaining calls reserved for priority events";
     case "rate_cap":
       return "Hourly call limit reached";
     default:

@@ -204,7 +204,7 @@ function acceptedDocument(): SemanticAgentReadModelV2 {
       configured_model: "gpt-5.6-luna",
       resolved_model_id: "gpt-5.6-luna",
       model_attestation: "requested-only",
-      prompt_contract_version: 4,
+      prompt_contract_version: 5,
     },
     meaning: {
       headline: field("Verifying", "high"),

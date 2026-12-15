@@ -1,6 +1,5 @@
 import type { V3HeartbeatMaterialization } from "../agents/state/live-coordination-view.ts";
 import { readLiveCoordinationRows } from "../agents/state/live-coordination-view.ts";
-import { commandErrorLabel, isCommandErrorClass } from "../events/v3/live-observation.ts";
 import type { EventV3 } from "../events/v3/contract.ts";
 import {
   type CoordinationGenerationViewV3,
@@ -8,11 +7,13 @@ import {
   projectCoordinationViewV3,
 } from "../events/v3/coordination-view.ts";
 import { canonicalJsonV3, sha256V3 } from "../events/v3/index.ts";
+import { commandErrorLabel, isCommandErrorClass } from "../events/v3/live-observation.ts";
 import { type ReadLedgerV3Result, readLedgerV3 } from "../events/v3/reader.ts";
 import { type PresenceCodecDigest, projectPresenceCodecDigests } from "../presence/codec-digest.ts";
 import {
   SEMANTIC_EVIDENCE_CONTRACT_VERSION,
   SEMANTIC_EVIDENCE_SCHEMA_VERSION,
+  SEMANTIC_TERMINAL_WINDOW_MS,
   type SemanticEvidenceObservationV1,
   type SemanticEvidenceV1,
   type SemanticHarness,
@@ -20,7 +21,7 @@ import {
 import { isSemanticPrivacySafe, validateSemanticEvidencePrivacy } from "./validate.ts";
 
 const MAX_RECENT = 8;
-export const SEMANTIC_RECENTLY_ENDED_WINDOW_MS = 30 * 60_000;
+export const SEMANTIC_RECENTLY_ENDED_WINDOW_MS = SEMANTIC_TERMINAL_WINDOW_MS;
 
 /** Read canonical V3 authority and project one privacy-safe envelope per active generation. */
 export function buildSemanticEvidenceV1(

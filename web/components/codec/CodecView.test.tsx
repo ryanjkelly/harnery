@@ -191,7 +191,7 @@ function sampleCard() {
         />
       </AppRouterContext.Provider>,
     );
-  return { panel, render };
+  return { panel, render, scene };
 }
 
 for (const width of [390, 1600]) {
@@ -273,4 +273,53 @@ test("Theater shows fresh AI context instead of a generic operation, retaining s
   expect(cards).toContain("Read package info");
   expect(cards).toContain("Out of date");
   expect(cards).not.toContain(summary);
+});
+
+test("the summary panel distinguishes protected priority slots, exhausted readers and reused results", () => {
+  const { scene, render } = sampleCard();
+  const usage = {
+    call_count: 0,
+    outcomes: { accepted: 0, invalid: 0, unavailable: 0, deferred: 0 },
+    native_tokens: {},
+    estimated_tokens: {},
+    invalid_reasons: {},
+    unreported_calls: 0,
+    breakdowns: [],
+  };
+  scene.semantic_service = {
+    state: "running",
+    running: true,
+    stale: false,
+    pending_count: 1,
+    model_calls: 156,
+    cache_hits: 3,
+    rolling_calls: {
+      used: 156,
+      limit: 195,
+      available: 39,
+      eligible_readers: 4,
+      active_sessions: 13,
+      priority_reserve: 39,
+      routine_available: 0,
+    },
+    routes: [
+      {
+        harness: "codex",
+        configured_model: "gpt-5.6-luna",
+        invocation_model_id: "gpt-5.6-luna",
+        available: false,
+        reason_code: "subscription_low",
+      },
+    ],
+    rolling_usage: usage,
+    process_usage: usage,
+  };
+  const html = render(1600);
+  expect(html).toContain("Summaries priority only · 156/195 calls");
+  expect(html).toContain("39 reserved for priority events");
+  expect(html).toContain("13 active sessions · 4 eligible readers");
+  expect(html).toContain("Low subscription allowance");
+  expect(html).toContain("Verified summaries reused from cache this run · 3");
+  scene.semantic_service.rolling_calls = { used: 0, available: 0, limit: 0 };
+  expect(render(1600)).toContain("waiting for readers");
 });

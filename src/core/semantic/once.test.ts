@@ -4,12 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import { type SemanticAdapter, semanticFallbackReaders } from "./adapters.ts";
-import type {
-  SemanticConfiguredModel,
-  SemanticEvidenceV1,
-  SemanticHarness,
-  SemanticModelReplyV2,
-} from "./contract.ts";
+import type { SemanticConfiguredModel, SemanticEvidenceV1, SemanticHarness } from "./contract.ts";
 import { runSemanticOnce } from "./once.ts";
 import { listSemanticReviewCandidates } from "./review.ts";
 import {
@@ -23,6 +18,7 @@ import {
   estimateVisibleSemanticUsage,
   unreportedSemanticUsage,
 } from "./usage.ts";
+import { semanticReaderRequestId } from "./validate.ts";
 
 const EVENT_ONE = "evt_01922e33-7abc-7def-8abc-0123456789ab";
 const EVENT_TWO = "evt_01922e33-7abd-7def-8abc-0123456789ab";
@@ -58,35 +54,33 @@ function evidence(digestChar = "a"): SemanticEvidenceV1 {
   };
 }
 
-function reply(source: SemanticEvidenceV1): SemanticModelReplyV2 {
+function reply(source: SemanticEvidenceV1) {
   return {
-    schema_version: 2,
-    generation_id: source.generation_id,
-    evidence_digest: source.evidence_digest,
+    request_id: semanticReaderRequestId(source),
     meaning: {
       headline: {
         value: "Verifying semantic reading",
         basis: "model-synthesis",
         confidence: "high",
-        evidence_event_ids: [EVENT_TWO],
+        evidence_event_ids: [2],
       },
       summary: {
         value: "The agent is testing the semantic read-model contract.",
         basis: "model-synthesis",
         confidence: "high",
-        evidence_event_ids: [EVENT_ONE, EVENT_TWO],
+        evidence_event_ids: [1, 2],
       },
       phase: {
         value: "verifying",
         basis: "model-synthesis",
         confidence: "high",
-        evidence_event_ids: [EVENT_TWO],
+        evidence_event_ids: [2],
       },
       expression_cue: {
         value: "verifying",
         basis: "model-synthesis",
         confidence: "medium",
-        evidence_event_ids: [EVENT_TWO],
+        evidence_event_ids: [2],
       },
     },
   };
@@ -222,6 +216,7 @@ describe("semantic reader fallback", () => {
       rmSync(join(semanticPaths(root).agents, `${GENERATION}.json`));
       expect(await runSemanticOnce(input)).toMatchObject({ model_calls: 0, cache_hits: 1 });
       const changed = evidence("b");
+      changed.source.observed_through_ts = new Date(Date.parse(NOW) + 300_000).toISOString();
       const recovered = await runSemanticOnce({
         ...input,
         evidence: [changed],
@@ -360,6 +355,10 @@ describe("semantic once", () => {
       expect((await runSemanticOnce({ ...input, evidence: [source, changed] })).model_calls).toBe(
         0,
       );
+      changed.source = {
+        ...other.source,
+        observed_through_ts: new Date(Date.parse(NOW) + 300_000).toISOString(),
+      };
       const recovered = await runSemanticOnce({
         ...input,
         evidence: [source, changed],
@@ -552,7 +551,7 @@ describe("semantic once", () => {
       expect(report.outcomes[0]?.action).toBe("deferred");
       expect(calls.count).toBe(1);
       expect(readSemanticManifest(root)).toMatchObject({
-        prompt_contract_version: 4,
+        prompt_contract_version: 5,
         call_history: [
           {
             generation_id: GENERATION,
@@ -629,4 +628,168 @@ describe("semantic once", () => {
       removeDir(root);
     }
   });
+});
+
+describe("adaptive reader admission", () => {
+  test("skips a tight subscription, then reuses the backup cache after primary recovery", async () => {
+    const root = fixtureRoot();
+    try {
+      const source = evidence();
+      setBackups(root, ["claude-code"]);
+      const calls = { count: 0 };
+      const input = {
+        coordRoot: root,
+        evidence: [source],
+        adapters: fakeAdapters(source, calls),
+        now: () => new Date(NOW),
+      };
+      const result = await runSemanticOnce({
+        ...input,
+        readerTight: (_, reader) => reader.harness === "codex",
+      });
+      expect(result.outcomes[0]).toMatchObject({
+        reader_harness: "claude-code",
+        action: "accepted",
+      });
+      expect(readSemanticManifest(root)?.budget).toMatchObject({ limit: 60, eligible_readers: 1 });
+      expect(readSemanticManifest(root)?.adapter_resolutions.codex?.reason_code).toBe(
+        "subscription_low",
+      );
+      rmSync(join(semanticPaths(root).agents, `${GENERATION}.json`));
+      const replay = await runSemanticOnce(input);
+      expect(replay).toMatchObject({ cache_hits: 1, model_calls: 0 });
+      expect(calls.count).toBe(1);
+      expect(inspectSemanticDocument(root, GENERATION)?.reader.harness).toBe("claude-code");
+    } finally {
+      removeDir(root);
+    }
+  });
+
+  test("saves the last slots for priority events and starts the first error immediately", async () => {
+    const root = fixtureRoot();
+    try {
+      const run = (source: SemanticEvidenceV1) =>
+        runSemanticOnce({
+          coordRoot: root,
+          evidence: [source],
+          adapters: fakeAdapters(source, { count: 0 }),
+          now: () => new Date(NOW),
+        });
+      await run(evidence());
+      const state = readSemanticManifest(root)!;
+      state.call_history = Array.from({ length: 48 }, () => ({ ...state.call_history[0]! }));
+      writeSemanticManifest(root, state);
+      expect((await run(evidence("b"))).model_calls).toBe(0);
+      expect(inspectSemanticDocument(root, GENERATION)?.receipt).toMatchObject({
+        reason_code: "priority_reserve",
+      });
+      const failed = {
+        ...evidence("c"),
+        attention: { kind: "error" as const, event_id: EVENT_ONE, observed_at: NOW },
+      };
+      expect((await run(failed)).model_calls).toBe(1);
+      expect(readSemanticManifest(root)?.call_history.at(-1)).toMatchObject({
+        priority: true,
+        attention_kind: "error",
+      });
+      expect(
+        (await run({ ...failed, evidence_digest: evidence("d").evidence_digest })).model_calls,
+      ).toBe(0);
+    } finally {
+      removeDir(root);
+    }
+  });
+
+  test("switches at the per-reader limit and keeps the shared cap", async () => {
+    const root = fixtureRoot();
+    try {
+      const source = evidence();
+      setBackups(root, ["cursor", "claude-code"]);
+      const run = (item: SemanticEvidenceV1) =>
+        runSemanticOnce({
+          coordRoot: root,
+          evidence: [item],
+          adapters: fakeAdapters(item, { count: 0 }),
+          now: () => new Date(NOW),
+        });
+      await run(source);
+      const state = readSemanticManifest(root)!;
+      state.call_history = Array.from({ length: 120 }, (_, i) => ({
+        generation_id: `gen_prior${i}`,
+        started_at: NOW,
+        reader_harness: "codex" as const,
+      }));
+      writeSemanticManifest(root, state);
+      const result = await run(evidence("b"));
+      expect(result.model_calls).toBe(1);
+      expect(result.outcomes[0]).toMatchObject({ reader_harness: "cursor", action: "accepted" });
+      expect(readSemanticManifest(root)?.budget?.limit).toBe(240);
+    } finally {
+      removeDir(root);
+    }
+  });
+
+  test("withholds requests when every approved reader has low quota", async () => {
+    const root = fixtureRoot();
+    try {
+      const source = evidence();
+      const result = await runSemanticOnce({
+        coordRoot: root,
+        evidence: [source],
+        adapters: fakeAdapters(source, { count: 0 }),
+        readerTight: () => true,
+        now: () => new Date(NOW),
+      });
+      expect(result.model_calls).toBe(0);
+      expect(readSemanticManifest(root)?.budget?.limit).toBe(0);
+      expect(inspectSemanticDocument(root, GENERATION)?.receipt).toMatchObject({
+        reason_code: "subscription_low",
+      });
+    } finally {
+      removeDir(root);
+    }
+  });
+});
+
+test("never spends a call on expired live evidence but retains recent terminal results", async () => {
+  const root = fixtureRoot();
+  try {
+    const source = evidence();
+    const calls = { count: 0 };
+    const run = (item: SemanticEvidenceV1, age: number) =>
+      runSemanticOnce({
+        coordRoot: root,
+        evidence: [item],
+        adapters: fakeAdapters(item, calls),
+        now: () => new Date(Date.parse(NOW) + age),
+      });
+    expect((await run(source, 300_000)).model_calls).toBe(0);
+    const terminal = { ...source, recent: [{ ...source.recent[0]!, kind: "terminal" as const }] };
+    expect((await run(terminal, 300_000)).model_calls).toBe(1);
+    expect((await run(terminal, 1_800_000)).evidence_count).toBe(0);
+    expect(calls.count).toBe(1);
+  } finally {
+    removeDir(root);
+  }
+});
+
+test("the live reader pauses between sessions so later events can change the queue", async () => {
+  const root = fixtureRoot();
+  try {
+    const first = evidence();
+    const next = { ...evidence("b"), generation_id: `${GENERATION.slice(0, -1)}c` };
+    const report = await runSemanticOnce({
+      coordRoot: root,
+      evidence: [first, next],
+      adapters: fakeAdapters(first, { count: 0 }),
+      now: () => new Date(NOW),
+      yieldAfterReading: true,
+    });
+    expect(report.model_calls).toBe(1);
+    expect(readSemanticManifest(root)?.pending.map((p) => p.generation_id)).toEqual([
+      next.generation_id,
+    ]);
+  } finally {
+    removeDir(root);
+  }
 });

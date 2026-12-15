@@ -6,11 +6,7 @@ import { processAlive } from "../../lib/process-alive.ts";
 import type { CodeIdentityRecord } from "../code-identity.ts";
 import type { SemanticHarness } from "./contract.ts";
 import { SEMANTIC_READER_ROUTES } from "./routes.ts";
-import {
-  activeSemanticCallHistory,
-  SEMANTIC_HARD_CALLS_PER_HOUR,
-  semanticRateCap,
-} from "./scheduler.ts";
+import { activeSemanticCallHistory, semanticAllowance, semanticBudget } from "./scheduler.ts";
 import { readSemanticManifest, type SemanticReaderResolution, semanticPaths } from "./storage.ts";
 import {
   aggregateSemanticUsage,
@@ -58,6 +54,10 @@ export interface SemanticServiceStatus {
   rolling_calls?: {
     used: number;
     limit: number;
+    active_sessions: number;
+    eligible_readers: number;
+    priority_reserve: number;
+    routine_available: number;
     available: number;
     eligible_after?: string;
   };
@@ -81,11 +81,8 @@ export function readSemanticServiceStatus(coordRootRaw: string): SemanticService
   const manifest = safeManifest(coordRoot);
   const now = Date.now();
   const history = activeSemanticCallHistory(manifest?.call_history ?? [], now);
-  const limit = Math.min(
-    SEMANTIC_HARD_CALLS_PER_HOUR,
-    Math.max(1, Math.floor(record?.calls_per_hour ?? SEMANTIC_HARD_CALLS_PER_HOUR)),
-  );
-  const cap = semanticRateCap(history, now, limit);
+  const budget = manifest?.budget ?? semanticBudget(0, 0);
+  const { shared: cap, routine } = semanticAllowance(history, now, budget);
   const rollingUsage = aggregateSemanticUsage(
     history.map((call) => ({
       source_harness: call.source_harness,
@@ -107,7 +104,11 @@ export function readSemanticServiceStatus(coordRootRaw: string): SemanticService
     pending_count: manifest?.pending.length ?? 0,
     rolling_calls: {
       used: history.length,
-      limit,
+      limit: budget.limit,
+      active_sessions: budget.active_sessions,
+      eligible_readers: budget.eligible_readers,
+      priority_reserve: budget.priority_reserve,
+      routine_available: routine.available,
       available: cap.available,
       ...(cap.eligible_after ? { eligible_after: cap.eligible_after } : {}),
     },

@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { removeDir } from "../../tests/helpers/remove-dir.ts";
 import { createHarneryProgram, type EmitContext } from "../commander.ts";
 
+import { acquireSemanticServiceLease } from "../core/semantic/service.ts";
+
 const roots: string[] = [];
 
 afterEach(() => {
@@ -71,7 +73,7 @@ describe("semantic command", () => {
       running: false,
       stale: false,
       pending_count: 0,
-      rolling_calls: { used: 0, limit: 120, available: 120 },
+      rolling_calls: { used: 0, limit: 0, available: 0 },
       rolling_usage: { call_count: 0, unreported_calls: 0 },
       process_usage: { call_count: 0, unreported_calls: 0 },
       routes: [
@@ -109,4 +111,18 @@ describe("semantic command", () => {
       candidates: [],
     });
   });
+});
+
+test("a manual pass cannot double spend an active reader's budget", async () => {
+  const root = fixture();
+  const release = acquireSemanticServiceLease(root);
+  try {
+    const { error } = await run(["semantic", "once", "--root", root]);
+    expect(error).toMatchObject({
+      code: "semantic_once_failed",
+      message: expect.stringContaining("already running"),
+    });
+  } finally {
+    release();
+  }
 });

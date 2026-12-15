@@ -22,7 +22,7 @@ import { readLocalConfig } from "../config.ts";
 import {
   SEMANTIC_HARNESSES,
   type SemanticHarness,
-  SemanticModelReplyV2Schema,
+  SemanticReaderReplySchema,
   type SemanticUsageReceiptV1,
 } from "./contract.ts";
 import { SEMANTIC_READER_ROUTES, type SemanticReaderRoute } from "./routes.ts";
@@ -196,7 +196,7 @@ function createAdapter(
     async invoke(
       prompt,
       timeoutMs = DEFAULT_TIMEOUT_MS,
-      responseSchema = SemanticModelReplyV2Schema,
+      responseSchema = SemanticReaderReplySchema,
     ) {
       if (!whichBin(route.binary)) {
         return {

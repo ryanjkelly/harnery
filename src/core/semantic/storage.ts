@@ -40,7 +40,8 @@ export interface SemanticReaderResolution {
     | "harness_unavailable"
     | "authentication_unavailable"
     | "model_unavailable"
-    | "model_mismatch";
+    | "model_mismatch"
+    | "subscription_low";
   discovered_at: string;
 }
 
@@ -48,6 +49,7 @@ export interface SemanticPendingItem {
   generation_id: string;
   evidence_digest: `sha256:${string}`;
   band: 1 | 2;
+  attention_kind?: string;
   pending_since: string;
 }
 
@@ -57,6 +59,8 @@ export interface SemanticCallReceipt {
   source_harness?: SemanticHarness;
   reader_harness?: SemanticHarness;
   rate_limited?: true;
+  priority?: true;
+  attention_kind?: string;
   configured_model?: SemanticConfiguredModel;
   resolved_model_id?: string;
   model_attestation?: "verified" | "requested-only";
@@ -69,7 +73,15 @@ export interface SemanticCallReceipt {
   usage?: SemanticUsageReceiptV1;
 }
 
+export interface SemanticBudget {
+  active_sessions: number;
+  eligible_readers: number;
+  limit: number;
+  priority_reserve: number;
+}
+
 export interface SemanticManifestV2 {
+  budget?: SemanticBudget;
   schema_version: typeof SEMANTIC_MANIFEST_SCHEMA_VERSION;
   ledger_genesis_id: string;
   cursor?: LedgerCursorV3;

@@ -34,7 +34,7 @@ describe("semantic service efficiency", () => {
       cursor,
       configuration_digest: `sha256:${"b".repeat(64)}`,
       evidence_contract_version: 1,
-      prompt_contract_version: 4,
+      prompt_contract_version: 5,
       adapter_resolutions: {},
       pending: [
         {

@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import type { Command } from "commander";
 import type { EmitContext, HarneryProgramContext } from "../commander.ts";
 import {
+  acquireSemanticServiceLease,
   createSemanticAdapters,
   discoverSemanticReaders,
   inspectSemanticDocument,
@@ -33,15 +34,20 @@ export function registerSemanticCommand(
     .command("once")
     .description("Run one bounded semantic pass with the preferred and approved backup readers")
     .option("--root <path>", "Explicit coordination root")
-    .option("--calls-per-hour <count>", "Configured call ceiling below the hard limit", integer)
+    .option(
+      "--calls-per-hour <count>",
+      "Lower the adaptive rolling-hour ceiling (maximum 240)",
+      integer,
+    )
     .action(async (options: { root?: string; callsPerHour?: number }) => {
       try {
-        emit.data(
-          await runSemanticOnce({
-            coordRoot: resolve(options.root ?? coordRoot(context)),
-            callsPerHour: options.callsPerHour,
-          }),
-        );
+        const root = resolve(options.root ?? coordRoot(context));
+        const release = acquireSemanticServiceLease(root);
+        try {
+          emit.data(await runSemanticOnce({ coordRoot: root, callsPerHour: options.callsPerHour }));
+        } finally {
+          release();
+        }
       } catch (error) {
         emitFailure(emit, "semantic_once_failed", error);
       }
@@ -55,7 +61,11 @@ export function registerSemanticCommand(
     .command("start")
     .description("Start or resume the detached per-root semantic reader service")
     .option("--root <path>", "Explicit coordination root")
-    .option("--calls-per-hour <count>", "Configured call ceiling below the hard limit", integer)
+    .option(
+      "--calls-per-hour <count>",
+      "Lower the adaptive rolling-hour ceiling (maximum 240)",
+      integer,
+    )
     .action(async (options: { root?: string; callsPerHour?: number }) => {
       try {
         emit.data(
@@ -103,7 +113,11 @@ export function registerSemanticCommand(
     .command("daemon", { hidden: true })
     .description("Internal detached semantic service entrypoint")
     .option("--root <path>", "Explicit coordination root")
-    .option("--calls-per-hour <count>", "Configured call ceiling below the hard limit", integer)
+    .option(
+      "--calls-per-hour <count>",
+      "Lower the adaptive rolling-hour ceiling (maximum 240)",
+      integer,
+    )
     .option("--keep-pause", "Exit instead of clearing an operator pause (automatic starts)")
     .action(async (options: { root?: string; callsPerHour?: number; keepPause?: boolean }) => {
       try {

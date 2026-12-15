@@ -335,11 +335,12 @@ describe("semantic service", () => {
     const root = fixture();
     const startedAt = new Date(Date.now() - 1_000).toISOString();
     writeSemanticManifest(root, {
+      budget: { active_sessions: 2, eligible_readers: 1, limit: 60, priority_reserve: 12 },
       schema_version: 2,
       ledger_genesis_id: "gex_fixture",
       configuration_digest: `sha256:${"a".repeat(64)}`,
       evidence_contract_version: 1,
-      prompt_contract_version: 4,
+      prompt_contract_version: 5,
       adapter_resolutions: {},
       pending: [],
       call_history: [
@@ -390,7 +391,13 @@ describe("semantic service", () => {
     writeStatus("after-restart", 0);
     const after = readSemanticServiceStatus(root);
 
-    expect(before.rolling_calls).toMatchObject({ used: 2, limit: 120, available: 118 });
+    expect(before.rolling_calls).toMatchObject({
+      used: 2,
+      limit: 60,
+      available: 58,
+      routine_available: 46,
+      priority_reserve: 12,
+    });
     expect(before.rolling_usage).toMatchObject({
       call_count: 2,
       outcomes: { accepted: 1, invalid: 1 },
@@ -422,7 +429,7 @@ describe("semantic service", () => {
       cursor: oldCursor,
       configuration_digest: `sha256:${"b".repeat(64)}`,
       evidence_contract_version: 1,
-      prompt_contract_version: 4,
+      prompt_contract_version: 5,
       adapter_resolutions: {},
       pending: [],
       call_history: [],
@@ -512,7 +519,7 @@ describe("semantic service", () => {
         configured_model: "gpt-5.6-luna",
         resolved_model_id: "gpt-5.6-luna",
         model_attestation: "requested-only",
-        prompt_contract_version: 4,
+        prompt_contract_version: 5,
       },
       receipt: {
         reason_code: "rate_cap",
@@ -525,7 +532,7 @@ describe("semantic service", () => {
       cursor,
       configuration_digest: `sha256:${"b".repeat(64)}`,
       evidence_contract_version: 1,
-      prompt_contract_version: 4,
+      prompt_contract_version: 5,
       adapter_resolutions: {},
       pending: [],
       call_history: [],

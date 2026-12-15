@@ -3,12 +3,16 @@ import {
   SEMANTIC_MIN_AMBIENT_GENERATION_CALL_INTERVAL_MS,
   SEMANTIC_MIN_PRIORITY_GENERATION_CALL_INTERVAL_MS,
   selectSemanticPending,
+  semanticAllowance,
+  semanticBudget,
   semanticGenerationCallEligible,
   semanticPendingCallIntervalMs,
+  semanticPendingEligible,
   semanticPendingPassDue,
   semanticPriorityBand,
   semanticRateCap,
   semanticReaderCooldown,
+  semanticRosterSize,
 } from "./scheduler.ts";
 
 const pending = (generationId: string, pendingSince = "2026-08-22T20:00:00.000Z") => ({
@@ -98,7 +102,7 @@ describe("semantic fair scheduler", () => {
   });
 
   test("hard-caps any configured hourly limit and names the next eligible time", () => {
-    const history = Array.from({ length: 120 }, () => ({
+    const history = Array.from({ length: 240 }, () => ({
       generation_id: "gen_a",
       started_at: "2026-08-22T20:00:00.000Z",
     }));
@@ -180,7 +184,7 @@ describe("semantic fair scheduler", () => {
   });
 
   test("runs one matured pass at the hourly cap so deferred receipts can be published", () => {
-    const callHistory = Array.from({ length: 120 }, (_, index) => ({
+    const callHistory = Array.from({ length: 240 }, (_, index) => ({
       generation_id: `gen_${index}`,
       started_at: "2026-08-22T20:00:00.000Z",
     }));
@@ -193,4 +197,92 @@ describe("semantic fair scheduler", () => {
       }),
     ).toBe(true);
   });
+});
+
+describe("adaptive reader budget", () => {
+  const now = Date.parse("2026-08-22T20:30:00.000Z");
+  const call = (seconds: number) => ({
+    generation_id: "gen_a",
+    started_at: new Date(now - seconds * 1000).toISOString(),
+  });
+
+  test("counts recent evidence and charged sessions only once and expires quiet sessions", () => {
+    const recent = (id: string, seconds: number) =>
+      ({
+        generation_id: id,
+        source: { observed_through_ts: call(seconds).started_at },
+      }) as Parameters<typeof semanticRosterSize>[0][number];
+    expect(
+      semanticRosterSize(
+        [recent("gen_a", 5), recent("gen_b", 3), recent("gen_c", 3600)],
+        [
+          call(3),
+          call(10),
+          { ...call(3599), generation_id: "gen_d" },
+          { ...call(3600), generation_id: "gen_e" },
+        ],
+        now,
+      ),
+    ).toBe(3);
+  });
+
+  test("scales with demand and eligible readers while preserving lower operator limits", () => {
+    expect(semanticBudget(1, 4).limit).toBe(60);
+    expect(semanticBudget(13, 4)).toEqual({
+      active_sessions: 13,
+      eligible_readers: 4,
+      limit: 195,
+      priority_reserve: 39,
+    });
+    expect([0, 1, 2, 3, 4].map((n) => semanticBudget(32, n).limit)).toEqual([
+      0, 120, 180, 240, 240,
+    ]);
+    expect(semanticBudget(30, 4, 7)).toMatchObject({ limit: 7, priority_reserve: 1 });
+    expect(semanticBudget(30, 4, 1000).limit).toBe(240);
+    expect(semanticAllowance([], now, semanticBudget(3, 0)).shared.available).toBe(0);
+  });
+
+  test("protects a fifth for priority work without reserving it twice", () => {
+    const calls = Array.from({ length: 48 }, (_, i) => call(i + 1));
+    const budget = semanticBudget(3, 2);
+    const ready = semanticAllowance(calls, now, budget);
+    expect(ready.shared.available).toBe(12);
+    expect(ready.routine.available).toBe(0);
+    expect(ready.routine.eligible_after).toBe(new Date(now + 3552000).toISOString());
+    const after = semanticAllowance(
+      [...calls.slice(1), { ...call(1), priority: true }],
+      now,
+      budget,
+    );
+    expect(after.routine.available).toBe(1);
+    expect(after.shared.available).toBe(12);
+  });
+
+  test("after shrinking the ceiling waits until enough charges have expired", () => {
+    expect(semanticRateCap([call(1), call(50), call(20)], now, 2).eligible_after).toBe(
+      new Date(now + 3580000).toISOString(),
+    );
+  });
+
+  test("prioritizes the first new incident, then paces repeats", () => {
+    const error = { ...pending("gen_a"), band: 1 as const, attention_kind: "error" };
+    expect(semanticPendingEligible([call(10)], error, now)).toBe(true);
+    expect(semanticPendingEligible([{ ...call(10), attention_kind: "error" }], error, now)).toBe(
+      false,
+    );
+    expect(semanticPendingEligible([{ ...call(120), attention_kind: "error" }], error, now)).toBe(
+      true,
+    );
+    expect(semanticPendingEligible([call(10)], error, now, 60_000)).toBe(false);
+  });
+});
+
+test("a new incident jumps the backlog only on the transition into attention", () => {
+  const urgent = { ...pending("gen_error"), band: 1 as const, attention_kind: "error" };
+  const routine = pending("gen_unread");
+  const old = { generation_id: "gen_error", started_at: urgent.pending_since };
+  expect(selectSemanticPending([routine, urgent], undefined, [old])).toBe(urgent);
+  expect(
+    selectSemanticPending([routine, urgent], undefined, [{ ...old, attention_kind: "error" }]),
+  ).toBe(routine);
 });

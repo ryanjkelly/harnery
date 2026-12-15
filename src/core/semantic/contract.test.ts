@@ -6,13 +6,16 @@ import {
   type SemanticEvidenceV1,
   SemanticEvidenceV1Schema,
   type SemanticModelReplyV2,
-  semanticModelReplyV2SchemaFor,
+  SemanticReaderReplySchema,
 } from "./contract.ts";
+import { buildSemanticPrompt } from "./prompt.ts";
 import {
   classifySemanticValidationIssues,
   isSemanticPrivacySafe,
+  semanticReaderRequestId,
   validateSemanticEvidencePrivacy,
   validateSemanticModelReply,
+  validateSemanticReaderReply,
 } from "./validate.ts";
 
 const EVENT_ONE = "evt_01922e33-7abc-7def-8abc-0123456789ab";
@@ -105,26 +108,95 @@ describe("semantic read-model contract", () => {
   test("accepts one evidence-cited model reply", () => {
     const source = evidence();
     expect(Value.Check(SemanticEvidenceV1Schema, source)).toBe(true);
-    expect(Value.Check(semanticModelReplyV2SchemaFor(source), reply())).toBe(true);
-    expect(
-      Value.Check(semanticModelReplyV2SchemaFor(source), {
-        ...reply(),
-        generation_id: "gen_01922e33-7abe-7def-8abc-0123456789ab",
-      }),
-    ).toBe(false);
-    expect(
-      Value.Check(semanticModelReplyV2SchemaFor(source), {
-        ...reply(),
-        meaning: {
-          ...reply().meaning,
-          phase: {
-            ...reply().meaning.phase,
-            evidence_event_ids: ["evt_01922e33-7abe-7def-8abc-0123456789ab"],
-          },
-        },
-      }),
-    ).toBe(false);
     expect(validateSemanticModelReply(reply(), source)).toEqual({ ok: true, value: reply() });
+  });
+
+  function readerReply(source: SemanticEvidenceV1) {
+    return {
+      request_id: semanticReaderRequestId(source),
+      meaning: Object.fromEntries(
+        Object.entries(reply().meaning).map(([name, field]) => [
+          name,
+          {
+            ...field,
+            evidence_event_ids: field.evidence_event_ids.map(
+              (id) => source.evidence_event_ids.indexOf(id) + 1,
+            ),
+          },
+        ]),
+      ),
+    };
+  }
+
+  test("keeps native schema and the entire prefix identical between unrelated sessions", () => {
+    const source = evidence();
+    const first = buildSemanticPrompt(source);
+    const other = buildSemanticPrompt({
+      ...source,
+      source_harness: "claude-code",
+      generation_id: "gen_01922e33-7abe-7def-8abc-0123456789ab",
+      evidence_digest: `sha256:${"b".repeat(64)}`,
+      evidence_event_ids: [EVENT_TWO],
+      task: undefined,
+    });
+    const [prefix, suffix] = first.prompt.split("Evidence JSON begins after this line:\n");
+    const [secondPrefix, secondSuffix] = other.prompt.split(
+      "Evidence JSON begins after this line:\n",
+    );
+    expect(prefix).toBe(secondPrefix);
+    expect(prefix).toContain(JSON.stringify(first.response_schema));
+    expect(JSON.stringify(first.response_schema)).toBe(JSON.stringify(other.response_schema));
+    expect(suffix).not.toBe(secondSuffix);
+    expect(first.prompt).not.toContain(EVENT_ONE);
+    expect(first.prompt).not.toContain(GENERATION);
+    expect(first.prompt).not.toContain(DIGEST);
+    expect(JSON.parse(suffix)).toMatchObject({
+      request_id: semanticReaderRequestId(source),
+      task: { event_id: 1 },
+      operation: { event_id: 2 },
+      recent: [{ event_id: 2 }],
+      evidence_event_ids: [1, 2],
+    });
+    expect(JSON.parse(secondSuffix)).toMatchObject({
+      operation: { event_id: 1 },
+      recent: [{ event_id: 1 }],
+      evidence_event_ids: [1],
+    });
+    expect(() => buildSemanticPrompt({ ...source, evidence_event_ids: [EVENT_ONE] })).toThrow(
+      "unlisted event",
+    );
+    expect(() =>
+      buildSemanticPrompt({ ...source, task: { event_id: EVENT_ONE, value: "Read /tmp/private" } }),
+    ).toThrow("privacy");
+  });
+
+  test("binds the compact IDs before expanding all citations to real event IDs", () => {
+    const source = evidence();
+    const wire = readerReply(source);
+    expect(Value.Check(SemanticReaderReplySchema, wire)).toBe(true);
+    expect(validateSemanticReaderReply(wire, source)).toEqual({ ok: true, value: reply() });
+    for (const mismatch of [
+      { generation_id: "gen_01922e33-7abe-7def-8abc-0123456789ab" },
+      { evidence_digest: `sha256:${"b".repeat(64)}` },
+      { evidence_event_ids: [EVENT_TWO, EVENT_ONE] },
+    ]) {
+      const result = validateSemanticReaderReply(wire, { ...source, ...mismatch });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(classifySemanticValidationIssues(result.issues)).toEqual(["identity"]);
+    }
+    for (const refs of [[0], [-1], [1.1], [1, 1], [3], [65], ["2"], [EVENT_TWO], []]) {
+      const invalid = readerReply(source);
+      const meaning = {
+        ...invalid.meaning,
+        phase: { ...invalid.meaning.phase, evidence_event_ids: refs },
+      };
+      expect(validateSemanticReaderReply({ ...invalid, meaning }, source).ok).toBe(false);
+    }
+    wire.meaning.recent_result.evidence_event_ids = [1];
+    const unsupported = validateSemanticReaderReply(wire, source);
+    expect(unsupported.ok).toBe(false);
+    if (!unsupported.ok)
+      expect(classifySemanticValidationIssues(unsupported.issues)).toEqual(["unsupported_claim"]);
   });
 
   test("rejects unsupported or overconfident expression cues", () => {

@@ -447,6 +447,7 @@ export async function runSemanticServiceDaemon(
         coordRoot: options.coordRoot,
         callsPerHour: options.callsPerHour,
         debounceMs: options.debounceMs,
+        yieldAfterReading: true,
         shouldStop: options.shouldStop,
       }));
   const startedAt = now().toISOString();
@@ -517,7 +518,7 @@ export async function runSemanticServiceDaemon(
               callHistory: before.call_history,
               nowMs: sweepAt.getTime(),
               debounceMs,
-              ...(input.callsPerHour !== undefined ? { callsPerHour: input.callsPerHour } : {}),
+              callsPerHour: before.budget?.limit ?? input.callsPerHour,
             })
           : false;
         const hasRetryDue = listSemanticAgentDocuments(coordRoot).some(

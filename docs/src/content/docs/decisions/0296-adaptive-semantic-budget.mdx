@@ -1,0 +1,52 @@
+---
+title: "ADR 0296: Adapt the Codec budget and share the prompt prefix"
+description: Protect priority calls as the roster grows and let readers reuse instructions across sessions.
+sidebar:
+  order: 296
+---
+
+**Date:** 2026-12-15
+
+**Status:** Accepted
+
+## Context
+
+At five-minute intervals, ten busy sessions can consume all 120 calls in
+ADR 0119. Provider retries under ADR 0295 use the same allowance. The
+previous schema repeated each request’s event IDs in every field. Those
+changing IDs made even the start of the prompt differ between sessions.
+
+## Alternatives considered
+
+A separate budget for each provider would raise usage whenever someone added
+a backup. A higher fixed limit would still let routine updates crowd out an
+error. Reusing answers for similar tasks could attach another session’s
+claims to the wrong card.
+
+## Decision
+
+Count each session with recent evidence or a charged attempt once per
+rolling hour. Allow 15 calls per session, with a floor of 60 and a maximum
+of 240. The first available reader supports 120 calls, each additional
+reader adds 60 up to the maximum, and no reader can exceed 120. Respect
+lower operator limits and skip accounts with a known tight quota.
+
+Reserve a fifth for priority work. Check the ledger between sessions so a
+new incident can interrupt a backlog. Keep the two-minute interval for
+repeated incidents and the five-minute interval for routine changes.
+Skip expired evidence and check every approved exact cache entry before
+calling a model. Manual passes share the service lock.
+
+Prompt version 5 keeps instructions and the response schema stable. Bind
+numbered references to the generation, evidence digest and ordered events
+with a 128-bit request identifier. Expand and validate the original
+citations locally before saving anything. Preserve the rolling charges
+when the new prompt invalidates older summaries.
+
+## Result
+
+Thirteen active sessions and three available readers allow 195 attempts,
+including 39 protected slots. The budget can fall below recent usage when
+a reader drops out. Harnery then waits for enough charges to expire.
+Providers decide whether to cache the shared prefix. A saved answer avoids
+an entire call, while a provider cache hit still consumes a slot.

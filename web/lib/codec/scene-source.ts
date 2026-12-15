@@ -24,7 +24,6 @@ import {
 } from "../../../src/core/events/v3/live-feed";
 import { liveInstanceIdV3, nativeInstanceIdV3 } from "../../../src/core/events/v3/live-route-observer";
 import { eventV3Paths } from "../../../src/core/events/v3/reader";
-import { SEMANTIC_HARD_CALLS_PER_HOUR } from "../../../src/core/semantic/scheduler";
 import { readSemanticServiceStatus } from "../../../src/core/semantic/service-status";
 
 import { artifactOwnerInstanceIds } from "../artifact-browser";
@@ -453,10 +452,11 @@ export async function buildScene(now?: string, source?: CodecSceneSource): Promi
       state: status.record?.state ?? "not-started",
       pending_count: status.pending_count,
       model_calls: status.record?.model_calls ?? 0,
+      cache_hits: status.record?.cache_hits ?? 0,
       rolling_calls: status.rolling_calls ?? {
         used: 0,
-        limit: SEMANTIC_HARD_CALLS_PER_HOUR,
-        available: SEMANTIC_HARD_CALLS_PER_HOUR,
+        limit: 0,
+        available: 0,
       },
       routes: status.routes ?? [],
       rolling_usage: status.rolling_usage ?? {

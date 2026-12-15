@@ -2061,6 +2061,17 @@ function SemanticRead({ panel, current }: { panel: CodecPanelScene; current?: st
 }
 
 function SemanticServiceUsage({ status }: { status: CodecSemanticServiceStatus }) {
+  const calls = status.rolling_calls;
+  const summaryState = !status.running
+    ? "off"
+    : !calls.limit
+      ? "waiting for readers"
+      : !calls.available
+        ? "at limit"
+        : calls.routine_available === 0
+          ? "priority only"
+          : "on";
+  const reserved = calls.available - (calls.routine_available ?? calls.available);
   const rollingLines = formatSemanticUsageAggregate("rolling hour", status.rolling_usage);
   const processLines = formatSemanticUsageAggregate("this reader process", status.process_usage);
   return (
@@ -2076,9 +2087,8 @@ function SemanticServiceUsage({ status }: { status: CodecSemanticServiceStatus }
           variant={status.running ? "outline" : "secondary"}
           title="Open semantic reader usage details"
         >
-          Summaries{" "}
-          {!status.running ? "off" : status.rolling_calls.available === 0 ? "at limit" : "on"} ·{" "}
-          {status.rolling_calls.used}/{status.rolling_calls.limit} calls
+          Summaries {summaryState}
+          {calls.limit > 0 && ` · ${calls.used}/${calls.limit} calls`}
           {status.last_error_code ? ` · ${humanizeCueToken(status.last_error_code)}` : ""}
         </Badge>
       </summary>
@@ -2089,6 +2099,20 @@ function SemanticServiceUsage({ status }: { status: CodecSemanticServiceStatus }
             ? ` · latest error ${humanizeCueToken(status.last_error_code)}`
             : ""}
         </p>
+        {calls.active_sessions !== undefined && (
+          <div className={styles.semanticServiceTotals}>
+            <p>
+              Rolling hour · {calls.active_sessions} active sessions · {calls.eligible_readers}{" "}
+              eligible readers
+            </p>
+            <p>
+              {calls.routine_available} calls left for routine updates · {reserved} reserved for
+              priority events
+            </p>
+            {calls.eligible_after && <p>Next slot at {formatSemanticTime(calls.eligible_after)}</p>}
+            <p>Verified summaries reused from cache this run · {status.cache_hits ?? 0}</p>
+          </div>
+        )}
         <div className={styles.semanticServiceRoutes}>
           {status.routes.map((route) => (
             <p key={route.harness}>

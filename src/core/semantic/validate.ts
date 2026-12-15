@@ -1,6 +1,8 @@
 import { Value } from "@sinclair/typebox/value";
+import { sha256V3 } from "../events/v3/canonical.ts";
 import {
   SEMANTIC_INVALID_REASON_CODES,
+  SEMANTIC_READ_MODEL_SCHEMA_VERSION,
   SEMANTIC_TAGS,
   type SemanticAgentReadModelV2,
   SemanticAgentReadModelV2Schema,
@@ -11,6 +13,7 @@ import {
   type SemanticMeaningV2,
   type SemanticModelReplyV2,
   SemanticModelReplyV2Schema,
+  SemanticReaderReplySchema,
 } from "./contract.ts";
 
 export interface SemanticValidationSuccess<T> {
@@ -82,6 +85,44 @@ export function validateSemanticEvidencePrivacy(
     return issue ? [`${field}:${issue}`] : [];
   });
   return issues.length ? { ok: false, issues } : { ok: true, value: evidence };
+}
+
+/** Bind the short references to this exact generation, digest and ordered citation list. */
+export function semanticReaderRequestId(evidence: SemanticEvidenceV1): string {
+  return sha256V3(
+    JSON.stringify([evidence.generation_id, evidence.evidence_digest, evidence.evidence_event_ids]),
+  ).slice(-32);
+}
+
+export function validateSemanticReaderReply(
+  input: unknown,
+  evidence: SemanticEvidenceV1,
+): SemanticValidationResult<SemanticModelReplyV2> {
+  if (!Value.Check(SemanticReaderReplySchema, input)) {
+    return { ok: false, issues: ["schema:reader_reply"] };
+  }
+  if (input.request_id !== semanticReaderRequestId(evidence)) {
+    return { ok: false, issues: ["request_mismatch"] };
+  }
+  const meaning: Record<string, unknown> = {};
+  for (const [name, field] of Object.entries(input.meaning)) {
+    const ids = field.evidence_event_ids.map(
+      (position) => evidence.evidence_event_ids[position - 1],
+    );
+    if (ids.some((id) => id === undefined))
+      return { ok: false, issues: [`${name}:unknown_citation`] };
+    meaning[name] = { ...field, evidence_event_ids: ids };
+  }
+  // Only the full, canonical reply can cross the persistence boundary.
+  return validateSemanticModelReply(
+    {
+      schema_version: SEMANTIC_READ_MODEL_SCHEMA_VERSION,
+      generation_id: evidence.generation_id,
+      evidence_digest: evidence.evidence_digest,
+      meaning,
+    },
+    evidence,
+  );
 }
 
 export function validateSemanticModelReply(
@@ -167,7 +208,11 @@ export function classifySemanticValidationIssues(
   const found = new Set<SemanticInvalidReasonCode>();
   for (const issue of issues) {
     if (issue.startsWith("schema:")) found.add("schema");
-    else if (issue === "generation_mismatch" || issue === "evidence_digest_mismatch") {
+    else if (
+      issue === "generation_mismatch" ||
+      issue === "evidence_digest_mismatch" ||
+      issue === "request_mismatch"
+    ) {
       found.add("identity");
     } else if (issue.includes("citation") || issue === "empty_tags_must_not_cite") {
       found.add("citation");

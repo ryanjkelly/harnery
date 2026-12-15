@@ -3,7 +3,9 @@ import { type Static, type TProperties, type TSchema, Type } from "@sinclair/typ
 export const SEMANTIC_EVIDENCE_SCHEMA_VERSION = 1 as const;
 export const SEMANTIC_READ_MODEL_SCHEMA_VERSION = 2 as const;
 export const SEMANTIC_EVIDENCE_CONTRACT_VERSION = 1 as const;
-export const SEMANTIC_PROMPT_CONTRACT_VERSION = 4 as const;
+export const SEMANTIC_PROMPT_CONTRACT_VERSION = 5 as const;
+export const SEMANTIC_LIVE_WINDOW_MS = 5 * 60_000;
+export const SEMANTIC_TERMINAL_WINDOW_MS = 30 * 60_000;
 export const SEMANTIC_USAGE_SCHEMA_VERSION = 1 as const;
 export const SEMANTIC_VISIBLE_USAGE_ESTIMATOR_ID = "visible-o200k-base" as const;
 export const SEMANTIC_VISIBLE_USAGE_ESTIMATOR_VERSION = 1 as const;
@@ -178,8 +180,9 @@ export const SemanticUsageReceiptV1Schema = Type.Union([
   SemanticUnreportedUsageReceiptV1Schema,
 ]);
 
-function SemanticFieldSchema<T extends TSchema>(
+function SemanticFieldSchema<T extends TSchema, C extends TSchema>(
   value: T,
+  citation: C,
   options: {
     allowEmptyCitations?: boolean;
     kind?: "synthesis" | "prediction" | "expression";
@@ -195,7 +198,7 @@ function SemanticFieldSchema<T extends TSchema>(
         : kind === "expression"
           ? Type.Union([Type.Literal("medium"), Type.Literal("low")])
           : ConfidenceSchema,
-    evidence_event_ids: Type.Array(EventId, {
+    evidence_event_ids: Type.Array(citation, {
       minItems: options.allowEmptyCitations ? 0 : 1,
       maxItems: 16,
       uniqueItems: true,
@@ -250,25 +253,33 @@ export const SemanticEvidenceV1Schema = StrictObject({
   evidence_digest: Sha256,
 });
 
-export const SemanticMeaningV2Schema = StrictObject({
-  headline: SemanticFieldSchema(Type.String({ minLength: 1, maxLength: 60 })),
-  summary: SemanticFieldSchema(Type.String({ minLength: 1, maxLength: 240 })),
-  phase: SemanticFieldSchema(PhaseSchema),
-  expression_cue: Type.Optional(SemanticFieldSchema(ExpressionCueSchema, { kind: "expression" })),
-  purpose: Type.Optional(SemanticFieldSchema(Type.String({ minLength: 1, maxLength: 180 }))),
-  recent_result: Type.Optional(SemanticFieldSchema(Type.String({ minLength: 1, maxLength: 180 }))),
-  attention: Type.Optional(SemanticFieldSchema(Type.String({ minLength: 1, maxLength: 180 }))),
-  next_step: Type.Optional(
-    SemanticFieldSchema(Type.String({ minLength: 1, maxLength: 180 }), {
-      kind: "prediction",
-    }),
-  ),
-  tags: Type.Optional(
-    SemanticFieldSchema(Type.Array(TagSchema, { maxItems: 8, uniqueItems: true }), {
-      allowEmptyCitations: true,
-    }),
-  ),
-});
+function semanticMeaningSchema<C extends TSchema>(citation: C) {
+  const field = <T extends TSchema>(
+    value: T,
+    options?: Parameters<typeof SemanticFieldSchema>[2],
+  ) => SemanticFieldSchema(value, citation, options);
+  return StrictObject({
+    headline: field(Type.String({ minLength: 1, maxLength: 60 })),
+    summary: field(Type.String({ minLength: 1, maxLength: 240 })),
+    phase: field(PhaseSchema),
+    expression_cue: Type.Optional(field(ExpressionCueSchema, { kind: "expression" })),
+    purpose: Type.Optional(field(Type.String({ minLength: 1, maxLength: 180 }))),
+    recent_result: Type.Optional(field(Type.String({ minLength: 1, maxLength: 180 }))),
+    attention: Type.Optional(field(Type.String({ minLength: 1, maxLength: 180 }))),
+    next_step: Type.Optional(
+      field(Type.String({ minLength: 1, maxLength: 180 }), {
+        kind: "prediction",
+      }),
+    ),
+    tags: Type.Optional(
+      field(Type.Array(TagSchema, { maxItems: 8, uniqueItems: true }), {
+        allowEmptyCitations: true,
+      }),
+    ),
+  });
+}
+
+export const SemanticMeaningV2Schema = semanticMeaningSchema(EventId);
 
 export const SemanticModelReplyV2Schema = StrictObject({
   schema_version: Type.Literal(SEMANTIC_READ_MODEL_SCHEMA_VERSION),
@@ -277,62 +288,11 @@ export const SemanticModelReplyV2Schema = StrictObject({
   meaning: SemanticMeaningV2Schema,
 });
 
-/** Native structured-output schema bound to one evidence request. */
-export function semanticModelReplyV2SchemaFor(expected: {
-  generation_id: string;
-  evidence_digest: string;
-  evidence_event_ids: string[];
-}) {
-  const citationSchema = Type.Union(
-    expected.evidence_event_ids.map((value) => Type.Literal(value)),
-  );
-  const field = <T extends TSchema>(
-    value: T,
-    options: {
-      allowEmptyCitations?: boolean;
-      kind?: "synthesis" | "prediction" | "expression";
-    } = {},
-  ) => {
-    const kind = options.kind ?? "synthesis";
-    return StrictObject({
-      value,
-      basis: Type.Literal(kind === "prediction" ? "prediction" : "model-synthesis"),
-      confidence:
-        kind === "prediction"
-          ? Type.Literal("low")
-          : kind === "expression"
-            ? Type.Union([Type.Literal("medium"), Type.Literal("low")])
-            : ConfidenceSchema,
-      evidence_event_ids: Type.Array(citationSchema, {
-        minItems: options.allowEmptyCitations ? 0 : 1,
-        maxItems: 16,
-        uniqueItems: true,
-      }),
-    });
-  };
-  return StrictObject({
-    schema_version: Type.Literal(SEMANTIC_READ_MODEL_SCHEMA_VERSION),
-    generation_id: Type.Literal(expected.generation_id),
-    evidence_digest: Type.Literal(expected.evidence_digest),
-    meaning: StrictObject({
-      headline: field(Type.String({ minLength: 1, maxLength: 60 })),
-      summary: field(Type.String({ minLength: 1, maxLength: 240 })),
-      phase: field(PhaseSchema),
-      expression_cue: Type.Optional(field(ExpressionCueSchema, { kind: "expression" })),
-      purpose: Type.Optional(field(Type.String({ minLength: 1, maxLength: 180 }))),
-      recent_result: Type.Optional(field(Type.String({ minLength: 1, maxLength: 180 }))),
-      attention: Type.Optional(field(Type.String({ minLength: 1, maxLength: 180 }))),
-      next_step: Type.Optional(
-        field(Type.String({ minLength: 1, maxLength: 180 }), { kind: "prediction" }),
-      ),
-      tags: Type.Optional(
-        field(Type.Array(TagSchema, { maxItems: 8, uniqueItems: true }), {
-          allowEmptyCitations: true,
-        }),
-      ),
-    }),
-  });
-}
+/** A stable provider schema. The local validator binds these positions to one evidence list. */
+export const SemanticReaderReplySchema = StrictObject({
+  request_id: Type.String({ pattern: "^[a-f0-9]{32}$" }),
+  meaning: semanticMeaningSchema(Type.Integer({ minimum: 1, maximum: 64 })),
+});
 
 const ReaderCommon = {
   harness: HarnessSchema,
@@ -377,6 +337,7 @@ export const SemanticUnavailableReadModelV2Schema = StrictObject({
     reason_code: Type.Union([
       Type.Literal("harness_unavailable"),
       Type.Literal("authentication_unavailable"),
+      Type.Literal("subscription_low"),
       Type.Literal("model_unavailable"),
       Type.Literal("model_mismatch"),
     ]),
@@ -403,7 +364,10 @@ export const SemanticDeferredReadModelV2Schema = StrictObject({
   ...ReadModelBase,
   reader_outcome: Type.Literal("deferred"),
   reader: ReaderSchema,
-  receipt: StrictObject({ reason_code: Type.Literal("rate_cap"), eligible_after: Timestamp }),
+  receipt: StrictObject({
+    reason_code: Type.Union([Type.Literal("rate_cap"), Type.Literal("priority_reserve")]),
+    eligible_after: Timestamp,
+  }),
 });
 
 export const SemanticAgentReadModelV2Schema = Type.Union([

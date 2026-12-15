@@ -73,22 +73,38 @@ harn semantic doctor                       # check readers without a model call
 harn semantic inspect <instance-or-generation>
 ```
 
-Both `once` and the running service can make model calls. Each pass projects safe evidence
-from active V3 generations, schedules the oldest eligible work, reuses an exact
-input cache, validates citations and privacy boundaries, and atomically publishes
-the resulting agent document.
+Use `once` while the service is stopped. Both commands take the same lock
+so two readers cannot spend the same allowance.
 
-The hard ceiling is 120 calls per coordination root in any rolling hour. A lower
-`--calls-per-hour` value is allowed. Requests beyond the active ceiling receive a
-`deferred` document with an `eligible_after` time.
+## How many calls can Codec make?
 
-The scheduler covers generations that have received no call in the current
-rolling hour before it refreshes an already-read generation. This keeps a busy
-or terminal generation from consuming the allowance while another card has no
-semantic reading.
+Harnery counts each session with evidence or a reader attempt in the past
+hour once. A session gets 15 calls of shared capacity, enough for 12 routine
+updates and three priority calls. The budget starts at 60 and stops at 240
+per rolling hour. A lower `--calls-per-hour` sets a stricter ceiling.
 
-`service status` reports rolling calls as `used`, `limit`, and `available`; the
-limit is still a call ceiling. The same response contains token usage for the
+One eligible reader supports up to 120 calls. Two support 180 together.
+Three or four support 240 together. Each individual reader keeps a 120-call
+limit. When none can run, Harnery waits. These limits apply across the
+coordination root, including retries. Unchanged evidence costs no calls.
+
+The scheduler protects one fifth of the budget for priority events, rounded
+down. With 13 sessions and three eligible readers, 156 of 195 calls can go
+to routine readings. Priority events can use any available slot. A new error,
+wait, blocker or claim conflict can go ahead of the queue. Repeated incidents
+of the same kind return to the normal priority rotation. Otherwise the
+scheduler gives sessions with no reading this hour first access.
+
+Harnery checks local usage data for the reader's signed-in account. It skips
+a reader at 80% usage on a short window or 85% on a day or longer, or when
+a current limit blocks the model. Missing, ambiguous or stale readings
+leave the normal call limits in place. The check makes no network request.
+A confirmed limit can send work to an approved backup.
+
+`service status` shows the last budget calculation, the number of eligible
+readers, routine calls remaining and the priority reserve. A deferred
+reading carries an `eligible_after` time. The reader can reconsider it sooner
+if capacity grows. The same response contains token usage for the
 current reader process and active rolling hour. It keeps native and estimated
 token maps separate, counts unreported calls, and groups calls and outcomes by
 reader harness, configured model, resolved model, and model attestation. It also
@@ -186,7 +202,11 @@ still starts and Codec keeps its deterministic scene. Restarting the dashboard
 tries again. The service watches the canonical active-ledger path, debounces
 changes for five seconds, and consumes an incremental ledger cursor. Routine
 generation reads stay at least five minutes apart. Explicit attention,
-non-active lifecycle, and terminal evidence use a two-minute minimum interval.
+non-active lifecycle, and terminal evidence normally use a two-minute minimum
+interval. The first transition into a new kind of attention can bypass that
+wait. The service checks the ledger again between sessions. It skips evidence
+that has already expired in Codec, after five minutes for live sessions or
+30 minutes for ended sessions.
 
 Embedding hosts can call `ensureSemanticServiceRunning` from
 `harnery/core/semantic` before they launch the dashboard. The operation is
@@ -228,17 +248,26 @@ confidence. Deterministic expressions such as waits, blockers, errors,
 recovery, compaction, observation, context pressure, and open-subagent state
 always take precedence.
 
-The structured-response schema binds each reply to the request's exact
-generation ID, evidence digest, and event ID set. A reply for a different
-request or a fabricated citation is rejected before persistence.
+## How the cache works
 
-The scene header reports whether the semantic service is running and how many
-rolling calls are in use. Opening its details panel shows routes, pending work,
-the latest error, native and estimated token totals, unreported calls, and
-per-harness/model breakdowns. Starting the dashboard authorizes recurring model
-calls under the same 120-call rolling ceiling as an explicit start. Codec remains
-read-only. Semantic documents and service health are local-only; presence relay
-payloads strip both.
+Before launching a reader, Harnery checks for a validated result from the
+preferred reader and each approved backup. Only an exact match for the
+session, evidence, model and contract versions can supply a saved answer.
+
+When a call is necessary, the instructions and response schema stay identical
+across sessions. The changing evidence comes last. Providers can reuse that
+shared beginning. Each harness may add its own context and reports cached
+tokens differently.
+
+The model returns a request ID and cites numbered events. Harnery checks
+the ID against the session, evidence digest and ordered list of events. It
+expands each number to an original ledger ID and validates the claims before
+saving the summary. A mismatched ID or an invented reference fails validation.
+
+In Cards view, open **Summaries** to see the budget, reader availability,
+saved results reused this run and token counts by model. The reader and its
+usage records stay local to the machine. Opening the dashboard starts the
+service under the same limits as an explicit start, unless you paused it.
 
 ## Storage boundary
 

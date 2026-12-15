@@ -6,10 +6,12 @@
  */
 
 import { coordRoot } from "@/lib/coord-reader";
-import type {
-  SemanticAgentReadModelV2,
-  SemanticField,
-  SemanticPhase,
+import {
+  SEMANTIC_LIVE_WINDOW_MS,
+  SEMANTIC_TERMINAL_WINDOW_MS,
+  type SemanticAgentReadModelV2,
+  type SemanticField,
+  type SemanticPhase,
 } from "../../../src/core/semantic/contract";
 import {
   listSemanticAgentDocuments,
@@ -30,9 +32,6 @@ import {
   type CodecSemanticState,
   setCodecSemantic,
 } from "./semantic-contract";
-
-export const CODEC_SEMANTIC_LIVE_WINDOW_MS = 5 * 60_000;
-export const CODEC_SEMANTIC_TERMINAL_WINDOW_MS = 30 * 60_000;
 
 /** Read validated derived documents. Missing or malformed storage means off. */
 export function readCodecSemanticDocuments(
@@ -145,8 +144,8 @@ function presentSemantic(
   }
   const ttl =
     panel.ledger_state?.value === "terminal"
-      ? CODEC_SEMANTIC_TERMINAL_WINDOW_MS
-      : CODEC_SEMANTIC_LIVE_WINDOW_MS;
+      ? SEMANTIC_TERMINAL_WINDOW_MS
+      : SEMANTIC_LIVE_WINDOW_MS;
   const expiresAtMs = observedThroughMs + ttl;
   const expiresAt = new Date(expiresAtMs).toISOString();
   // A fresh-looking success can precede a more recent failed command.
