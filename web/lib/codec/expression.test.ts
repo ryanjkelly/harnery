@@ -43,25 +43,23 @@ describe("deriveExpressiveChannels", () => {
     expect(c.attention.expires_at).toBeDefined();
   });
 
-  test("a fresh failure is alert + error flash, then decays into friction", () => {
-    const fresh = deriveExpressiveChannels(
-      inputs({ actions: [action({ outcome: "error", ts: at(3) })] }),
-      NOW,
-    );
+  test("only an explicit obstacle triggers an error flash, then decays into friction", () => {
+    const blocker = (age: number) =>
+      action({
+        outcome: "error",
+        ts: at(age),
+        event_id: "blocked",
+        failure: { severity: "blocker", first_event_id: "blocked", first_observed_at: at(age) },
+      });
+    const fresh = deriveExpressiveChannels(inputs({ actions: [blocker(3)] }), NOW);
     expect(fresh.expression.value).toBe("alert");
     expect(fresh.attention.value).toBe("error");
 
-    const decayed = deriveExpressiveChannels(
-      inputs({ actions: [action({ outcome: "error", ts: at(60) })] }),
-      NOW,
-    );
+    const decayed = deriveExpressiveChannels(inputs({ actions: [blocker(60)] }), NOW);
     expect(decayed.attention.value).toBe("friction");
     expect(decayed.expression.value).not.toBe("alert");
 
-    const gone = deriveExpressiveChannels(
-      inputs({ actions: [action({ outcome: "error", ts: at(400) })] }),
-      NOW,
-    );
+    const gone = deriveExpressiveChannels(inputs({ actions: [blocker(400)] }), NOW);
     expect(gone.attention.value).toBe("none");
   });
 
@@ -70,7 +68,7 @@ describe("deriveExpressiveChannels", () => {
       inputs({
         actions: [
           action({ outcome: "error", ts: at(40), category: "build" }),
-          action({ outcome: "ok", ts: at(20), category: "build" }),
+          action({ outcome: "ok", ts: at(20), category: "build", recovered_failure_id: "failure" }),
         ],
       }),
       NOW,
@@ -221,6 +219,38 @@ describe("deriveExpressiveChannels", () => {
     expect(readAt(0)).toBe("investigating");
     expect(readAt(18)).toBe("deliberating");
     expect(readAt(62)).toBe("focused");
+  });
+
+  test("a run of opaque commands is not a search, and weighing needs completed results", () => {
+    const commands = [8, 6, 4].map((t) => action({ category: "diagnostic", ts: at(t) }));
+    const read = (when: string) =>
+      deriveExpressiveChannels(inputs({ actions: commands }), when).expression;
+    expect(read(at(3)).value).toBe("focused");
+    expect(read(NOW)).toMatchObject({
+      value: "weighing",
+      confidence: "low",
+      provenance: "inferred",
+    });
+    expect(read(at(-8)).value).toBe("deliberating");
+    commands[2]!.outcome = "started";
+    expect(read(NOW).value).toBe("focused");
+  });
+
+  test("specific declared operations and namespaced tools precede generic diagnostics", () => {
+    for (const [operation, expected] of [
+      [{ tool_name: "mcp__t3_code__preview_snapshot" }, "observing"],
+      [{ tool_name: "TodoWrite" }, "planning"],
+      [{ intent: "Confirm the export matches" }, "verifying"],
+      [{ intent: "Draft a plan for the migration" }, "planning"],
+      [{ intent: "Apply the patch to the dashboard" }, "building"],
+      [{ intent: "Read a document about how to verify tests" }, "curious"],
+    ] as const) {
+      const actions = [action({ category: "diagnostic", ...operation })];
+      expect(deriveExpressiveChannels(inputs({ actions }), NOW).expression.value).toBe(expected);
+      expect(
+        deriveExpressiveChannels(inputs({ activity: "idle", actions }), NOW).expression.value,
+      ).toBe("neutral");
+    }
   });
 
   test("a shell result borrows a declared comparison only from its own span", () => {

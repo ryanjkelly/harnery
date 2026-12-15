@@ -204,6 +204,26 @@ describe("Codec semantic read model", () => {
     expect(p.semantic?.summary).toBeDefined();
   });
 
+  test("a matching retry invalidates an otherwise fresh failure summary", () => {
+    const root = fixtureRoot();
+    const p = panel({
+      last_recovery: {
+        value: { reason: "Unknown option", failed_at: "2026-08-22T19:58:50.000Z" },
+        observed_at: NOW,
+        provenance: "event",
+        confidence: "high",
+      },
+    });
+    writeSemanticAgentDocument(root, accepted());
+    applySemanticReadModel(scene(p), source(), root);
+    expect(p.semantic?.state).toBe("stale");
+    expect(p.semantic?.summary).toBeUndefined();
+    expect(p.focus_bubble).toBeUndefined();
+    expect(codecEvidenceReceiptRows(p)).toContainEqual(
+      expect.objectContaining({ channel: "retry succeeded", value: "Unknown option" }),
+    );
+  });
+
   test("reads only requested generations without scanning historical documents", () => {
     const root = fixtureRoot();
     const current = accepted();

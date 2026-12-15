@@ -26,6 +26,7 @@ import type {
   CodecSourceEvidence,
   Confidence,
 } from "./contracts";
+import { latestIncident } from "./incident-summary";
 import {
   type CodecSemanticChannel,
   type CodecSemanticPresented,
@@ -148,13 +149,18 @@ function presentSemantic(
       : SEMANTIC_LIVE_WINDOW_MS;
   const expiresAtMs = observedThroughMs + ttl;
   const expiresAt = new Date(expiresAtMs).toISOString();
-  // A fresh-looking success can precede a more recent failed command.
-  // Do not let that old interpretation explain the new failure.
+  // An old success cannot describe a new failure, nor can a pre-retry
+  // warning explain recovery. Identical repeats share the first citation.
+  const incident = latestIncident(panel);
+  const boundary =
+    incident && !("failed_at" in incident.value)
+      ? (incident.value.first_observed_at ?? incident.observed_at)
+      : incident?.observed_at;
   const stale =
     nowMs >= expiresAtMs ||
     (document.reader_outcome === "accepted" &&
-      panel.last_failure !== undefined &&
-      observedThroughMs < Date.parse(panel.last_failure.observed_at));
+      boundary !== undefined &&
+      observedThroughMs < Date.parse(boundary));
   const usage = semanticDocumentUsage(document);
   const common = {
     state: stale ? ("stale" as const) : semanticState(document.reader_outcome),
@@ -280,7 +286,7 @@ function expressionForPhase(phase: SemanticPhase | undefined): CodecExpression |
     verifying: "verifying",
     coordinating: "coordinating",
     waiting: "waiting",
-    recovering: "recovering",
+    recovering: "investigating",
     "wrapping-up": "wrapping-up",
     unknown: "neutral",
   }[phase] as CodecExpression;

@@ -1,0 +1,53 @@
+.cover {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.cover[data-reveal="true"] {
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cover[data-reveal="true"] {
+    visibility: visible;
+    /* The feather and light travel together from -10% to 110% of the frame. */
+    --sweep: 280ms cubic-bezier(0.32, 0.08, 0.2, 1) both;
+    mask-image: linear-gradient(transparent 46%, black 54%);
+    mask-size: 100% 220%;
+    animation: reveal var(--sweep);
+  }
+
+  .cover[data-reveal="true"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      transparent 44%,
+      rgb(var(--codec-accent) / 0.25) 49%,
+      rgb(255 255 255 / 0.78) 50%,
+      rgb(var(--codec-accent) / 0.3) 51%,
+      transparent 61%
+    );
+    animation: scan var(--sweep);
+  }
+
+  @keyframes reveal {
+    from {
+      mask-position: 0 100%;
+    }
+    to {
+      mask-position: 0 0;
+    }
+  }
+
+  @keyframes scan {
+    from {
+      transform: translateY(-60%);
+    }
+    to {
+      transform: translateY(60%);
+    }
+  }
+}

@@ -24,6 +24,7 @@ import {
 import { type CodecDisplayLayout, CodecView, type CodecViewportOverride } from "./CodecView";
 import codecStyles from "./codec.module.css";
 import styles from "./codecDebug.module.css";
+import { THEATER_LABELS, type TheaterPreview } from "./TheaterBroadcast";
 
 interface CodecDebugLabProps {
   agents: CodecDebugAgent[];
@@ -83,6 +84,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
   const [effectKind, setEffectKind] = useState<CodecEffectKind>("ping");
   const [effectFrom, setEffectFrom] = useState(agents[0]?.id ?? "");
   const [effectTarget, setEffectTarget] = useState(agents[1]?.id ?? agents[0]?.id ?? "");
+  const [theaterPreview, setTheaterPreview] = useState<TheaterPreview>();
   const [effectPreview, setEffectPreview] = useState<CodecEffectPreview>();
   const [autoEffect, setAutoEffect] = useState(false);
   const [tour, setTour] = useState(false);
@@ -471,6 +473,28 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                     ? `Last request: ${CODEC_EFFECT_LABELS[effectPreview.kind]} (#${effectPreview.sequence})`
                     : "Choose an effect to preview it on the cards."}
                 </p>
+                <span>Theater highlights</span>
+                <div className={styles.stateGrid}>
+                  {(Object.keys(THEATER_LABELS) as TheaterPreview["kind"][]).map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      data-codec-theater-preview={kind}
+                      disabled={!visibleIds.has(effectTarget)}
+                      onClick={() => {
+                        setAutoEffect(false);
+                        setTour(false);
+                        setTheaterPreview((last) => ({
+                          kind,
+                          target: effectTarget,
+                          sequence: (last?.sequence ?? 0) + 1,
+                        }));
+                      }}
+                    >
+                      {THEATER_LABELS[kind]}
+                    </button>
+                  ))}
+                </div>
               </fieldset>
 
               <fieldset className={styles.controlGroup} disabled={!selectedState}>
@@ -680,6 +704,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                 initialScene={scene}
                 mode="debug"
                 effectPreview={effectPreview}
+                theaterPreview={theaterPreview}
                 viewportOverride={simulatedViewport}
                 onLayoutChange={setLayoutSnapshot}
               />

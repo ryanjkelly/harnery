@@ -22,7 +22,10 @@ import {
   type LiveDisplayRowV3,
   readLiveDisplayV3,
 } from "../../../src/core/events/v3/live-feed";
-import { liveInstanceIdV3, nativeInstanceIdV3 } from "../../../src/core/events/v3/live-route-observer";
+import {
+  liveInstanceIdV3,
+  nativeInstanceIdV3,
+} from "../../../src/core/events/v3/live-route-observer";
 import { eventV3Paths } from "../../../src/core/events/v3/reader";
 import { readSemanticServiceStatus } from "../../../src/core/semantic/service-status";
 
@@ -35,6 +38,7 @@ import { readRemotePresence } from "./remote-source";
 import { sanitizeLine } from "./sanitize";
 import { applySemanticReadModel } from "./semantic";
 import { stripCodecSemantic } from "./semantic-contract";
+import { recentDepartures } from "./theater-events";
 
 /** How much of the log tail to fold. ~2KB/row → a few thousand recent rows. */
 const TAIL_BYTES = 4_000_000;
@@ -425,6 +429,8 @@ export async function buildScene(now?: string, source?: CodecSceneSource): Promi
   const inputs = source ?? (await readSceneSource());
   const { snapshot, events } = inputs;
   let scene = projectScene({ ...inputs, ...(now ? { now } : {}) });
+  const departures = recentDepartures(events, scene.generated_at);
+  if (departures.length) scene.departures = departures;
   // Optional semantic meaning is a separate validated presentation channel.
   // It may fill only low-information fields and never weakens the scene.
   try {
@@ -459,6 +465,14 @@ export async function buildScene(now?: string, source?: CodecSceneSource): Promi
         available: 0,
       },
       routes: status.routes ?? [],
+      ...(status.rolling_quality ? { rolling_quality: status.rolling_quality } : {}),
+      summary_counts: {
+        current: scene.panels.filter((panel) => panel.semantic?.state === "current").length,
+        stale: scene.panels.filter(
+          (panel) =>
+            panel.semantic?.state === "stale" && panel.semantic.reader_outcome === "accepted",
+        ).length,
+      },
       rolling_usage: status.rolling_usage ?? {
         call_count: 0,
         outcomes: { accepted: 0, invalid: 0, unavailable: 0, deferred: 0 },
@@ -642,13 +656,14 @@ export function applyLiveFeedOverlay(
 /** Drop local #intent history, artifact ownership, exact context counts, image
  * blob references, and every feed-derived focus value before relay publication. */
 export function stripLiveFeedOverlay(scene: CodecScene): CodecScene {
-  const { semantic_service: _semanticService, ...relaySafeScene } = scene;
+  const { semantic_service: _semanticService, departures: _localExits, ...relaySafeScene } = scene;
   return {
     ...relaySafeScene,
     panels: scene.panels.map((panel) => {
       const {
         intent_history: _localIntents,
         last_failure: _localFailure,
+        last_recovery: _localRecovery,
         has_artifact_workspace: _localArtifactOwnership,
         ...withoutLocalPresentation
       } = panel;

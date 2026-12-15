@@ -13,7 +13,7 @@
 
 import type { AgentsSnapshot, Heartbeat } from "@/lib/coord-reader";
 import { nativeInstanceIdV3 } from "../../../src/core/events/v3/live-route-observer";
-import { projectActivityChannels, unknownActivityChannels } from "./activity";
+import { indexIncidents, projectActivityChannels, unknownActivityChannels } from "./activity";
 import {
   CODEC_SCHEMA_VERSION,
   type CodecActivity,
@@ -118,7 +118,10 @@ const ACTION_TYPES = new Set([
   "progress.observed",
 ]);
 
-function foldEvidence(events: readonly CodecSourceEvidence[]): Map<string, InstanceEvidence> {
+function foldEvidence(
+  events: readonly CodecSourceEvidence[],
+  incidents: ReturnType<typeof indexIncidents>,
+): Map<string, InstanceEvidence> {
   const byInstance = new Map<string, InstanceEvidence>();
   const seenEventIds = new Set<string>();
   for (const ev of events) {
@@ -272,10 +275,15 @@ function foldEvidence(events: readonly CodecSourceEvidence[]): Map<string, Insta
         break;
     }
     if (ACTION_TYPES.has(ev.event_type)) {
+      if (incidents.duplicates.has(ev.event_id)) continue;
+      const failure = incidents.failures.get(ev.event_id);
+      const recovery = incidents.recoveries.get(ev.event_id);
       slot.lastAction = ev;
       slot.actionsFull.push({
         category: ev.category ?? "other",
         outcome: ev.outcome ?? "unknown",
+        ...(failure && !failure.recovery ? { failure } : {}),
+        ...(recovery ? { recovered_failure_id: recovery.event_id } : {}),
         event_id: ev.event_id,
         ts: ev.ts,
         ...(ev.tool_name ? { tool_name: ev.tool_name } : {}),
@@ -305,7 +313,7 @@ function foldEvidence(events: readonly CodecSourceEvidence[]): Map<string, Insta
       if (ev.event_type !== "tool.requested" && ev.event_type !== "command.started") {
         slot.recentActions.unshift({
           category: ev.category ?? "other",
-          outcome: ev.outcome ?? "unknown",
+          outcome: incidents.misses.has(ev.event_id) ? "no match" : (ev.outcome ?? "unknown"),
           event_id: ev.event_id,
           observed_at: ev.ts,
         });
@@ -791,8 +799,9 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
     inputs.snapshot,
     alignEventInstanceIds(inputs.events, inputs.snapshot),
   );
-  const evidence = foldEvidence(events);
-  const activityChannels = projectActivityChannels(events, now);
+  const incidents = indexIncidents(events);
+  const evidence = foldEvidence(events, incidents);
+  const activityChannels = projectActivityChannels(events, now, incidents);
   const startedAtByInstance = new Map<string, string>();
   for (const heartbeat of [...snapshot.active, ...snapshot.stale, ...snapshot.terminal]) {
     const startedAtMs = ms(heartbeat.started_at);

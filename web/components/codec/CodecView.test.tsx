@@ -232,6 +232,61 @@ for (const width of [390, 1600]) {
   });
 }
 
+for (const width of [390, 1600]) {
+  test(`Cards and Theater at ${width}px keep the specific incident when alert art expires`, () => {
+    const { panel, render } = sampleCard();
+    panel.operation!.value.intent = "Build the client";
+    panel.attention.value = "none";
+    panel.last_failure = {
+      ...panel.activity,
+      value: {
+        reason: "Unknown option",
+        action: "Verify the sample page",
+        exit_code: 1,
+        count: 3,
+        first_event_id: "failed",
+      },
+      evidence_event_ids: ["failed"],
+    };
+    const meaning = panel.semantic!;
+    const summary = meaning.summary!;
+    summary.value = "Unknown option (exit 1) during page verification.";
+    summary.evidence_event_ids = ["unrelated"];
+    for (const theater of [false, true]) {
+      expect(render(width, theater)).not.toContain(`AI · ${summary.value}`);
+    }
+    summary.evidence_event_ids = ["failed"];
+    for (const theater of [false, true]) {
+      expect(render(width, theater)).toContain(`AI · ${summary.value}`);
+    }
+    delete panel.semantic;
+    for (const theater of [false, true]) {
+      const html = render(width, theater);
+      expect(html).toContain("Unknown option");
+      expect(html).toContain("Verify the sample page");
+      expect(html).toContain("Build the client");
+      expect(html).not.toContain(summary.value);
+      if (!theater) expect(html).toContain("3 failures");
+    }
+    panel.last_recovery = {
+      ...panel.last_failure,
+      value: { ...panel.last_failure.value, failed_at: panel.last_failure.observed_at },
+      evidence_event_ids: ["failed", "passed"],
+    };
+    delete panel.last_failure;
+    panel.semantic = meaning;
+    summary.value = "Retry succeeded after Unknown option (exit 1).";
+    for (const theater of [false, true]) {
+      const html = render(width, theater);
+      expect(html).toContain("Retry succeeded");
+      expect(html).not.toContain("Last error");
+      expect(html).not.toContain(`AI · ${summary.value}`);
+    }
+    summary.evidence_event_ids = ["failed", "passed"];
+    expect(render(width, true)).toContain(`AI · ${summary.value}`);
+  });
+}
+
 test("Theater is the default and renders all live anchors, inspectors and a way back without replaying snapshots", () => {
   const scene = createCodecReplayPhases()[0]!.scene;
   const html = renderToStaticMarkup(
@@ -311,12 +366,25 @@ test("the summary panel distinguishes protected priority slots, exhausted reader
         reason_code: "subscription_low",
       },
     ],
+    rolling_quality: {
+      failures_observed: 4,
+      failures_recovered: 2,
+      failures_explained: 1,
+      median_ms: 13500,
+      missing_reason: 2,
+      at_capacity: false,
+    },
+    summary_counts: { current: 8, stale: 2 },
     rolling_usage: usage,
     process_usage: usage,
   };
   const html = render(1600);
   expect(html).toContain("Summaries priority only · 156/195 calls");
   expect(html).toContain("39 reserved for priority events");
+  expect(html).toContain("Summaries now · 8 current · 2 stale");
+  expect(html).toContain("Past hour · 4 failures · 2 recovered");
+  expect(html).toContain("AI cited the cause for 1 of 4 · median 14s");
+  expect(html).toContain("No specific cause recorded for 2");
   expect(html).toContain("13 active sessions · 4 eligible readers");
   expect(html).toContain("Low subscription allowance");
   expect(html).toContain("Verified summaries reused from cache this run · 3");

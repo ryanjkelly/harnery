@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import type { AgentsSnapshot, Heartbeat } from "@/lib/coord-reader";
 
 import type { CodecSourceEvidence } from "./contracts";
+import { deriveCodecEffects } from "./effects/derive";
 import {
   __resetContextBandMemory,
   alignEventInstanceIds,
@@ -990,7 +991,7 @@ describe("projectScene", () => {
       span_id: "verify",
       outcome: "error",
       exit_code: 1,
-      failure_reason: "Expected text missing from page",
+      failure_class: "page_content_mismatch",
       ts: "2026-08-16T10:04:55.000Z",
     });
     const successes = [56, 57, 58].map((second) =>
@@ -1008,6 +1009,162 @@ describe("projectScene", () => {
       evidence_event_ids: [start.event_id, failure.event_id],
     });
     expect(project("2026-08-16T10:10:00.000Z").last_failure).toBeUndefined();
+  });
+
+  test("failures outlive a busy action trail and only the matching retry can clear them", () => {
+    const project = (events: CodecSourceEvidence[]) =>
+      projectScene({ snapshot: snapshot([hb({})]), events, now: NOW }).panels[0]!;
+    const start = ev({
+      event_type: "turn.started",
+      turn_id: "turn",
+      ts: "2026-08-16T09:55:00.000Z",
+    });
+    const command = (span_id: string, tool_name: string, ts: string) =>
+      ev({
+        event_type: "command.started",
+        outcome: "started",
+        turn_id: "turn",
+        ts,
+        span_id,
+        tool_name,
+        tool_namespace: "command",
+        intent: "Verify the sample page",
+        operation_fingerprint: { digest: "same-argv", scope: "generation", key_epoch: "key" },
+      });
+    const fail = ev({
+      event_type: "command.completed",
+      span_id: "one",
+      turn_id: "turn",
+      ts: "2026-08-16T09:55:02.000Z",
+      outcome: "error",
+      failure_class: "page_content_mismatch",
+      exit_code: 1,
+    });
+    const events = [start, command("one", "check", "2026-08-16T09:55:01.000Z"), fail];
+    for (let i = 0; i < 80; i++)
+      events.push(ev({ event_type: "tool.completed", outcome: "ok", turn_id: "turn" }));
+    events.push(command("other", "different", "2026-08-16T10:04:56.000Z"));
+    expect(project(events).operation?.value.state).toBe("active");
+    events.push(
+      ev({
+        event_type: "command.completed",
+        outcome: "ok",
+        turn_id: "turn",
+        span_id: "other",
+        ts: "2026-08-16T10:04:57.000Z",
+      }),
+    );
+    expect(
+      project(events.map((row) => (row === fail ? { ...row, turn_id: undefined } : row)))
+        .last_failure,
+    ).toBeDefined();
+    const noisy = project(events);
+    expect(noisy.last_failure?.value).toMatchObject({
+      reason: "Expected text missing from page",
+      action: "Verify the sample page",
+      exit_code: 1,
+    });
+    expect(noisy.last_recovery).toBeUndefined();
+    expect(noisy.expression.value).not.toBe("recovering");
+    expect(noisy.attention.value).toBe("none");
+    const retry = command("retry", "check", "2026-08-16T10:04:58.000Z");
+    const success = ev({
+      event_type: "command.completed",
+      outcome: "ok",
+      span_id: "retry",
+      turn_id: "turn",
+      ts: "2026-08-16T10:04:59.000Z",
+    });
+    expect(project([...events, retry]).operation?.value.state).toBe("retrying");
+    const recovered = project([...events, retry, success]);
+    expect(recovered.last_failure).toBeUndefined();
+    expect(recovered.last_recovery).toMatchObject({
+      value: {
+        reason: "Expected text missing from page",
+        failed_at: fail.ts,
+        action: "Verify the sample page",
+      },
+      observed_at: success.ts,
+      evidence_event_ids: [events[1]!.event_id, fail.event_id, success.event_id],
+    });
+    expect(recovered.expression.value).toBe("recovering");
+    expect(recovered.friction).toBeUndefined();
+    expect(
+      project([...events, ev({ event_type: "turn.started", turn_id: "next", ts: NOW })])
+        .last_failure,
+    ).toBeUndefined();
+    expect(
+      project([...events, ev({ event_type: "coord.task_changed", ts: NOW })]).last_failure,
+    ).toBeUndefined();
+  });
+
+  test("a classified search miss is quiet, an ordinary error prompts investigation and an explicit access failure alerts", () => {
+    const project = (events: CodecSourceEvidence[]) =>
+      projectScene({ snapshot: snapshot([hb({})]), events, now: NOW });
+    const failure = (failure_class: string) =>
+      ev({
+        event_type: "command.completed",
+        ts: NOW,
+        outcome: "error",
+        parent_span_id: "parent",
+        failure_outcome: "failed",
+        failure_class,
+        exit_code: 1,
+      });
+    const wrapper = ev({
+      event_type: "tool.completed",
+      outcome: "error",
+      span_id: "parent",
+      ts: NOW,
+    });
+    const miss = project([failure("search_no_match"), wrapper]);
+    const quiet = miss.panels[0]!;
+    expect(quiet.last_failure).toBeUndefined();
+    expect(quiet.recent_actions.map((a) => a.outcome)).toEqual(["no match"]);
+    expect(quiet.friction).toBeUndefined();
+    expect(quiet.attention.value).toBe("none");
+    expect(deriveCodecEffects(project([]), miss)).toEqual([]);
+    const regular = project([failure("unknown_option")]);
+    expect(regular.panels[0]!.expression.value).toBe("investigating");
+    expect(deriveCodecEffects(miss, regular)).toEqual([]);
+    const denied = project([failure("permission_denied")]);
+    expect(denied.panels[0]!.last_failure?.value.reason).toBe("Permission denied");
+    expect(denied.panels[0]!.expression.value).toBe("alert");
+    expect(denied.panels[0]!.lifecycle.value).not.toBe("blocked");
+    expect(deriveCodecEffects(regular, denied).map((cue) => cue.kind)).toEqual(["error"]);
+  });
+
+  test("repeated denials keep the first citation but do not replay the alarm", () => {
+    const events = ["a", "b"].flatMap((span_id) => [
+      ev({
+        event_type: "tool.requested",
+        span_id,
+        tool_name: "Write",
+        ts: NOW,
+        outcome: "started",
+        operation_fingerprint: { digest: "same-write", scope: "root", key_epoch: "key" },
+      }),
+      ev({
+        event_type: "tool.completed",
+        span_id,
+        ts: NOW,
+        outcome: "error",
+        failure_outcome: "denied",
+      }),
+    ]);
+    const project = (count: number) =>
+      projectScene({ snapshot: snapshot([hb({})]), events: events.slice(0, count), now: NOW });
+    const failed = project(2);
+    const retry = project(3);
+    const denied = project(4);
+    expect(failed.panels[0]?.attention.value).toBe("error");
+    expect(denied.panels[0]?.last_failure?.value).toMatchObject({
+      count: 2,
+      first_event_id: events[1]!.event_id,
+      severity: "blocker",
+    });
+    expect(denied.panels[0]?.attention.value).toBe("friction");
+    expect(deriveCodecEffects(retry, denied)).toEqual([]);
   });
 
   test("recent actions keep the newest three closed actions only", () => {

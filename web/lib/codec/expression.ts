@@ -13,6 +13,7 @@
  * and attention overlays always expire.
  */
 
+import type { Incident } from "../../../src/core/semantic/incidents";
 import type {
   CodecActivity,
   CodecAttention,
@@ -24,6 +25,9 @@ import type {
 export interface ExpressiveAction {
   category: "research" | "diagnostic" | "build" | "edit" | "test" | "coordinate" | "other";
   outcome: "started" | "ok" | "error" | "unknown";
+  /** Only the outstanding incident can drive attention. */
+  failure?: Pick<Incident, "severity" | "first_event_id" | "first_observed_at">;
+  recovered_failure_id?: string;
   event_id: string;
   ts: string;
   /** Only the sanitized tool token and opaque operation identifier. */
@@ -113,22 +117,29 @@ function iso(msValue: number): string {
 function intentCue(action: ExpressiveAction): CodecExpression | undefined {
   const intent = action.intent?.trim();
   if (!intent) return undefined;
-  if (/^(?:compare|weigh|contrast|evaluate alternatives)\b/i.test(intent)) return "weighing";
-  if (/^(?:plan|outline|update (?:the )?plan)\b/i.test(intent)) return "planning";
   if (
-    /^(?:verify|validate|test|retest|run (?:[\w-]+ ){0,4}(?:tests?|checks?|lint|typecheck))\b/i.test(
+    /^(?:compare|weigh|contrast|diff|reconcile|evaluate (?:options|alternatives))\b/i.test(intent)
+  )
+    return "weighing";
+  if (/^(?:plan|outline|(?:draft|revise|update) (?:the |a )?plan)\b/i.test(intent))
+    return "planning";
+  if (
+    /^(?:check|confirm|verify|validate|test|retest|assert|(?:run|rerun) (?:[\w-]+ ){0,5}(?:tests?|checks?|lint|typecheck|suite))\b/i.test(
       intent,
     )
   ) {
     return "verifying";
+  }
+  if (/^(?:edit|patch|implement|write|refactor|apply (?:the )?(?:patch|fix))\b/i.test(intent)) {
+    return "building";
   }
   return undefined;
 }
 
 /** A start and its completion count as one read. Stop at an intervening
  * edit, failure or stale observation, even inside the same long turn. */
-function researchStreak(actions: readonly ExpressiveAction[], nowMs: number): string[] {
-  const streak = new Map<string, string>();
+function researchStreak(actions: readonly ExpressiveAction[], nowMs: number) {
+  const streak = new Map<string, ExpressiveAction>();
   for (let i = actions.length - 1; i >= 0 && streak.size < INVESTIGATING_THRESHOLD; i--) {
     const action = actions[i]!;
     if (
@@ -139,7 +150,7 @@ function researchStreak(actions: readonly ExpressiveAction[], nowMs: number): st
       break;
     }
     const key = action.span_id ?? action.event_id;
-    if (!streak.has(key)) streak.set(key, action.event_id);
+    if (!streak.has(key)) streak.set(key, action);
   }
   return [...streak.values()].reverse();
 }
@@ -186,10 +197,16 @@ export function deriveExpressiveChannels(
   const age = (t: number) => nowMs - t;
 
   const errors = turnActions.filter(
-    (a) => a.outcome === "error" && Number.isFinite(ms(a.ts)) && age(ms(a.ts)) <= FRICTION_MS,
+    (a) => a.failure && Number.isFinite(ms(a.ts)) && age(ms(a.ts)) <= FRICTION_MS,
   );
   const lastError = errors.length ? errors[errors.length - 1] : undefined;
   const lastErrorTs = ms(lastError?.ts);
+  const blocker =
+    last === lastError &&
+    last?.failure?.severity === "blocker" &&
+    last.event_id === last.failure.first_event_id
+      ? last.failure
+      : undefined;
 
   /* ── attention (short-lived overlays; all non-none values expire) ───── */
   let attention: Presented<CodecAttention>;
@@ -210,14 +227,14 @@ export function deriveExpressiveChannels(
       observed_at: now,
       expires_at: iso(nowMs + INPUT_ATTENTION_MS),
     };
-  } else if (lastError && Number.isFinite(lastErrorTs) && age(lastErrorTs) <= ERROR_FLASH_MS) {
+  } else if (blocker && age(ms(blocker.first_observed_at)) <= ERROR_FLASH_MS) {
     attention = {
       value: "error",
       provenance: "event",
       confidence: "high",
-      observed_at: lastError.ts,
-      evidence_event_ids: [lastError.event_id],
-      expires_at: iso(lastErrorTs + ERROR_FLASH_MS),
+      observed_at: blocker.first_observed_at,
+      evidence_event_ids: [blocker.first_event_id],
+      expires_at: iso(ms(blocker.first_observed_at) + ERROR_FLASH_MS),
     };
   } else if (completionAction) {
     attention = {
@@ -308,21 +325,19 @@ export function deriveExpressiveChannels(
       return from("neutral", "projection", "high", now);
     }
 
-    // alert: companion to a fresh failure, not a severity claim.
+    // The alert belongs to the first observation of an explicit obstacle.
     if (attention.value === "error" && lastError) {
       return from("alert", "event", "high", lastError.ts, [lastError.event_id]);
     }
 
-    // recovering: a failed action followed by a newer action in the same turn.
-    if (lastError) {
-      const errTs = ms(lastError.ts);
-      const retry = turnActions.find((a) => ms(a.ts) > errTs && a.outcome !== "error");
-      if (retry && age(ms(retry.ts)) <= RECOVERING_MS) {
-        return from("recovering", "event", "medium", retry.ts, [
-          lastError.event_id,
-          retry.event_id,
-        ]);
-      }
+    if (last?.recovered_failure_id && age(lastTs) <= RECOVERING_MS) {
+      return from("recovering", "event", "high", last.ts, [
+        last.recovered_failure_id,
+        last.event_id,
+      ]);
+    }
+    if (last === lastError && lastError && age(lastErrorTs) <= ERROR_FLASH_MS) {
+      return from("investigating", "event", "medium", lastError.ts, [lastError.event_id]);
     }
 
     // Let the next operation or turn replace an image or compaction cue.
@@ -356,8 +371,15 @@ export function deriveExpressiveChannels(
     if (last && last.outcome !== "error" && age(lastTs) <= ACTION_MS) {
       const direct = (value: CodecExpression) =>
         from(value, "event", "high", last.ts, [last.event_id]);
-      if (last.tool_name === "update_plan") return direct("planning");
-      if (last.tool_name === "view_image" && age(lastTs) <= OBSERVING_MS) {
+      const tool = last.tool_name?.split("__").at(-1);
+      if (tool === "update_plan" || tool === "TodoWrite") return direct("planning");
+      if (
+        tool &&
+        /^(?:view_image|preview_snapshot|preview_screenshot|device_screenshot|html_render)$/.test(
+          tool,
+        ) &&
+        age(lastTs) <= OBSERVING_MS
+      ) {
         return direct("observing");
       }
       if (last.category === "test") return direct("verifying");
@@ -384,9 +406,18 @@ export function deriveExpressiveChannels(
           }
         } else {
           const streak = researchStreak(turnActions, nowMs);
-          return streak.length === INVESTIGATING_THRESHOLD
-            ? from("investigating", "event", "high", last.ts, streak)
-            : direct("curious");
+          if (streak.length < INVESTIGATING_THRESHOLD) return direct("curious");
+          const evidence = streak.map((action) => action.event_id);
+          if (streak.some((action) => action.category === "research")) {
+            return from("investigating", "event", "high", last.ts, evidence);
+          }
+          // A run of generic shell calls alone says little about the work.
+          // A pause after several results suggests weighing them. A running
+          // command, even a lengthy one, gives no such evidence.
+          if (age(lastTs) >= 3_000 && streak.every((action) => action.outcome === "ok")) {
+            return from("weighing", "inferred", "low", last.ts, evidence);
+          }
+          return from("focused", "projection", "medium", last.ts, evidence);
         }
       }
     }

@@ -121,6 +121,21 @@
   color: #ffb4be;
   font-weight: 650;
 }
+.lastFailure[data-incident-history] {
+  border-color: #f2c169;
+  background: rgb(242 193 105 / 0.05);
+}
+.lastFailure[data-incident-history] > div {
+  color: #ffe1a7;
+}
+.lastFailure[data-codec-recovery] {
+  border-color: #62eab7;
+  background: rgb(98 234 183 / 0.08);
+  color: #e2fff4;
+}
+.lastFailure[data-codec-recovery] > div {
+  color: #8af4cd;
+}
 .lastFailure time {
   color: #c8cedd;
   font-size: 0.9em;

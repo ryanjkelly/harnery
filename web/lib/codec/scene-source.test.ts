@@ -678,12 +678,21 @@ describe("Codec live-display overlay", () => {
       provenance: "event",
       confidence: "high",
     };
+    scene.panels[0]!.last_recovery = {
+      ...scene.panels[0]!.last_failure!,
+      value: {
+        action: "Run the earlier check",
+        reason: "Timed out",
+        failed_at: overlay.written_at,
+      },
+    };
     const relayScene = stripLiveFeedOverlay(scene);
     const stripped = relayScene.panels[0];
     expect(relayScene.semantic_service).toBeUndefined();
     expect(stripped?.focus_bubble).toBeUndefined();
     expect(stripped?.intent_history).toBeUndefined();
     expect(stripped?.last_failure).toBeUndefined();
+    expect(stripped?.last_recovery).toBeUndefined();
     expect(stripped?.has_artifact_workspace).toBeUndefined();
     expect(stripped?.context_usage?.value).toEqual({
       used_percent: 75,

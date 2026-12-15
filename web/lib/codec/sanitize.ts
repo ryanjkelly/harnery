@@ -13,9 +13,9 @@
  * rows are dropped, and accepted rows keep their canonical V3 event names.
  */
 
-import { commandErrorLabel } from "../../../src/core/events/v3/live-observation";
 import type { EventV3, RuntimeAttestationV3 } from "../../../src/core/events/v3/contract";
 import { validateEventV3 } from "../../../src/core/events/v3/validate";
+import { incidentEvidence } from "../../../src/core/semantic/incidents";
 import type {
   CodecActionCategory,
   CodecComparableFingerprint,
@@ -203,19 +203,14 @@ function sanitizeEventV3(raw: unknown): CodecSourceEvidence | null {
       base.tool_name = event.payload.tool.name;
       base.category = categorizeOperation(event.payload.tool.namespace, event.payload.tool.name);
       base.outcome = codecOutcome(event.payload.outcome);
-      if (base.outcome === "error") {
-        base.failure_reason = failureReason(
-          event.payload.outcome,
-          event.payload.error?.class,
-          "Tool",
-        );
-      }
+      liftIncident(base, event);
       liftDuration(base, event.payload.duration_ms);
       return base;
     }
     case "command.started":
       base.tool_namespace = "command";
       base.tool_name = event.payload.executable;
+      base.executable_class = event.payload.executable_class;
       base.operation_fingerprint = liftFingerprint(event.payload.exact_command);
       base.category = categorizeOperation("command", event.payload.executable);
       base.outcome = "started";
@@ -228,14 +223,7 @@ function sanitizeEventV3(raw: unknown): CodecSourceEvidence | null {
     case "command.completed":
       base.category = "diagnostic";
       base.outcome = codecOutcome(event.payload.outcome);
-      if (base.outcome === "error") {
-        base.failure_reason = failureReason(
-          event.payload.outcome,
-          event.payload.error_class,
-          "Command",
-        );
-        if (event.payload.exit_code !== undefined) base.exit_code = event.payload.exit_code;
-      }
+      liftIncident(base, event);
       liftDuration(base, event.payload.duration_ms);
       return base;
     case "wait.started":
@@ -460,19 +448,11 @@ function liftMeasurement(
   return base;
 }
 
-function failureReason(outcome: string, errorClass: string | undefined, kind: string): string {
-  switch (outcome) {
-    case "cancelled":
-      return "Cancelled";
-    case "timed_out":
-      return "Timed out";
-    case "denied":
-      return "Permission denied";
-    case "interrupted":
-      return "Interrupted";
-    default:
-      return commandErrorLabel(errorClass) ?? `${kind} failed`;
-  }
+function liftIncident(base: CodecSourceEvidence, event: EventV3) {
+  const incident = incidentEvidence(event);
+  if (incident?.failure_class) base.failure_class = incident.failure_class;
+  if (incident?.failure_outcome) base.failure_outcome = incident.failure_outcome;
+  if (incident?.exit_code !== undefined) base.exit_code = incident.exit_code;
 }
 
 function codecOutcome(outcome: string): CodecSourceEvidence["outcome"] {

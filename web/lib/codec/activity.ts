@@ -9,10 +9,16 @@
  * source-evidence contract in the first place.
  */
 
+import {
+  type Incident,
+  incidentOperationKey,
+  projectIncidentEvidence,
+} from "../../../src/core/semantic/incidents";
 import type {
   CodecActionCategory,
   CodecArtifactValue,
   CodecFriction,
+  CodecIncidentValue,
   CodecOperationValue,
   CodecPanelScene,
   CodecSourceEvidence,
@@ -83,6 +89,9 @@ interface InstanceActivityState {
   artifact?: { value: CodecArtifactValue; ts: string; eventId: string };
   friction?: FrictionRecord;
   lastFailure?: CodecPanelScene["last_failure"];
+  lastRecovery?: CodecPanelScene["last_recovery"];
+  openTurn?: string;
+  incidents: IncidentIndex;
   telemetry?: { ts: string; eventId: string; reason: CodecTelemetryReason };
   activeWriteClaims: Map<string, { ts: string; eventId: string }>;
 }
@@ -92,12 +101,45 @@ export interface CodecActivityChannels {
   artifact_cue?: Presented<CodecArtifactValue>;
   friction?: Presented<CodecFriction>;
   last_failure?: CodecPanelScene["last_failure"];
+  last_recovery?: CodecPanelScene["last_recovery"];
   telemetry: Presented<CodecTelemetry>;
   telemetry_reason?: Presented<CodecTelemetryReason>;
 }
 
-function state(): InstanceActivityState {
+type IncidentIndex = ReturnType<typeof indexIncidents>;
+
+/** The same exact-retry and severity rules feed cards, portraits and the AI reader.
+ * Correlation stays inside each agent's current generation. */
+export function indexIncidents(events: readonly CodecSourceEvidence[]) {
+  const byInstance = new Map<string, CodecSourceEvidence[]>();
+  const seen = new Set<string>();
+  for (const event of events) {
+    if (seen.has(event.event_id)) continue;
+    seen.add(event.event_id);
+    const group = byInstance.get(event.instance_id);
+    if (group) group.push(event);
+    else byInstance.set(event.instance_id, [event]);
+  }
+  const failures = new Map<string, Incident>();
+  const recoveries = new Map<string, Incident>();
+  const misses = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const group of byInstance.values()) {
+    const result = projectIncidentEvidence(group);
+    if (result.unresolved) failures.set(result.unresolved.event_id, result.unresolved);
+    if (result.recovered?.recovery) {
+      failures.set(result.recovered.event_id, result.recovered);
+      recoveries.set(result.recovered.recovery.event_id, result.recovered);
+    }
+    for (const id of result.miss_event_ids) misses.add(id);
+    for (const id of result.duplicate_event_ids) duplicates.add(id);
+  }
+  return { failures, recoveries, misses, duplicates };
+}
+
+function state(incidents: IncidentIndex): InstanceActivityState {
   return {
+    incidents,
     open: new Map(),
     pendingTerminals: new Map(),
     closedTurns: new Map(),
@@ -235,7 +277,7 @@ function recordStart(
   if (event.turn_id && slot.closedTurns.has(event.turn_id)) return;
   const key = openKey(event);
   if (!key) return;
-  const operationFingerprint = fingerprintKey(event.operation_fingerprint);
+  const operationFingerprint = incidentOperationKey(event);
   const targetFingerprint = targetFingerprintKey(event.target_fingerprint);
   if (
     targetFingerprint &&
@@ -321,28 +363,47 @@ function recordTerminal(
   const open = key ? slot.open.get(key) : undefined;
   // Pair only with this terminal's own span. The latest intent or operation
   // can already belong to another command when several tools run together.
-  if (
-    event.outcome === "error" &&
-    event.event_type !== "wait.ended" &&
-    Number.isFinite(millis(event.ts)) &&
-    (!slot.lastFailure || millis(event.ts) >= millis(slot.lastFailure.observed_at))
-  ) {
+  const incident = slot.incidents.failures.get(event.event_id);
+  if (incident && incident.severity !== "miss" && Number.isFinite(millis(event.ts))) {
     const action =
       event.intent ?? (open && inheritedIntent(slot, open)) ?? open?.toolName ?? event.tool_name;
-    slot.lastFailure = present(
-      {
-        ...(action ? { action } : {}),
-        reason:
-          event.failure_reason ??
-          (event.event_type === "command.completed" ? "Command failed" : "Tool failed"),
-        ...(event.exit_code !== undefined ? { exit_code: event.exit_code } : {}),
-      },
-      "event",
-      "high",
-      event.ts,
-      open ? [open.eventId, event.event_id] : [event.event_id],
-      expiry(event.ts, ERROR_TTL_MS),
-    );
+    const value: CodecIncidentValue = {
+      ...(action ? { action } : {}),
+      reason: incident.reason,
+      ...(incident.exit_code !== undefined ? { exit_code: incident.exit_code } : {}),
+      count: incident.count,
+      severity: incident.severity,
+      first_event_id: incident.first_event_id,
+      first_observed_at: incident.first_observed_at,
+    };
+    const ids = open ? [open.eventId, event.event_id] : [event.event_id];
+    if (incident.recovery) {
+      const retry = incident.recovery;
+      slot.lastRecovery = present(
+        { ...value, failed_at: event.ts },
+        "event",
+        "high",
+        retry.observed_at,
+        [...ids, retry.event_id],
+        expiry(retry.observed_at, ERROR_TTL_MS),
+      );
+    } else {
+      const openTurn = slot.openTurn && slot.openTurn === (event.turn_id ?? open?.turnId);
+      slot.lastFailure = present(
+        value,
+        "event",
+        "high",
+        event.ts,
+        ids,
+        openTurn ? undefined : expiry(event.ts, ERROR_TTL_MS),
+      );
+      slot.friction = {
+        value: "recent-error",
+        ts: event.ts,
+        eventIds: ids,
+        ttlMs: ERROR_TTL_MS,
+      };
+    }
   }
   if (key) slot.open.delete(key);
   if (open) {
@@ -355,14 +416,16 @@ function recordTerminal(
       if (requestKey) slot.pendingTerminals.set(requestKey, event);
       trimMap(slot.pendingTerminals, COMPARISON_CAP);
     }
-    if (event.outcome === "error") {
-      slot.friction = {
-        value: "recent-error",
-        ts: event.ts,
-        eventIds: [event.event_id],
-        ttlMs: ERROR_TTL_MS,
-      };
+    return;
+  }
+  if (slot.incidents.misses.has(event.event_id) || slot.incidents.duplicates.has(event.event_id)) {
+    if (
+      slot.friction?.value === "repeating-operation" &&
+      slot.friction.eventIds.includes(open.eventId)
+    ) {
+      slot.friction = undefined;
     }
+    slot.lastTerminalByFingerprint.delete(open.fingerprint);
     return;
   }
   const terminal: TerminalAttempt = {
@@ -385,13 +448,6 @@ function recordTerminal(
   }
   if (terminal.outcome === "ok") {
     if (slot.friction?.value === "repeating-operation") slot.friction = undefined;
-  } else if (terminal.outcome === "error") {
-    slot.friction = {
-      value: "recent-error",
-      ts: event.ts,
-      eventIds: [open.eventId, event.event_id],
-      ttlMs: ERROR_TTL_MS,
-    };
   }
 }
 
@@ -436,6 +492,7 @@ function inheritedIntent(
 export function projectActivityChannels(
   events: readonly CodecSourceEvidence[],
   now: string,
+  incidents = indexIncidents(events),
 ): Map<string, CodecActivityChannels> {
   const states = new Map<string, InstanceActivityState>();
   const seenEventIds = new Set<string>();
@@ -443,7 +500,7 @@ export function projectActivityChannels(
   const get = (instanceId: string) => {
     let slot = states.get(instanceId);
     if (!slot) {
-      slot = state();
+      slot = state(incidents);
       states.set(instanceId, slot);
     }
     return slot;
@@ -545,7 +602,11 @@ export function projectActivityChannels(
         }
         break;
       }
+      case "turn.started":
+        slot.openTurn = event.turn_id;
+        break;
       case "turn.completed":
+        slot.openTurn = undefined;
         slot.open.clear();
         slot.compaction = undefined;
         if (event.turn_id) {
@@ -561,6 +622,7 @@ export function projectActivityChannels(
       case "session.started":
       case "session.resumed":
       case "session.ended":
+        slot.openTurn = undefined;
         slot.open.clear();
         slot.compaction = undefined;
         slot.pendingTerminals.clear();
@@ -686,8 +748,13 @@ export function projectActivityChannels(
         : undefined;
     projected.set(instanceId, {
       ...(operation ? { operation } : {}),
-      ...(slot.lastFailure && nowMs - millis(slot.lastFailure.observed_at) <= ERROR_TTL_MS
+      ...(slot.lastFailure &&
+      ((slot.openTurn && !slot.lastFailure.expires_at) ||
+        nowMs - millis(slot.lastFailure.observed_at) <= ERROR_TTL_MS)
         ? { last_failure: slot.lastFailure }
+        : {}),
+      ...(slot.lastRecovery && nowMs - millis(slot.lastRecovery.observed_at) <= ERROR_TTL_MS
+        ? { last_recovery: slot.lastRecovery }
         : {}),
       ...(artifactFresh
         ? {

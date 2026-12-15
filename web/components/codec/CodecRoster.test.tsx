@@ -155,10 +155,26 @@ test("the inspector keeps the failed step separate from the current one and expl
   expect(html).toContain(panel.last_failure.observed_at);
   expect(html).toContain("Build the client");
   expect(html).toContain(summary);
+  panel.last_failure.value.reason = "Command failed";
+  panel.last_failure.value.first_event_id = "failed";
+  panel.semantic!.summary!.value = "Command failed (exit 1) during the check.";
+  panel.semantic!.summary!.evidence_event_ids = ["failed"];
+  expect(render()).toContain("No specific cause was recorded.");
+  panel.last_failure.value.reason = "Unknown option";
+  panel.semantic!.summary!.value = summary;
   panel.semantic!.state = "deferred";
   panel.semantic!.receipt = { reason_code: "rate_cap" };
   expect(render()).toContain("Hourly call limit reached");
   expect(render()).not.toContain(summary);
+  panel.last_recovery = {
+    ...panel.last_failure,
+    value: { reason: "Timed out", action: "Verify original request", failed_at: panel.updated_at },
+    evidence_event_ids: ["older-timeout", "retry"],
+  };
+  expect(render()).toContain("Retry succeeded");
+  expect(render()).toContain("Verify original request");
+  expect(render()).toContain("Read package info");
+  expect(selectRoster([panel], "All", "unknown option").visible).toEqual([panel]);
   panel.semantic!.state = "unavailable";
   panel.semantic!.receipt = { reason_code: "authentication_unavailable" };
   expect(render()).toContain("Sign-in required");

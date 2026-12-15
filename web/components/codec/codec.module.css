@@ -2724,9 +2724,16 @@
   color: #ebf3ff;
 }
 .posterFailure {
+  -webkit-line-clamp: 3;
   color: #ffb4be;
   font-size: clamp(0.75rem, 4.5cqi, 1rem);
   font-weight: 650;
+}
+.posterFailure[data-incident-history] {
+  color: #ffe1a7;
+}
+.posterFailure[data-codec-recovery] {
+  color: #8af4cd;
 }
 .poster[data-activity="needs-input"] .posterState {
   color: #ffdc7b;

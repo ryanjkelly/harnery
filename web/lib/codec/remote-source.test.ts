@@ -177,6 +177,12 @@ describe("readRemotePanels", () => {
       provenance: "projection",
       evidence_event_ids: ["evt_remote_open"],
     });
+    expect(panel?.expression).toMatchObject({
+      value: "verifying",
+      provenance: "projection",
+      confidence: "medium",
+      evidence_event_ids: ["evt_remote_open"],
+    });
     expect(panel?.context_band.value).toBe("low");
     expect(panel?.context_usage?.value).toEqual({ used_percent: 88, remaining_percent: 12 });
     expect(panel?.remote_source?.digest).toMatchObject({
@@ -191,6 +197,93 @@ describe("readRemotePanels", () => {
         observed_at: "2026-08-16T11:59:30.000Z",
       },
     ]);
+  });
+
+  test("remote portraits track the current operation, ignoring text outside the digest", () => {
+    const observed_at = "2026-08-16T11:59:55.000Z";
+    const cases = [
+      ["research", "Researching", "curious"],
+      ["edit", "Editing files", "building"],
+      ["coordinate", "Coordinating", "coordinating"],
+      ["other", "Working", "focused"],
+    ] as const;
+    writeBlob("peer", {
+      v: 1,
+      machine: "peer",
+      published_at: observed_at,
+      agents: cases.map(([category, label]) =>
+        agent({
+          instance_id: category,
+          task: "Plan the build",
+          codec: {
+            schema_version: 1,
+            observed_at,
+            operation: {
+              category,
+              label,
+              event_id: `evt_${category}`,
+              observed_at,
+              intent: "Compare notes",
+            },
+          },
+        }),
+      ),
+    });
+    const panels = readRemotePanels(NOW, root);
+    expect(panels.map((p) => p.expression.value)).toEqual(cases.map(([, , cue]) => cue));
+    expect(panels.every((p) => !p.focus_bubble && p.attention.value === "none")).toBe(true);
+  });
+
+  test("recent successes and errors light only live, working portraits and expire at source time", () => {
+    const observed_at = "2026-08-16T11:59:55.000Z";
+    const success = { category: "test", outcome: "ok", event_id: "evt_ok", observed_at };
+    const error = { ...success, outcome: "error", event_id: "evt_error" };
+    const codec = { schema_version: 1, observed_at, recent_actions: [success] };
+    writeBlob("peer", {
+      v: 1,
+      machine: "peer",
+      published_at: observed_at,
+      agents: [
+        agent({ instance_id: "success", codec }),
+        agent({ instance_id: "error", codec: { ...codec, recent_actions: [error] } }),
+        agent({ instance_id: "blocked", task_state: "blocked", codec }),
+        agent({ instance_id: "idle", activity: "idle", task_state: "done", codec }),
+        agent({
+          instance_id: "stale",
+          codec: { ...codec, observed_at: "2026-08-16T11:54:00.000Z" },
+        }),
+        agent({
+          instance_id: "old",
+          codec: {
+            ...codec,
+            recent_actions: [{ ...success, observed_at: "2026-08-16T11:40:00.000Z" }],
+          },
+        }),
+      ],
+    });
+    const panels = readRemotePanels(NOW, root);
+    expect(panels.map((p) => p.expression.value)).toEqual([
+      "celebrating",
+      "investigating",
+      "blocked",
+      "neutral",
+      "neutral",
+      "neutral",
+    ]);
+    expect(panels[0]?.attention).toMatchObject({
+      value: "completion",
+      evidence_event_ids: ["evt_ok"],
+      expires_at: "2026-08-16T12:00:03.000Z",
+    });
+    expect(panels[1]?.attention).toMatchObject({
+      value: "friction",
+      evidence_event_ids: ["evt_error"],
+      expires_at: "2026-08-16T12:04:55.000Z",
+    });
+    expect(panels.slice(2).every((p) => p.attention.value === "none")).toBe(true);
+    const later = readRemotePanels(new Date("2026-08-16T12:00:06.000Z"), root);
+    expect(later[0]?.attention.value).toBe("none");
+    expect(later[1]?.attention.value).toBe("friction");
   });
 
   test("current operations require live activity and a valid digest while explicit waits survive idle", () => {
@@ -216,14 +309,37 @@ describe("readRemotePanels", () => {
             operation: { ...operation, category: "coordinate", label: "Waiting" },
           },
         }),
+        agent({
+          instance_id: "long-wait",
+          activity: "idle",
+          codec: {
+            ...codec,
+            operation: {
+              ...operation,
+              category: "coordinate",
+              label: "Waiting",
+              observed_at: "2026-08-16T11:57:00.000Z",
+            },
+          },
+        }),
       ],
     });
     const panels = readRemotePanels(NOW, root);
     expect(panels.filter((panel) => panel.operation).map((panel) => panel.instance_id)).toEqual([
       "wait",
+      "long-wait",
     ]);
     expect(panels[1]?.remote_source?.digest?.value.state).toBe("stale");
     expect(panels[2]?.presence.value).toBe("unknown");
+    expect(panels.map((p) => p.expression.value)).toEqual([
+      "neutral",
+      "neutral",
+      "dormant",
+      "waiting",
+      "dormant",
+    ]);
+    expect(panels[3]?.attention.value).toBe("input");
+    expect(panels[4]?.attention.value).toBe("none");
   });
 
   test("malformed receipt times, future clocks and arbitrary operation labels cannot create live cues", () => {
@@ -259,6 +375,9 @@ describe("readRemotePanels", () => {
     expect(panels[1]?.remote_source?.digest).toBeUndefined();
     expect(panels[2]?.context_usage).toBeUndefined();
     expect(panels.some((panel) => panel.operation)).toBe(false);
+    expect(panels.every((panel) => ["neutral", "dormant"].includes(panel.expression.value))).toBe(
+      true,
+    );
     expect(JSON.stringify(panels)).not.toContain("private tool input");
   });
 
@@ -278,6 +397,7 @@ describe("readRemotePanels", () => {
     const panels = readRemotePanels(NOW, root);
     expect(panels.map((p) => p.instance_id)).toEqual(["remote-2"]);
     expect(panels[0]?.presence.value).toBe("unknown");
+    expect(panels[0]?.expression.value).toBe("dormant");
     expect(panels[0]?.remote_source?.relay.value.state).toBe("aging");
     const fleet = readRemotePresence(NOW, root);
     expect(fleet.machines).toEqual([

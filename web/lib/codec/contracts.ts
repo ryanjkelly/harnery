@@ -18,6 +18,7 @@ import type {
   SemanticExpressionCue,
   SemanticUsageReceiptV1,
 } from "../../../src/core/semantic/contract";
+import type { SemanticServiceStatus } from "../../../src/core/semantic/service-status";
 import type { SemanticUsageAggregate } from "../../../src/core/semantic/usage";
 
 export type Confidence = "high" | "medium" | "low";
@@ -186,6 +187,8 @@ export interface CodecSemanticServiceStatus {
     reason_code?: string;
   }>;
   rolling_usage: SemanticUsageAggregate;
+  rolling_quality?: SemanticServiceStatus["rolling_quality"];
+  summary_counts?: { current: number; stale: number };
   process_usage: SemanticUsageAggregate;
   newest_successful_pass?: string;
   last_error_code?: "ledger_unavailable" | "semantic_pass_failed";
@@ -268,9 +271,20 @@ export interface CodecComparableFingerprint {
   key_epoch: string;
 }
 
+export interface CodecIncidentValue {
+  action?: string;
+  reason: string;
+  exit_code?: number;
+  severity?: "failure" | "blocker";
+  count?: number;
+  /** First failure in a repeated series, for matching an explanation. */
+  first_event_id?: string;
+  first_observed_at?: string;
+}
+
 export interface CodecRecentAction {
   category: CodecActionCategory;
-  outcome: CodecActionOutcome;
+  outcome: CodecActionOutcome | "no match";
   event_id: string;
   observed_at: string;
 }
@@ -338,8 +352,10 @@ export interface CodecSourceEvidence {
   tool_namespace?: string;
   /** Tool/command name only, never inputs or outputs. */
   tool_name?: string;
-  /** Controlled labels only, never raw error text or an arbitrary adapter token. */
-  failure_reason?: string;
+  executable_class?: string;
+  /** Controlled classes only, never raw error text or an arbitrary adapter token. */
+  failure_class?: string;
+  failure_outcome?: "failed" | "denied" | "timed_out" | "cancelled" | "interrupted";
   exit_code?: number;
   operation_fingerprint?: CodecComparableFingerprint;
   target_kind?: string;
@@ -428,7 +444,9 @@ export interface CodecPanelScene {
   progress_rhythm: Presented<CodecProgressRhythm>;
   recent_actions: CodecRecentAction[];
   /** Local only. Kept apart from the current operation and three-action trail. */
-  last_failure?: Presented<{ action?: string; reason: string; exit_code?: number }>;
+  last_failure?: Presented<CodecIncidentValue>;
+  /** Local only. A successful retry of the exact failed operation. */
+  last_recovery?: Presented<CodecIncidentValue & { failed_at: string }>;
   /** Newest first, capped at three; omitted from remote relay payloads. */
   intent_history?: CodecIntentSignal[];
   focus_bubble?: Presented<{
@@ -485,6 +503,8 @@ export interface CodecScene {
   source_event_id?: string;
   freshness: Presented<CodecFreshness>;
   panels: CodecPanelScene[];
+  /** Brief proof for local sessions that exited between two live frames. */
+  departures?: Array<{ instance_id: string; event_id: string; observed_at: string }>;
   remote_machines: CodecRemoteMachine[];
   relationships: CodecRelationship[];
   transients: CodecTransient[];

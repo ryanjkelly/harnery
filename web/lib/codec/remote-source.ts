@@ -11,9 +11,9 @@
  * this view.
  *
  * A presence blob is a projection of the remote machine's heartbeats, so
- * remote panels carry `projection` provenance, a neutral expression,
- * an optional bounded Codec digest, and honest freshness: a stale
- * blob degrades its panels to `unknown` presence before the machine drops.
+ * remote panels carry projection provenance. Their portraits use only
+ * validated activity evidence. A stale blob degrades its panels to
+ * `unknown` presence before the machine drops.
  */
 
 import fs from "node:fs";
@@ -25,6 +25,7 @@ import {
   type CodecActionCategory,
   type CodecActionOutcome,
   type CodecActivity,
+  type CodecContextBand,
   type CodecLifecycle,
   type CodecPanelScene,
   type CodecRemoteMachine,
@@ -32,6 +33,7 @@ import {
   FALLBACK_PACK,
   type Presented,
 } from "./contracts";
+import { deriveExpressiveChannels, type ExpressiveAction } from "./expression";
 import { tuningFromModel } from "./runtime-labels";
 
 /** Blob ages: fresh blobs light presence; older ones degrade; oldest drop. */
@@ -76,6 +78,15 @@ function clampLabel(v: unknown): string | undefined {
   if (typeof v !== "string" || !v.trim()) return undefined;
   const t = v.trim();
   return t.length > MAX_LABEL ? `${t.slice(0, MAX_LABEL - 1)}…` : t;
+}
+
+/** A peer's category is projected evidence, even when it carries a source ID. */
+function remoteCue<T>(cue: Presented<T>): Presented<T> {
+  return {
+    ...cue,
+    provenance: cue.provenance === "event" ? "projection" : cue.provenance,
+    confidence: cue.confidence === "high" ? "medium" : cue.confidence,
+  };
 }
 
 export interface RemotePresenceProjection {
@@ -176,22 +187,94 @@ export function readRemotePresence(
       const operationLabel = operationRaw?.label;
       const operationEventId = eventId(operationRaw?.event_id);
       const operationObservedAt = iso(operationRaw?.observed_at, nowMs);
-      const operationLive =
-        online &&
-        codecAgeMs !== undefined &&
-        codecAgeMs <= DIGEST_AGING_MS &&
-        (activity === "working" || operationLabel === "Waiting");
+      const digestLive = online && codecAgeMs !== undefined && codecAgeMs <= DIGEST_AGING_MS;
+      const operation =
+        digestLive &&
+        (activity === "working" || operationLabel === "Waiting") &&
+        operationCategory &&
+        typeof operationLabel === "string" &&
+        OPERATION_LABELS[operationCategory].includes(operationLabel) &&
+        operationObservedAt &&
+        operationEventId
+          ? present(
+              { category: operationCategory, label: operationLabel, state: "active" as const },
+              "projection",
+              "medium",
+              operationObservedAt,
+              [operationEventId],
+            )
+          : undefined;
       const contextRaw = record(codec?.context);
       const contextEventId = eventId(contextRaw?.event_id);
       const contextObservedAt = iso(contextRaw?.observed_at, nowMs);
       const contextPercent =
         contextEventId && contextObservedAt ? boundedPercent(contextRaw?.used_percent) : undefined;
+      const contextBand: Presented<CodecContextBand> =
+        contextPercent === undefined || !contextObservedAt
+          ? present("unknown", "unknown", "low", publishedAt)
+          : present(
+              contextPercent >= 85 ? "low" : contextPercent >= 65 ? "reduced" : "ample",
+              "projection",
+              contextRaw?.confidence === "exact" ? "high" : "medium",
+              contextObservedAt,
+              contextEventId ? [contextEventId] : undefined,
+            );
       const recentActions = codec
         ? (Array.isArray(codec.recent_actions) ? codec.recent_actions : [])
             .map((action) => remoteAction(action, nowMs))
             .filter((action): action is NonNullable<typeof action> => action !== undefined)
             .slice(-3)
         : [];
+      // A relay keepalive cannot establish when a task finished or refresh
+      // an old action. Only blocked has a persistent lifecycle expression.
+      const openWait =
+        operation?.value.label === "Waiting" && operationEventId
+          ? { ts: operation.observed_at, event_id: operationEventId }
+          : undefined;
+      const actions: ExpressiveAction[] =
+        digestLive && !openWait
+          ? recentActions
+              .filter((action) => nowMs - Date.parse(action.observed_at) <= DIGEST_FRESH_MS)
+              .map(({ category, outcome, event_id, observed_at }) => ({
+                category,
+                outcome,
+                event_id,
+                ts: observed_at,
+              }))
+          : [];
+      if (operation && operationEventId && !openWait) {
+        actions.push({
+          category: operation.value.category,
+          outcome: "started",
+          event_id: operationEventId,
+          ts: operation.observed_at,
+        });
+      }
+      actions.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+      // The relay has no operation fingerprints or failure classes. The
+      // latest error can show friction, but cannot prove a blocker or retry.
+      const latest = actions.at(-1);
+      if (latest?.outcome === "error") {
+        latest.failure = {
+          severity: "failure",
+          first_event_id: latest.event_id,
+          first_observed_at: latest.ts,
+        };
+      }
+      const { expression, attention } = deriveExpressiveChannels(
+        {
+          presence: online ? "online" : "unknown",
+          activity,
+          lastObservedAt: heartbeat ?? publishedAt,
+          lifecycleState:
+            lifecycle === "blocked" ? { value: lifecycle, ts: publishedAt } : undefined,
+          contextBand: contextBand.value,
+          openWait,
+          actions,
+          openSubagents: 0,
+        },
+        now.toISOString(),
+      );
       panels.push({
         instance_id: instanceId,
         identity: {
@@ -246,18 +329,9 @@ export function readRemotePresence(
         // compatibility default, so remote lifecycle never claims better
         // than medium confidence.
         lifecycle: present(lifecycle, "projection", "medium", publishedAt),
-        expression: present("neutral", "projection", "high", publishedAt),
-        attention: present("none", "projection", "high", publishedAt),
-        context_band:
-          contextPercent === undefined || !contextObservedAt
-            ? present("unknown", "unknown", "low", publishedAt)
-            : present(
-                contextPercent >= 85 ? "low" : contextPercent >= 65 ? "reduced" : "ample",
-                "projection",
-                contextRaw?.confidence === "exact" ? "high" : "medium",
-                contextObservedAt,
-                contextEventId ? [contextEventId] : undefined,
-              ),
+        expression: remoteCue(expression),
+        attention: remoteCue(attention),
+        context_band: contextBand,
         runtime: present(
           {
             harness,
@@ -287,22 +361,7 @@ export function readRemotePresence(
           : {}),
         progress_rhythm: present("unknown", "unknown", "low", publishedAt),
         recent_actions: recentActions,
-        ...(operationLive &&
-        operationCategory &&
-        typeof operationLabel === "string" &&
-        OPERATION_LABELS[operationCategory].includes(operationLabel) &&
-        operationObservedAt &&
-        operationEventId
-          ? {
-              operation: present(
-                { category: operationCategory, label: operationLabel, state: "active" as const },
-                "projection",
-                "medium",
-                operationObservedAt,
-                [operationEventId],
-              ),
-            }
-          : {}),
+        ...(operation ? { operation } : {}),
         character: { ...FALLBACK_PACK }, // pack assets are machine-local
         updated_at: publishedAt,
       });

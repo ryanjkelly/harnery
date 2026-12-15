@@ -85,6 +85,7 @@ import type {
 } from "@/lib/codec/effects/contracts";
 import { deriveCodecEffects, effectForPreview } from "@/lib/codec/effects/derive";
 import { CODEC_FEED_STALE_AFTER_MS, codecFeedHealth } from "@/lib/codec/feed-health";
+import { incidentExplanation, latestIncident } from "@/lib/codec/incident-summary";
 import { type CodecLayout, type CodecViewMode, deriveCodecLayout } from "@/lib/codec/layout";
 import { stableCodecPanelOrder } from "@/lib/codec/panel-order";
 import {
@@ -108,11 +109,12 @@ import { useLiveSignal } from "@/lib/useLiveSignal";
 import { CodecCardAudit } from "./CodecCardAudit";
 import { CodecDurationStrip } from "./CodecDurationStrip";
 import { CodecEffectsLayer } from "./CodecEffectsLayer";
+import { CodecPortraitImage } from "./CodecPortraitImage";
 import {
   activityLabel,
+  IncidentNotice,
   InspectAgent,
   InspectName,
-  LastFailure,
   RosterControls,
   type RosterFilter,
   SessionInspector,
@@ -122,6 +124,7 @@ import { CodecRuntimeBadge } from "./CodecRuntimeBadge";
 import { CodecRuntimeStrip } from "./CodecRuntimeStrip";
 import { CodecStatusArt, signalStyle } from "./CodecStatusArt";
 import styles from "./codec.module.css";
+import { type BroadcastHandle, TheaterBroadcast, type TheaterPreview } from "./TheaterBroadcast";
 
 /* eslint-disable @next/next/no-img-element -- pack portraits are local
  * runtime assets served by our own route; next/image optimization would
@@ -161,6 +164,7 @@ interface CodecViewProps {
   mode?: CodecViewMode;
   replayPhases?: CodecReplayPhase[];
   effectPreview?: CodecEffectPreview;
+  theaterPreview?: TheaterPreview;
   viewportOverride?: CodecViewportOverride;
   onLayoutChange?: (layout: CodecDisplayLayout) => void;
 }
@@ -178,6 +182,7 @@ export function CodecView({
   initialTheater = mode === "live",
   replayPhases = [],
   effectPreview,
+  theaterPreview,
   viewportOverride,
   onLayoutChange,
 }: CodecViewProps) {
@@ -225,6 +230,7 @@ export function CodecView({
   const arenaRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const effectsRef = useRef<CodecEffectRuntimeHandle | null>(null);
+  const broadcastRef = useRef<BroadcastHandle>(null);
   const sceneRef = useRef(initialScene);
   const replayHydrated = useRef(false);
   const debugHydrated = useRef(false);
@@ -291,8 +297,16 @@ export function CodecView({
   }, []);
 
   const ingestScene = useCallback((next: CodecScene, animate: boolean) => {
+    if (!animate) broadcastRef.current?.clear();
+    const highlights = animate ? broadcastRef.current?.play(sceneRef.current, next) : undefined;
     const effects = animate
-      ? deriveCodecEffects(sceneRef.current, next, { seenTransientIds: seenCues.current })
+      ? deriveCodecEffects(sceneRef.current, next, { seenTransientIds: seenCues.current }).filter(
+          (cue) =>
+            cue.kind !== "completed" ||
+            !highlights?.some(
+              (event) => event.kind === "completed" && event.instanceId === cue.targetInstanceId,
+            ),
+        )
       : [];
     for (const cue of next.transients) seenCues.current.add(cue.cue_id);
     if (seenCues.current.size > 500) {
@@ -538,6 +552,15 @@ export function CodecView({
       }
       className={cn(styles.codecArena, AMBIENCE_CLASS[scene.team_ambience.value])}
     >
+      {(theater || mode === "debug") && (
+        <TheaterBroadcast
+          key={mode === "debug" ? mode : JSON.stringify([filter, query])}
+          ref={theater ? broadcastRef : undefined}
+          panels={panels}
+          preview={theaterPreview}
+          accepts={(panel) => selectRoster([panel], filter, query).visible.length > 0}
+        />
+      )}
       <CodecEffectsLayer
         ref={effectsRef}
         anchorRootRef={arenaRef}
@@ -1578,10 +1601,22 @@ function Poster({
   const inspect = useContext(InspectAgent);
   const caption = theaterCaption(panel);
   const active = hasLiveMotion(panel);
-  const state =
-    panel.presence.value === "online" && panel.lifecycle.value === "blocked"
-      ? "Blocked"
-      : activityLabel(panel);
+  const state = activityLabel(panel);
+  const incident = latestIncident(panel);
+  const recovered = incident && "failed_at" in incident.value;
+  const explanation = incident && incidentExplanation(incident, panel.semantic);
+  const action = incident?.value.action !== caption ? incident?.value.action : undefined;
+  const issue =
+    incident &&
+    [
+      recovered ? "Retry succeeded" : "Last error",
+      recovered ? action : undefined,
+      recovered ? `Previously ${incident.value.reason}` : incident.value.reason,
+      incident.value.exit_code !== undefined ? `exit ${incident.value.exit_code}` : undefined,
+      !recovered ? action : undefined,
+    ]
+      .filter(Boolean)
+      .join(" · ");
   return (
     <div data-codec-portrait-surface className={styles.posterSurface}>
       <Portrait panel={panel} />
@@ -1600,7 +1635,7 @@ function Poster({
         type="button"
         className={styles.posterInspect}
         aria-haspopup="dialog"
-        aria-label={`Inspect ${panel.identity.display_name} on ${panel.machine ?? "this machine"}`}
+        aria-label={`Inspect ${panel.identity.display_name} on ${panel.machine ?? "this machine"}${issue ? `. ${issue}` : ""}`}
         onClick={() => inspect(panel.instance_id)}
       >
         <span className={styles.posterText}>
@@ -1610,18 +1645,20 @@ function Poster({
             {active && panel.operation && <span> / {panel.operation.value.category}</span>}
           </span>
           <strong className={styles.posterName}>{panel.identity.display_name}</strong>
-          {caption && <span className={styles.posterCaption}>{caption}</span>}
-          {panel.last_failure &&
-            (panel.attention.value === "error" || panel.attention.value === "friction") && (
-              <span
-                className={cn(styles.posterCaption, styles.posterFailure)}
-                data-codec-last-failure
-              >
-                Last error · {panel.last_failure.value.reason}
-                {panel.last_failure.value.exit_code !== undefined &&
-                  ` · exit ${panel.last_failure.value.exit_code}`}
-              </span>
-            )}
+          {caption && caption !== `AI · ${explanation}` && (
+            <span className={styles.posterCaption}>{caption}</span>
+          )}
+          {issue && (
+            <span
+              className={cn(styles.posterCaption, styles.posterFailure)}
+              data-codec-last-failure={recovered ? undefined : true}
+              data-codec-recovery={recovered || undefined}
+              data-incident-history={(!recovered && panel.attention.value === "none") || undefined}
+            >
+              {issue}
+              {explanation && ` · AI · ${explanation}`}
+            </span>
+          )}
         </span>
       </button>
     </div>
@@ -1808,7 +1845,7 @@ function CardActivity({ panel, parentName }: { panel: CodecPanelScene; parentNam
     <>
       <SessionDurations panel={panel} />
       <PanelStatusRail panel={panel} parentName={parentName} />
-      <LastFailure panel={panel} />
+      <IncidentNotice panel={panel} />
       {operation ? (
         <OperationCue panel={panel} operation={operation} />
       ) : currentFocus ? (
@@ -1893,11 +1930,6 @@ function PortraitSurface({
 function PanelStatusRail({ panel, parentName }: { panel: CodecPanelScene; parentName?: string }) {
   return (
     <div className={styles.statusRail}>
-      {isWorking(panel) && panel.lifecycle.value === "blocked" && (
-        <Badge variant="outline" title="The task is marked blocked.">
-          Task blocked
-        </Badge>
-      )}
       {panel.ledger_state?.value === "recovery-required" && (
         <Badge
           variant="destructive"
@@ -1957,12 +1989,15 @@ function SemanticRead({ panel, current }: { panel: CodecPanelScene; current?: st
   const semantic = codecSemantic(panel);
   if (!semantic) return null;
   if (semantic.state !== "current") {
-    return panel.last_failure ? <small>AI summary · {summaryIssue(semantic)}</small> : null;
+    return latestIncident(panel) ? <small>AI summary · {summaryIssue(semantic)}</small> : null;
   }
   const working = isWorking(panel);
+  const incident = latestIncident(panel);
+  const explanation = incident && incidentExplanation(incident, semantic);
   const briefLines = codecSemanticBriefLines(semantic).filter(
     (line) =>
       !line.missing &&
+      line.text !== explanation &&
       (line.kind === "result" ||
         (working && line.text !== current && line.text !== panel.identity.task?.value)),
   );
@@ -2062,6 +2097,7 @@ function SemanticRead({ panel, current }: { panel: CodecPanelScene; current?: st
 
 function SemanticServiceUsage({ status }: { status: CodecSemanticServiceStatus }) {
   const calls = status.rolling_calls;
+  const quality = status.rolling_quality;
   const summaryState = !status.running
     ? "off"
     : !calls.limit
@@ -2111,6 +2147,37 @@ function SemanticServiceUsage({ status }: { status: CodecSemanticServiceStatus }
             </p>
             {calls.eligible_after && <p>Next slot at {formatSemanticTime(calls.eligible_after)}</p>}
             <p>Verified summaries reused from cache this run · {status.cache_hits ?? 0}</p>
+          </div>
+        )}
+        {(quality || status.summary_counts) && (
+          <div className={styles.semanticServiceTotals} data-codec-summary-quality>
+            {status.summary_counts && (
+              <p>
+                Summaries now · {status.summary_counts.current} current ·{" "}
+                {status.summary_counts.stale} stale
+              </p>
+            )}
+            {quality &&
+              (quality.failures_observed ? (
+                <>
+                  <p>
+                    Past hour · {quality.failures_observed} failures
+                    {quality.at_capacity ? " tracked (limit reached)" : ""} ·{" "}
+                    {quality.failures_recovered} recovered
+                  </p>
+                  <p title="A summary must cite the failed event and state the recorded reason.">
+                    AI cited the cause for {quality.failures_explained} of{" "}
+                    {quality.failures_observed}
+                    {quality.median_ms !== undefined &&
+                      ` · median ${Math.round(quality.median_ms / 1000)}s`}
+                  </p>
+                  {quality.missing_reason > 0 && (
+                    <p>No specific cause recorded for {quality.missing_reason}</p>
+                  )}
+                </>
+              ) : (
+                <p>No failures recorded in the past hour</p>
+              ))}
           </div>
         )}
         <div className={styles.semanticServiceRoutes}>
@@ -2474,12 +2541,8 @@ function Portrait({ panel }: { panel: CodecPanelScene }) {
         </span>
       )}
       {src ? (
-        // biome-ignore lint/performance/noImgElement: local 512px WebP pack assets should not be re-encoded
-        <img
+        <CodecPortraitImage
           src={src}
-          alt=""
-          width={512}
-          height={512}
           onLoad={() => {
             if (failure) setFailure(null);
           }}

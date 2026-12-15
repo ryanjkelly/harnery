@@ -37,6 +37,15 @@ export function codecEvidenceReceiptRows(panel: CodecPanelScene): CodecEvidenceR
         .join(" · "),
     });
   }
+  if (panel.last_recovery) {
+    const { reason, action, exit_code } = panel.last_recovery.value;
+    add(rows, "activity", "retry succeeded", {
+      ...panel.last_recovery,
+      value: [reason, exit_code !== undefined && `exit ${exit_code}`, action]
+        .filter(Boolean)
+        .join(" · "),
+    });
+  }
   if (panel.artifact_cue) add(rows, "activity", "artifact", panel.artifact_cue);
   if (panel.friction) add(rows, "activity", "friction", panel.friction);
   if (panel.telemetry) add(rows, "source", "telemetry", panel.telemetry);

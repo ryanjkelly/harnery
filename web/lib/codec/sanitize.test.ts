@@ -197,7 +197,7 @@ describe("sanitizeEvent", () => {
     expect(context?.context_remaining_tokens).toBeUndefined();
   });
 
-  test("only a controlled failure label and exit code cross from a command failure", () => {
+  test("only a controlled failure class, outcome and exit code cross from a command failure", () => {
     const duration_ms = { state: "unknown", reason: "not_reported" };
     const failed = (error_class: string) =>
       sanitizeEvent(
@@ -215,11 +215,12 @@ describe("sanitizeEvent", () => {
       );
     expect(failed("page_content_mismatch")).toMatchObject({
       outcome: "error",
-      failure_reason: "Expected text missing from page",
+      failure_class: "page_content_mismatch",
+      failure_outcome: "failed",
       exit_code: 1,
     });
     const unknown = failed(SECRET_INPUT);
-    expect(unknown?.failure_reason).toBe("Command failed");
+    expect(unknown?.failure_class).toBeUndefined();
     expect(JSON.stringify(unknown)).not.toContain(SECRET_INPUT);
   });
 

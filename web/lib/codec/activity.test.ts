@@ -321,6 +321,7 @@ describe("projectActivityChannels", () => {
       event_type: "tool.requested",
       ts: at(40),
       span_id: "span-native",
+      tool_name: "Read",
       turn_id: "turn-recovered",
       operation_fingerprint: exact,
     });
@@ -337,6 +338,7 @@ describe("projectActivityChannels", () => {
       event_type: "tool.requested",
       ts: at(10),
       span_id: "span-retry",
+      tool_name: "Read",
       turn_id: "turn-recovered",
       operation_fingerprint: exact,
     });
@@ -618,6 +620,7 @@ describe("projectActivityChannels", () => {
         ts: at(secondsAgo),
         span_id: `span-${index}`,
         turn_id: "turn-repeat",
+        tool_name: "Read",
         operation_fingerprint: repeat,
       }),
     );

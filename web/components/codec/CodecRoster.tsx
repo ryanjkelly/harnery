@@ -1,9 +1,10 @@
 "use client";
 
-import { Expand, ExternalLink, Search, TriangleAlert, X } from "lucide-react";
+import { CheckCircle2, Expand, ExternalLink, Search, TriangleAlert, X } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useRef } from "react";
 import { AgentChip } from "@/components/AgentChip";
 import type { CodecPanelScene, CodecScene } from "@/lib/codec/contracts";
+import { incidentExplanation, latestIncident } from "@/lib/codec/incident-summary";
 import { summaryIssue } from "@/lib/codec/semantic-brief";
 import styles from "./codecRosterControls.module.css";
 
@@ -28,9 +29,9 @@ export function activityLabel(panel: CodecPanelScene): string {
   if (panel.presence.value === "offline") return "Offline";
   if (panel.presence.value === "unknown") return "Signal stale";
   if (panel.activity.value === "needs-input") return "Needs input";
+  if (panel.lifecycle.value === "blocked") return "Blocked";
   if (panel.activity.value === "working") return "Working";
   if (panel.lifecycle.value === "done") return "Done";
-  if (panel.lifecycle.value === "blocked") return "Blocked";
   return panel.activity.value === "idle" ? "Idle" : "Activity unknown";
 }
 
@@ -56,6 +57,10 @@ export function selectRoster(panels: CodecPanelScene[], filter: RosterFilter, qu
           panel.machine ?? "local",
           runtime?.harness,
           runtime?.model,
+          panel.last_failure?.value.reason,
+          panel.last_failure?.value.action,
+          panel.last_recovery?.value.reason,
+          panel.last_recovery?.value.action,
         ]
           .filter(Boolean)
           .join(" ")
@@ -100,7 +105,7 @@ export function RosterControls({
         <Search aria-hidden />
         <input
           type="search"
-          aria-label="Find agents by name, task, machine, harness or model"
+          aria-label="Find agents by name, task, machine, harness, model or error"
           placeholder="Find agent or task"
           value={query}
           onChange={(event) => onQuery(event.target.value)}
@@ -145,23 +150,59 @@ function stamp(value: string) {
     : "Time unavailable";
 }
 
-export function LastFailure({ panel }: { panel: CodecPanelScene }) {
-  const failure = panel.last_failure;
-  if (!failure) return null;
-  const { reason, action, exit_code } = failure.value;
-  return (
-    <div className={styles.lastFailure} data-codec-last-failure>
-      <div>
-        <TriangleAlert aria-hidden size={14} /> Last error
-        <time dateTime={failure.observed_at} suppressHydrationWarning>
-          {stamp(failure.observed_at)}
-        </time>
+export function IncidentNotice({
+  panel,
+  detail = false,
+  stale = false,
+}: {
+  panel: CodecPanelScene;
+  detail?: boolean;
+  stale?: boolean;
+}) {
+  const latest = latestIncident(panel);
+  if (!latest) return null;
+  const earlier = latest === panel.last_failure ? panel.last_recovery : panel.last_failure;
+  return [latest, detail && earlier].map((item) => {
+    if (!item) return null;
+    const { reason, action, exit_code, count } = item.value;
+    const recovered = "failed_at" in item.value;
+    const explanation = stale ? undefined : incidentExplanation(item, panel.semantic);
+    return (
+      <div
+        key={recovered ? "retry" : "failure"}
+        className={styles.lastFailure}
+        data-codec-last-failure={recovered ? undefined : true}
+        data-codec-recovery={recovered || undefined}
+        data-incident-history={
+          (!recovered &&
+            panel.attention.value !== "error" &&
+            panel.attention.value !== "friction") ||
+          undefined
+        }
+      >
+        <div>
+          {recovered ? (
+            <CheckCircle2 aria-hidden size={14} />
+          ) : (
+            <TriangleAlert aria-hidden size={14} />
+          )}
+          {recovered ? "Retry succeeded" : "Last error"}
+          {count && count > 1 ? ` · ${count} failures` : null}
+          <time dateTime={item.observed_at} suppressHydrationWarning>
+            {stamp(item.observed_at)}
+          </time>
+        </div>
+        {recovered && "Previously · "}
+        <strong>{reason}</strong>
+        {exit_code !== undefined && ` · exit ${exit_code}`}
+        {action && <p>{action}</p>}
+        {(reason === "Command failed" || reason === "Tool failed") && (
+          <p>No specific cause was recorded.</p>
+        )}
+        {explanation && <p>AI · {explanation}</p>}
       </div>
-      <strong>{reason}</strong>
-      {exit_code !== undefined && ` · exit ${exit_code}`}
-      {action && <p>{action}</p>}
-    </div>
-  );
+    );
+  });
 }
 
 function InspectorSummary({ panel }: { panel: CodecPanelScene }) {
@@ -180,8 +221,14 @@ function InspectorSummary({ panel }: { panel: CodecPanelScene }) {
     panel.activity.value === "working" &&
     panel.lifecycle.value !== "done" &&
     panel.lifecycle.value !== "blocked";
-  const summary = working ? (semantic.summary?.value ?? semantic.headline?.value) : undefined;
-  const result = semantic.recent_result?.value;
+  const shown = [panel.last_failure, panel.last_recovery].map(
+    (item) => item && incidentExplanation(item, semantic),
+  );
+  const current = working ? (semantic.summary?.value ?? semantic.headline?.value) : undefined;
+  const summary = shown.includes(current) ? undefined : current;
+  const result = shown.includes(semantic.recent_result?.value)
+    ? undefined
+    : semantic.recent_result?.value;
   if (!summary && !result) return null;
   return (
     <section>
@@ -275,7 +322,7 @@ export function SessionInspector({
             activityLabel(panel) !== "Done" &&
             " · Assignment marked done"}
         </small>
-        <LastFailure panel={panel} />
+        <IncidentNotice panel={panel} detail stale={stale} />
         {!stale && <InspectorSummary panel={panel} />}
         {children}
         {usage && (
