@@ -20,6 +20,7 @@ import {
   CODEC_EFFECT_LABELS,
   type CodecEffectKind,
   type CodecEffectPreview,
+  isRouteEffect,
 } from "@/lib/codec/effects/contracts";
 import { type CodecDisplayLayout, CodecView, type CodecViewportOverride } from "./CodecView";
 import codecStyles from "./codec.module.css";
@@ -124,7 +125,10 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
     const first = visibleAgents[0]?.id ?? "";
     if (!visibleIds.has(selectedId)) setSelectedId(first);
     if (!visibleIds.has(effectFrom)) setEffectFrom(first);
-    if (!visibleIds.has(effectTarget) || (effectKind === "ping" && effectTarget === effectFrom)) {
+    if (
+      !visibleIds.has(effectTarget) ||
+      (isRouteEffect(effectKind) && effectTarget === effectFrom)
+    ) {
       setEffectTarget(visibleAgents.find((agent) => agent.id !== effectFrom)?.id ?? first);
     }
   }, [effectFrom, effectKind, effectTarget, selectedId, visibleAgents, visibleIds]);
@@ -152,7 +156,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
         sequence: (previous?.sequence ?? 0) + 1,
         kind,
         targetInstanceId: effectTarget,
-        ...(kind === "ping" ? { sourceInstanceId: effectFrom } : {}),
+        ...(isRouteEffect(kind) ? { sourceInstanceId: effectFrom } : {}),
       }));
     },
     [visibleIds, effectFrom, effectKind, effectTarget],
@@ -172,7 +176,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
         return;
       }
       triggerEffect(kind);
-      timer = window.setTimeout(next, kind === "ping" ? 3400 : 2600);
+      timer = window.setTimeout(next, isRouteEffect(kind) ? 4200 : 4000);
     };
     next();
     return () => window.clearTimeout(timer);
@@ -325,6 +329,33 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                       </button>
                     ))}
                 </div>
+                <button
+                  type="button"
+                  data-codec-idle-preview
+                  onClick={() => {
+                    setTour(false);
+                    setAutoEffect(false);
+                    setAmbience("calm");
+                    setStates((current) =>
+                      Object.fromEntries(
+                        Object.entries(current).map(([id, state]) => [
+                          id,
+                          {
+                            ...state,
+                            activity: "idle",
+                            presence: "online",
+                            lifecycle: "active",
+                            expression: "neutral",
+                            attention: "none",
+                            telemetry: "healthy",
+                          },
+                        ]),
+                      ),
+                    );
+                  }}
+                >
+                  Preview idle portraits
+                </button>
                 <label>
                   Ambience
                   <select
@@ -408,7 +439,7 @@ export function CodecDebugLab({ agents }: CodecDebugLabProps) {
                   From
                   <select
                     aria-label="Effect source"
-                    disabled={tour || effectKind !== "ping"}
+                    disabled={tour || !isRouteEffect(effectKind)}
                     value={effectFrom}
                     onChange={(event) => setEffectFrom(event.target.value)}
                   >

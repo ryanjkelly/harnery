@@ -391,3 +391,34 @@ test("the summary panel distinguishes protected priority slots, exhausted reader
   scene.semantic_service.rolling_calls = { used: 0, available: 0, limit: 0 };
   expect(render(1600)).toContain("waiting for readers");
 });
+
+test("Director is opt-in, and Theater identifies both seats of a visible assignment without triggering a cut", () => {
+  const scene = createCodecReplayPhases()[0]!.scene;
+  const [lead, child] = scene.panels.filter((p) => p.presence.value === "online");
+  scene.panels = [lead!, child!];
+  scene.relationships = [
+    {
+      relationship_id: "assignment",
+      kind: "shared-coordination",
+      status: "active",
+      provenance: "event",
+      from_instance_id: lead!.instance_id,
+      to_instance_id: child!.instance_id,
+    },
+  ];
+  const render = (enabled?: boolean, wall = true) =>
+    renderToStaticMarkup(
+      <AppRouterContext.Provider
+        value={{} as NonNullable<React.ContextType<typeof AppRouterContext>>}
+      >
+        <CodecView initialScene={scene} initialTheater={wall} initialDirector={enabled} />
+      </AppRouterContext.Provider>,
+    );
+  expect(render()).toMatch(/data-codec-director-toggle="true" aria-pressed="false"/);
+  const on = render(true);
+  expect(on).toMatch(/data-codec-director-toggle="true" aria-pressed="true"/);
+  expect(on).toContain('data-codec-parent-seat="1"');
+  expect(on).toContain('data-codec-child-count="1"');
+  expect(on).not.toContain("data-codec-director-shot");
+  expect(render(true, false)).not.toContain("data-codec-director-toggle");
+});

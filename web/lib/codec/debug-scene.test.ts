@@ -20,16 +20,15 @@ test("effect previews stop when their endpoints are hidden and allow solo non-pi
   expect(canPreviewCodecDebugEffect("ping", visible, "debug-c", "debug-b")).toBe(false);
   expect(canPreviewCodecDebugEffect("ping", visible, "debug-a", "debug-c")).toBe(false);
 
+  for (const route of ["delegated", "dependency-completed"] as const) {
+    expect(canPreviewCodecDebugEffect(route, visible, "debug-a", "debug-b")).toBe(true);
+    expect(canPreviewCodecDebugEffect(route, visible, "debug-a", "debug-a")).toBe(false);
+    expect(canPreviewCodecDebugEffect(route, visible, "", "debug-b")).toBe(false);
+  }
   visible.delete("debug-b");
   expect(canPreviewCodecDebugEffect("ping", visible, "debug-a", "debug-b")).toBe(false);
   expect(canPreviewCodecDebugEffect("ping", visible, "debug-a", "debug-a")).toBe(false);
-  for (const kind of [
-    "resumed",
-    "online",
-    "unblocked",
-    "restored",
-    "dependency-completed",
-  ] as const) {
+  for (const kind of ["resumed", "online", "unblocked", "restored"] as const) {
     expect(canPreviewCodecDebugEffect(kind, visible, "", "debug-a")).toBe(true);
     expect(canPreviewCodecDebugEffect(kind, visible, "", "debug-b")).toBe(false);
   }

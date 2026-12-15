@@ -475,7 +475,7 @@ export interface CodecPanelScene {
   parent_instance_id?: Presented<string>;
   /** V3 ledger lifecycle for this generation, when the snapshot carries it. */
   ledger_state?: Presented<"live" | "ending" | "recovery-required" | "terminal">;
-  character: { pack_id: string; pack_version: string };
+  character: { pack_id: string; pack_version: string; neutral_motion?: true };
   updated_at: string;
 }
 

@@ -31,6 +31,7 @@ import { readSemanticServiceStatus } from "../../../src/core/semantic/service-st
 
 import { artifactOwnerInstanceIds } from "../artifact-browser";
 import type { CodecScene, CodecSourceEvidence } from "./contracts";
+import { hasNeutralArt } from "./neutral-art";
 import { allocateCharacters } from "./packs";
 import { canonicalInstanceIds, projectScene } from "./projector";
 import { deriveRelationships } from "./relationships";
@@ -555,7 +556,13 @@ export async function buildScene(now?: string, source?: CodecSceneSource): Promi
     );
     for (const panel of scene.panels) {
       const assigned = characters.get(bindingKey(panel.instance_id));
-      if (assigned) panel.character = assigned;
+      if (assigned) {
+        panel.character =
+          panel.expression.value === "neutral" &&
+          hasNeutralArt(assigned.pack_id, assigned.pack_version)
+            ? { ...assigned, neutral_motion: true }
+            : assigned;
+      }
     }
   } catch {
     // fallback pack stands

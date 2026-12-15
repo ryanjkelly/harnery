@@ -1,0 +1,191 @@
+.air {
+  display: none;
+}
+
+/* Keep movement in the narrow glass margins. Faces, labels and hit targets
+   stay clear, even on the compact cards. */
+@media (prefers-reduced-motion: no-preference) {
+  .air {
+    display: block;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    color: rgb(var(--codec-accent));
+  }
+
+  .instrument {
+    position: absolute;
+    width: min(16%, 52px);
+    top: var(--altitude);
+    left: 1.5%;
+    aspect-ratio: 1;
+    opacity: 0.85;
+    filter: drop-shadow(0 1px 2px #070813) drop-shadow(0 0 4px currentColor);
+    background: radial-gradient(circle closest-side, #0b10276b 40%, transparent);
+  }
+  .instrument[data-side="right"] {
+    left: auto;
+    right: 1.5%;
+  }
+  .sweep {
+    transform-origin: center;
+    animation: turn 5s linear infinite var(--offset);
+  }
+  .instrument[data-codec-atmosphere="orbit"] .sweep {
+    animation-duration: 12s;
+  }
+  .plate {
+    animation: assemble 3.2s ease-in-out infinite var(--offset);
+  }
+  .probe {
+    animation: measure 2.6s ease-in-out infinite alternate var(--offset);
+  }
+
+  .instrument[data-codec-atmosphere="idle"] {
+    width: min(10%, 28px);
+    background: none;
+    animation: glint 14s ease-in-out infinite var(--offset);
+  }
+
+  /* The sender sheds light, then the recipient catches it on impact.
+     One short light pass per phase, synchronized by the message runtime. */
+  .pulse {
+    position: absolute;
+    inset: 0;
+    color: rgb(var(--signal, var(--codec-accent)));
+  }
+  .pulse::before,
+  .pulse::after {
+    content: "";
+    position: absolute;
+    width: 14%;
+    height: 66%;
+    top: 8%;
+    left: 0;
+    background: radial-gradient(ellipse 100% 50% at left, currentColor, transparent);
+    transform-origin: left center;
+    animation: release 650ms ease-out both;
+  }
+  .pulse::after {
+    left: auto;
+    right: 0;
+    rotate: 180deg;
+    transform-origin: center;
+  }
+  .pulse[data-codec-reaction="incoming"] {
+    opacity: 0.36;
+  }
+  .pulse[data-codec-reaction="incoming"]::before,
+  .pulse[data-codec-reaction="incoming"]::after {
+    animation: charge 1s ease-out both;
+  }
+  .pulse[data-codec-reaction="impact"]::before,
+  .pulse[data-codec-reaction="impact"]::after {
+    animation: catchLight 880ms ease-out both;
+  }
+  .pulse[data-codec-reaction="reward"] {
+    color: #ffe299;
+  }
+  .pulse[data-codec-reaction="reward"]::before,
+  .pulse[data-codec-reaction="reward"]::after {
+    width: 11%;
+    height: 100%;
+    top: 0;
+    filter: drop-shadow(0 0 6px currentColor);
+    background:
+      radial-gradient(closest-side, white, currentColor 25%, transparent) 12% 35% / 7px 7px,
+      radial-gradient(closest-side, white, currentColor 25%, transparent) 80% 50% / 10px 10px,
+      radial-gradient(closest-side, white, currentColor 25%, transparent) 45% 75% / 8px 8px,
+      radial-gradient(closest-side, white, currentColor 25%, transparent) 8% 95% / 5px 5px;
+    background-repeat: no-repeat;
+    animation: ascend 1.8s ease-out both;
+  }
+  .pulse[data-codec-reaction="reward"]::after {
+    rotate: none;
+    animation-delay: 160ms;
+  }
+
+  @keyframes turn {
+    to {
+      transform: rotate(1turn);
+    }
+  }
+  @keyframes assemble {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50%,
+    65% {
+      transform: translateY(10px);
+    }
+  }
+  @keyframes measure {
+    to {
+      transform: translateX(40px);
+    }
+  }
+  @keyframes glint {
+    0%,
+    80%,
+    100% {
+      transform: scale(0.1);
+      opacity: 0;
+    }
+    90% {
+      transform: scale(0.8);
+      opacity: 0.65;
+    }
+  }
+  @keyframes release {
+    from {
+      transform: scaleY(0.1);
+      opacity: 0;
+    }
+    40% {
+      opacity: 0.85;
+    }
+    to {
+      transform: scaleY(1.3);
+      opacity: 0;
+    }
+  }
+  @keyframes charge {
+    from {
+      transform: scaleY(0.2);
+      opacity: 0;
+    }
+    to {
+      transform: scaleY(0.75);
+      opacity: 1;
+    }
+  }
+  @keyframes catchLight {
+    from {
+      transform: scaleY(0.8);
+      opacity: 0.4;
+    }
+    18% {
+      transform: scaleY(1.25);
+      opacity: 0.95;
+    }
+    to {
+      transform: scaleY(0.45);
+      opacity: 0;
+    }
+  }
+  @keyframes ascend {
+    from {
+      transform: translateY(18%);
+      opacity: 0;
+    }
+    20% {
+      opacity: 1;
+    }
+    to {
+      transform: translateY(-44%);
+      opacity: 0;
+    }
+  }
+}

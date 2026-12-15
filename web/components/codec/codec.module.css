@@ -1688,39 +1688,6 @@
   );
 }
 
-/* Sweep reflected color across the glass without changing the artwork. */
-@media (prefers-reduced-motion: no-preference) {
-  .breathing::before {
-    content: "";
-    pointer-events: none;
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    background: linear-gradient(
-      113deg,
-      transparent 23%,
-      rgb(var(--codec-accent) / 0.14) 43%,
-      rgb(255 255 255 / 0.075) 46%,
-      transparent 51%
-    );
-    animation: codec-reflection 6.4s ease-in-out infinite;
-  }
-  @keyframes codec-reflection {
-    0% {
-      transform: translateX(-80%);
-      opacity: 0;
-    }
-    15% {
-      opacity: 1;
-    }
-    50%,
-    100% {
-      transform: translateX(90%);
-      opacity: 0;
-    }
-  }
-}
-
 .statusArt {
   display: none;
 }
@@ -2542,6 +2509,7 @@
   }
 }
 
+.directorToggle,
 .theaterToggle {
   display: inline-flex;
   align-items: center;
@@ -2555,10 +2523,13 @@
   font-size: 0.79rem;
   font-weight: 660;
 }
+.directorToggle svg,
 .theaterToggle svg {
   width: 1rem;
   height: 1rem;
 }
+.directorToggle:hover,
+.directorToggle:focus-visible,
 .theaterToggle:hover,
 .theaterToggle:focus-visible {
   color: white;
@@ -2786,9 +2757,6 @@
 .signalBars i:nth-child(5) {
   animation-delay: -0.64s;
 }
-.motes {
-  display: none;
-}
 @media (prefers-reduced-motion: no-preference) {
   .signalBars i {
     animation-name: codec-signal;
@@ -2808,75 +2776,6 @@
     }
     78% {
       transform: scaleY(0.72);
-    }
-  }
-  .motes {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    z-index: 2;
-    display: block;
-    color: rgb(var(--codec-accent));
-  }
-  .motes i {
-    position: absolute;
-    left: 8%;
-    bottom: 13%;
-    width: 5px;
-    height: 5px;
-    background: white;
-    border-radius: 50%;
-    box-shadow:
-      0 0 5px 2px currentColor,
-      0 0 13px 3px currentColor;
-    animation: codec-float 5.6s ease-in infinite;
-  }
-  .motes i:nth-child(2) {
-    left: 91%;
-    bottom: 30%;
-    animation-delay: -2.7s;
-    animation-duration: 4.8s;
-  }
-  .motes i:nth-child(3) {
-    left: 14%;
-    bottom: 58%;
-    animation-delay: -1.3s;
-    animation-duration: 6s;
-  }
-  .motes i:nth-child(4) {
-    left: 82%;
-    bottom: 20%;
-    animation-delay: -4.3s;
-  }
-  .motes i:nth-child(5) {
-    left: 95%;
-    bottom: 64%;
-    animation-delay: -3s;
-    animation-duration: 5s;
-  }
-  .motes i:nth-child(6) {
-    left: 25%;
-    bottom: 5%;
-    animation-delay: -3.9s;
-    animation-duration: 4s;
-  }
-  @keyframes codec-float {
-    0% {
-      opacity: 0;
-      transform: translate(0, 0) scale(0.3);
-    }
-    25% {
-      opacity: 0.86;
-      transform: translate(8px, -27px) scale(0.75);
-    }
-    56% {
-      opacity: 0.55;
-      transform: translate(-4px, -58px) scale(0.45);
-    }
-    82%,
-    100% {
-      opacity: 0;
-      transform: translate(10px, -97px) scale(0.12);
     }
   }
   .poster:hover .posterText {
@@ -2902,4 +2801,44 @@
   .poster .statusArt {
     top: 45%;
   }
+}
+
+.directorToggle {
+  color: #b6a6cb;
+  border-color: #564767;
+  background: #171321;
+}
+.directorToggle[aria-pressed="true"] {
+  color: #f3ddff;
+  background: linear-gradient(105deg, #56216a, #26204c);
+  border-color: #dc9bfa;
+  box-shadow:
+    inset 0 0 12px #ab50ed4d,
+    0 0 12px #8d37be44;
+}
+.teamSeat {
+  display: inline-flex;
+  gap: 0.22rem;
+  align-items: center;
+  border-left: 1px solid #b394d9a6;
+  padding-left: 0.4rem;
+  letter-spacing: 0;
+  color: #e2c2ff;
+}
+.teamSeat svg {
+  width: 0.82rem;
+  height: 0.82rem;
+}
+@container (max-width: 215px) {
+  .channel:has(.teamSeat) .signalBars {
+    display: none;
+  }
+  .channel {
+    gap: 0.3rem;
+    padding-inline: 0.32rem;
+    font-size: 0.67rem;
+  }
+}
+.poster .portraitFrame {
+  --image-focus: 26%;
 }

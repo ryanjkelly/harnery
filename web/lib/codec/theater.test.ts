@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createCodecReplayPhases } from "./replay-scene";
-import { theaterCaption, theaterGrid } from "./theater";
+import { theaterCaption, theaterCaptions, theaterGrid } from "./theater";
 
 test("Theater fits the live roster, balances rows, and allows a large roster to scroll", () => {
   expect(theaterGrid(10, 1500, 860)).toEqual({ columns: 5, rows: 2 });
@@ -26,15 +26,73 @@ test("Theater never carries an open operation over to idle, offline, blocked or 
     ...p.activity,
     value: { category: "build", state: "active", label: "Build", intent: "Build the app" },
   };
-  expect(theaterCaption(p)).toBe("Build the app");
+  const primary = p.identity.task!.value;
+  expect(theaterCaptions(p)).toEqual({ primary, detail: "Build the app" });
   p.activity.value = "idle";
-  expect(theaterCaption(p)).toBe(p.identity.task?.value);
+  expect(theaterCaptions(p)).toEqual({ primary });
   p.activity.value = "working";
   p.presence.value = "offline";
-  expect(theaterCaption(p)).toBe(p.identity.task?.value);
+  expect(theaterCaptions(p)).toEqual({ primary });
   p.presence.value = "online";
   p.lifecycle.value = "blocked";
-  expect(theaterCaption(p)).toBe(p.identity.task?.value);
+  expect(theaterCaptions(p)).toEqual({ primary });
   p.lifecycle.value = "done";
-  expect(theaterCaption(p)).toBe(p.identity.task?.value);
+  expect(theaterCaptions(p)).toEqual({ primary });
+});
+
+test("Theater keeps a remote assignment through generic command changes", () => {
+  const p = createCodecReplayPhases()[0]!.scene.panels[0]!;
+  p.machine = "studio";
+  delete p.semantic;
+  p.identity.task!.value = "Publish release notes";
+  const op = p.operation!.value;
+  for (const label of ["Running a command", "Researching", "Testing"]) {
+    op.label = label;
+    expect(theaterCaption(p)).toBe("Publish release notes");
+    expect(theaterCaptions(p).detail).toBe(label);
+  }
+  delete p.identity.task;
+  expect(theaterCaptions(p)).toEqual({ primary: "Testing" });
+  op.label = "Working";
+  expect(theaterCaption(p)).toBeUndefined();
+});
+
+test("Theater favors the actual action, labels AI fallback and ignores stale and repeated context", () => {
+  const p = createCodecReplayPhases()[0]!.scene.panels.find((panel) => panel.semantic?.summary)!;
+  const op = p.operation!.value;
+  const summary = p.semantic!.summary!.value;
+  op.label = "Running a command";
+  expect(theaterCaptions(p).detail).toBe(`AI · ${summary}`);
+  expect(theaterCaptions(p, summary).detail).toBe("Running a command");
+  p.semantic!.summary!.value = p.identity.task!.value;
+  expect(theaterCaptions(p).detail).toBe("Running a command");
+  p.semantic!.summary!.value = summary;
+  op.intent = "Check the client build";
+  expect(theaterCaptions(p).detail).toBe(op.intent);
+  op.intent = `  ${p.identity.task!.value.toUpperCase()}.  `;
+  expect(theaterCaptions(p).detail).toBeUndefined();
+  delete op.intent;
+  op.label = "Reviewing an image";
+  expect(theaterCaptions(p).detail).toBe(op.label);
+  op.label = "Running a command";
+  p.semantic!.state = "stale";
+  expect(theaterCaptions(p).detail).toBe(op.label);
+  p.semantic!.state = "current";
+  p.semantic!.reader_outcome = "invalid";
+  expect(theaterCaptions(p).detail).toBe(op.label);
+});
+
+test("Theater distinguishes a previous focus from live work and skips a shortened assignment", () => {
+  const p = createCodecReplayPhases()[0]!.scene.panels[0]!;
+  delete p.operation;
+  delete p.semantic;
+  p.identity.task!.value = "Update the charts for a new release";
+  p.focus_bubble = { ...p.activity, value: { basis: "event-backed", text: "Update the charts" } };
+  expect(theaterCaptions(p).detail).toBeUndefined();
+  p.focus_bubble.value.text = "Read source files";
+  expect(theaterCaptions(p).detail).toBe("Recent · Read source files");
+  p.focus_bubble.value.basis = "inferred";
+  expect(theaterCaptions(p).detail).toBeUndefined();
+  delete p.identity.task;
+  expect(theaterCaption(p)).toBeUndefined();
 });

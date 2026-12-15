@@ -2,10 +2,12 @@
 
 import { useState } from "react";
 import styles from "./codecPortraitImage.module.css";
+import { NeutralPortrait } from "./NeutralPortrait";
 
 interface PortraitImageProps {
   src: string;
   className: string;
+  motion?: { pack_id: string; pack_version: string };
   onLoad: () => void;
   onError: () => void;
 }
@@ -21,7 +23,7 @@ export function CodecPortraitImage(props: PortraitImageProps) {
   return <PortraitFrames key={pack} {...props} />;
 }
 
-function PortraitFrames({ src, className, onLoad, onError }: PortraitImageProps) {
+function PortraitFrames({ src, motion, className, onLoad, onError }: PortraitImageProps) {
   const [loaded, setLoaded] = useState<Frame | null>(null);
   const ready = loaded?.current === src;
   const cover = ready ? loaded.previous : loaded?.current;
@@ -51,6 +53,9 @@ function PortraitFrames({ src, className, onLoad, onError }: PortraitImageProps)
           onLoad();
         }}
       />
+      {ready && motion && (
+        <NeutralPortrait id={motion.pack_id} version={motion.pack_version} src={src} />
+      )}
       {cover && (
         <span
           key={`cover:${cover}`}

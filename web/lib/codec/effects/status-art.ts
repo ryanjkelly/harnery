@@ -2,7 +2,7 @@ import type { CodecEffectKind } from "./contracts";
 import { amber, clamp, ice, light, noise, out, ring, star, TAU, white } from "./light-art";
 
 type Brush = CanvasRenderingContext2D;
-export type StatusKind = Exclude<CodecEffectKind, "ping">;
+export type StatusKind = Exclude<CodecEffectKind, "ping" | "delegated">;
 export const STATUS_MS = 2000;
 const mint = "#58ffb1";
 const violet = "#bf8bff";

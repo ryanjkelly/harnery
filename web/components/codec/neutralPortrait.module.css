@@ -1,0 +1,86 @@
+.bounds {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bounds {
+    display: block;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    container-type: size;
+  }
+  /* Match object-fit: cover, including the higher crop in Theater. */
+  .plane {
+    position: absolute;
+    width: max(100cqw, 66.666667cqh);
+    max-width: none;
+    height: auto;
+    aspect-ratio: 2 / 3;
+    left: 50%;
+    top: var(--image-focus, 30%);
+    transform: translate(-50%, calc(-1 * var(--image-focus, 30%)));
+    filter: saturate(1.25) contrast(1.04);
+  }
+  .breath {
+    animation: inhale var(--breath) var(--phase) ease-in-out infinite;
+    transform-origin: 256px 768px;
+  }
+  .tilt {
+    transform-origin: 256px 435px;
+    animation: glance var(--tilt) var(--phase) ease-in-out infinite;
+  }
+  .blink {
+    animation: blink var(--tilt) var(--phase) linear infinite;
+  }
+}
+@keyframes inhale {
+  0%,
+  100% {
+    transform: none;
+  }
+  42% {
+    transform: translateY(-1.9px) scaleX(1.003);
+  }
+}
+@keyframes glance {
+  0%,
+  32%,
+  49%,
+  100% {
+    transform: none;
+  }
+  38%,
+  42% {
+    transform: rotate(0.38deg) translateY(1.3px);
+  }
+  76%,
+  81% {
+    transform: rotate(-0.24deg);
+  }
+}
+/* Short holds between an uneven pair and a single closure. */
+@keyframes blink {
+  0%,
+  17%,
+  18.1%,
+  56%,
+  57%,
+  58.15%,
+  59.1%,
+  87%,
+  88.1%,
+  100% {
+    opacity: 0;
+  }
+  17.22%,
+  17.78%,
+  56.22%,
+  56.7%,
+  58.35%,
+  58.8%,
+  87.22%,
+  87.8% {
+    opacity: 1;
+  }
+}

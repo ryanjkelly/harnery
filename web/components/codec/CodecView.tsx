@@ -105,8 +105,10 @@ import {
 } from "@/lib/codec/semantic-usage";
 import { summarizeCodecTeam } from "@/lib/codec/team-summary";
 import { theaterCaption, theaterGrid } from "@/lib/codec/theater";
+import { wallGroups } from "@/lib/codec/wall-groups";
 import { useLiveSignal } from "@/lib/useLiveSignal";
 import { CodecCardAudit } from "./CodecCardAudit";
+import { CodecDirector, type DirectorHandle } from "./CodecDirector";
 import { CodecDurationStrip } from "./CodecDurationStrip";
 import { CodecEffectsLayer } from "./CodecEffectsLayer";
 import { CodecPortraitImage } from "./CodecPortraitImage";
@@ -124,7 +126,10 @@ import { CodecRuntimeBadge } from "./CodecRuntimeBadge";
 import { CodecRuntimeStrip } from "./CodecRuntimeStrip";
 import { CodecStatusArt, signalStyle } from "./CodecStatusArt";
 import styles from "./codec.module.css";
+import { PortraitAtmosphere } from "./PortraitAtmosphere";
+import { PosterCaption } from "./PosterCaption";
 import { type BroadcastHandle, TheaterBroadcast, type TheaterPreview } from "./TheaterBroadcast";
+import { usePortraitVisible } from "./usePortraitVisible";
 
 /* eslint-disable @next/next/no-img-element -- pack portraits are local
  * runtime assets served by our own route; next/image optimization would
@@ -161,6 +166,7 @@ export type CodecDisplayLayout =
 interface CodecViewProps {
   initialScene: CodecScene;
   initialTheater?: boolean;
+  initialDirector?: boolean;
   mode?: CodecViewMode;
   replayPhases?: CodecReplayPhase[];
   effectPreview?: CodecEffectPreview;
@@ -180,6 +186,7 @@ export function CodecView({
   initialScene,
   mode = "live",
   initialTheater = mode === "live",
+  initialDirector = false,
   replayPhases = [],
   effectPreview,
   theaterPreview,
@@ -187,7 +194,21 @@ export function CodecView({
   onLayoutChange,
 }: CodecViewProps) {
   const [theater, setTheater] = useState(initialTheater);
+  const [director, setDirector] = useState(initialDirector);
+  const directorRef = useRef<DirectorHandle>(null);
+  const toggleDirector = () => {
+    setDirector(!director);
+    effectsRef.current?.cancelAll();
+    broadcastRef.current?.clear();
+    if (mode === "live") {
+      const url = new URL(window.location.href);
+      if (director) url.searchParams.delete("director");
+      else url.searchParams.set("director", "1");
+      window.history.replaceState(null, "", url);
+    }
+  };
   const toggleTheater = () => {
+    effectsRef.current?.cancelAll();
     setTheater(!theater);
     if (mode === "live") {
       const url = new URL(window.location.href);
@@ -297,17 +318,30 @@ export function CodecView({
   }, []);
 
   const ingestScene = useCallback((next: CodecScene, animate: boolean) => {
-    if (!animate) broadcastRef.current?.clear();
-    const highlights = animate ? broadcastRef.current?.play(sceneRef.current, next) : undefined;
-    const effects = animate
-      ? deriveCodecEffects(sceneRef.current, next, { seenTransientIds: seenCues.current }).filter(
+    if (!animate) {
+      broadcastRef.current?.clear();
+      directorRef.current?.clear();
+      effectsRef.current?.cancelAll();
+    }
+    const cues = animate
+      ? deriveCodecEffects(sceneRef.current, next, { seenTransientIds: seenCues.current })
+      : [];
+    const cut = cues.length > 0 && directorRef.current?.play(cues, next);
+    if (cut) {
+      broadcastRef.current?.clear();
+      effectsRef.current?.cancelAll();
+    }
+    const highlights =
+      animate && !cut ? broadcastRef.current?.play(sceneRef.current, next) : undefined;
+    const effects = cut
+      ? []
+      : cues.filter(
           (cue) =>
             cue.kind !== "completed" ||
             !highlights?.some(
               (event) => event.kind === "completed" && event.instanceId === cue.targetInstanceId,
             ),
-        )
-      : [];
+        );
     for (const cue of next.transients) seenCues.current.add(cue.cue_id);
     if (seenCues.current.size > 500) {
       seenCues.current = new Set([...seenCues.current].slice(-250));
@@ -333,7 +367,12 @@ export function CodecView({
   useEffect(() => {
     if (!effectPreview || effectPreview.sequence <= 0) return;
     effectsRef.current?.cancelAll();
-    effectsRef.current?.play(effectForPreview(effectPreview), sceneRef.current);
+    const cue = effectForPreview(effectPreview);
+    broadcastRef.current?.clear();
+    if (!directorRef.current?.play([cue], sceneRef.current)) {
+      directorRef.current?.clear();
+      effectsRef.current?.play(cue, sceneRef.current);
+    }
   }, [effectPreview]);
 
   const parseScene = (ev: MessageEvent): CodecScene | null => {
@@ -552,6 +591,13 @@ export function CodecView({
       }
       className={cn(styles.codecArena, AMBIENCE_CLASS[scene.team_ambience.value])}
     >
+      {theater && director && !inspectedPanel && !feedHealth.stale && (
+        <CodecDirector
+          ref={directorRef}
+          panels={panels}
+          accepts={(panel) => selectRoster([panel], filter, query).visible.length > 0}
+        />
+      )}
       {(theater || mode === "debug") && (
         <TheaterBroadcast
           key={mode === "debug" ? mode : JSON.stringify([filter, query])}
@@ -685,6 +731,23 @@ export function CodecView({
               {theater ? <LayoutGrid aria-hidden /> : <Clapperboard aria-hidden />}
               {theater ? "Cards" : "Theater"}
             </button>
+            {theater && (
+              <Tooltip
+                side="bottom"
+                content="Show brief close-ups for messages, handoffs, problems and completed tasks. Press Esc to return to the wall."
+              >
+                <button
+                  type="button"
+                  className={styles.directorToggle}
+                  data-codec-director-toggle
+                  aria-pressed={director}
+                  onClick={toggleDirector}
+                >
+                  <Clapperboard aria-hidden />
+                  Director
+                </button>
+              </Tooltip>
+            )}
           </header>
           <div className={styles.sceneRail}>
             {feedHealth.stale && (
@@ -787,7 +850,12 @@ export function CodecView({
               )}
             </div>
           ) : theater ? (
-            <PortraitWall panels={panels} endpoints={effectEndpoints} grid={wall} />
+            <PortraitWall
+              relationships={visibleScene.relationships}
+              panels={panels}
+              endpoints={effectEndpoints}
+              grid={wall}
+            />
           ) : mobileLayout ? (
             <MobileCodecDeck
               scene={visibleScene}
@@ -839,6 +907,7 @@ export function CodecView({
 
 const effectIcons = {
   ping: Mail,
+  delegated: Network,
   resumed: ChevronsRight,
   online: Radio,
   input: MessageCircleMore,
@@ -1547,13 +1616,16 @@ function usePortraitWall(count: number) {
 
 function PortraitWall({
   panels,
+  relationships,
   endpoints,
   grid: { ref, columns, rows },
 }: {
   grid: ReturnType<typeof usePortraitWall>;
+  relationships: CodecScene["relationships"];
   panels: CodecPanelScene[];
   endpoints: CodecEffectEndpointMap;
 }) {
+  const groups = useMemo(() => wallGroups(panels, relationships), [panels, relationships]);
   return (
     <div
       ref={ref}
@@ -1561,8 +1633,11 @@ function PortraitWall({
       className={styles.wall}
       style={{ "--columns": columns * 2, "--rows": rows } as CSSProperties}
     >
-      {panels.map((panel, index) => (
+      {groups.map(({ panel, parentSeat, children }, index) => (
         <CodecPanel
+          parentSeat={parentSeat}
+          childCount={children}
+          parentName={parentSeat ? groups[parentSeat - 1]?.panel.identity.display_name : undefined}
           key={panel.instance_id}
           panel={panel}
           effect={endpoints[panel.instance_id]}
@@ -1590,6 +1665,9 @@ function SignalBars() {
 }
 
 function Poster({
+  parentSeat,
+  childCount,
+  parentName,
   panel,
   effect,
   seat,
@@ -1597,6 +1675,9 @@ function Poster({
   panel: CodecPanelScene;
   effect?: CodecEffectEndpoint;
   seat: number;
+  parentName?: string;
+  parentSeat?: number;
+  childCount?: number;
 }) {
   const inspect = useContext(InspectAgent);
   const caption = theaterCaption(panel);
@@ -1619,7 +1700,7 @@ function Poster({
       .join(" · ");
   return (
     <div data-codec-portrait-surface className={styles.posterSurface}>
-      <Portrait panel={panel} />
+      <Portrait panel={panel} effect={effect} />
       <div aria-hidden className={styles.vignette} />
       <CodecRuntimeBadge panel={panel} />
       {effect ? (
@@ -1628,6 +1709,16 @@ function Poster({
         <div className={styles.channel}>
           <span>{String(seat).padStart(2, "0")}</span>
           {active && <SignalBars />}
+          {parentSeat ? (
+            <span className={styles.teamSeat} data-codec-parent-seat={parentSeat}>
+              ↳ {String(parentSeat).padStart(2, "0")}
+            </span>
+          ) : childCount ? (
+            <span className={styles.teamSeat} data-codec-child-count={childCount}>
+              <Network aria-hidden />
+              {childCount}
+            </span>
+          ) : null}
         </div>
       )}
       {effect && effect.kind !== "ping" && <CodecStatusArt effect={effect} />}
@@ -1635,7 +1726,7 @@ function Poster({
         type="button"
         className={styles.posterInspect}
         aria-haspopup="dialog"
-        aria-label={`Inspect ${panel.identity.display_name} on ${panel.machine ?? "this machine"}${issue ? `. ${issue}` : ""}`}
+        aria-label={`Inspect ${panel.identity.display_name} on ${panel.machine ?? "this machine"}${parentName ? `, delegated by ${parentName}` : childCount ? `, ${childCount} delegated` : ""}${issue ? `. ${issue}` : ""}`}
         onClick={() => inspect(panel.instance_id)}
       >
         <span className={styles.posterText}>
@@ -1645,9 +1736,7 @@ function Poster({
             {active && panel.operation && <span> / {panel.operation.value.category}</span>}
           </span>
           <strong className={styles.posterName}>{panel.identity.display_name}</strong>
-          {caption && caption !== `AI · ${explanation}` && (
-            <span className={styles.posterCaption}>{caption}</span>
-          )}
+          <PosterCaption panel={panel} explanation={explanation} compact={Boolean(issue)} />
           {issue && (
             <span
               className={cn(styles.posterCaption, styles.posterFailure)}
@@ -1671,6 +1760,8 @@ const CodecPanel = memo(function CodecPanel({
   effect,
   balancedRowStart,
   seat,
+  parentSeat,
+  childCount,
   startTrack,
 }: {
   panel: CodecPanelScene;
@@ -1678,6 +1769,8 @@ const CodecPanel = memo(function CodecPanel({
   effect?: CodecEffectEndpoint;
   balancedRowStart: boolean;
   seat?: number;
+  parentSeat?: number;
+  childCount?: number;
   startTrack?: number;
 }) {
   const offline = panel.presence.value === "offline";
@@ -1722,7 +1815,14 @@ const CodecPanel = memo(function CodecPanel({
       )}
     >
       {seat ? (
-        <Poster seat={seat} panel={panel} effect={effect} />
+        <Poster
+          seat={seat}
+          panel={panel}
+          effect={effect}
+          parentName={parentName}
+          parentSeat={parentSeat}
+          childCount={childCount}
+        />
       ) : (
         <>
           <div className={styles.portraitColumn}>
@@ -1907,7 +2007,7 @@ function PortraitSurface({
       }
     >
       <div data-codec-portrait-surface className={styles.portraitTooltipSurface}>
-        <Portrait panel={panel} />
+        <Portrait panel={panel} effect={effect} />
         {effect && <EffectEndpointCue effect={effect} />}
         {effect && effect.kind !== "ping" && <CodecStatusArt effect={effect} />}
         <div
@@ -2504,7 +2604,9 @@ function FocusBubble({ panel, text }: { panel: CodecPanelScene; text: string }) 
  * request is keyed to its exact source and retried on a bounded backoff
  * (lib/codec/portrait.ts), so one transient miss never holds the letter for
  * the life of the mount. */
-function Portrait({ panel }: { panel: CodecPanelScene }) {
+function Portrait({ panel, effect }: { panel: CodecPanelScene; effect?: CodecEffectEndpoint }) {
+  const frame = useRef<HTMLSpanElement>(null);
+  const visible = usePortraitVisible(frame);
   const [failure, setFailure] = useState<PortraitFailure | null>(null);
   const letter = (panel.identity.display_name[0] ?? "?").toUpperCase();
   const source = portraitSource(panel);
@@ -2523,26 +2625,21 @@ function Portrait({ panel }: { panel: CodecPanelScene }) {
 
   return (
     <span
-      className={cn(
-        styles.portraitFrame,
-        !online && styles.portraitStatic,
-        hasLiveMotion(panel) && styles.breathing,
-      )}
+      ref={frame}
+      className={cn(styles.portraitFrame, !online && styles.portraitStatic)}
       aria-hidden
     >
-      {hasLiveMotion(panel) && (
-        <span className={styles.motes}>
-          <i />
-          <i />
-          <i />
-          <i />
-          <i />
-          <i />
-        </span>
-      )}
       {src ? (
         <CodecPortraitImage
           src={src}
+          motion={
+            visible &&
+            online &&
+            panel.expression.value === "neutral" &&
+            panel.character.neutral_motion
+              ? panel.character
+              : undefined
+          }
           onLoad={() => {
             if (failure) setFailure(null);
           }}
@@ -2561,6 +2658,7 @@ function Portrait({ panel }: { panel: CodecPanelScene }) {
           {letter}
         </span>
       )}
+      <PortraitAtmosphere panel={panel} effect={effect} visible={visible && Boolean(src)} />
     </span>
   );
 }

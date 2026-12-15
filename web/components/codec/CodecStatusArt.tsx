@@ -2,22 +2,42 @@
 
 import { type CSSProperties, useEffect, useRef } from "react";
 import type { CodecEffectEndpoint } from "@/lib/codec/effects/contracts";
-import { paintStatus, STATUS_MS, statusColor } from "@/lib/codec/effects/status-art";
+import { handoffColors } from "@/lib/codec/effects/handoff-art";
+import {
+  paintStatus,
+  STATUS_MS,
+  type StatusKind,
+  statusColor,
+} from "@/lib/codec/effects/status-art";
 import styles from "./codec.module.css";
 
 export function signalStyle(effect?: CodecEffectEndpoint) {
   if (!effect || effect.kind === "ping") return;
-  const rgb = parseInt(statusColor[effect.kind].slice(1), 16);
+  const hue =
+    effect.kind === "delegated" || (effect.kind === "dependency-completed" && effect.peerName)
+      ? handoffColors[effect.kind][effect.role]
+      : statusColor[effect.kind];
+  const rgb = parseInt(hue.slice(1), 16);
   return { "--signal": [rgb >> 16, (rgb >> 8) & 255, rgb & 255].join(" ") } as CSSProperties;
 }
 
 // Stay inside the portrait so scrolling, clipping and grid reflows need no JS.
 export function CodecStatusArt({ effect }: { effect: CodecEffectEndpoint }) {
+  if (
+    effect.kind === "ping" ||
+    effect.kind === "delegated" ||
+    (effect.kind === "dependency-completed" && effect.peerName)
+  ) {
+    return null;
+  }
+  return <StatusCanvas kind={effect.kind} />;
+}
+
+function StatusCanvas({ kind }: { kind: StatusKind }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
-    const kind = effect.kind;
-    if (!canvas || kind === "ping") return;
+    if (!canvas) return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     if (reduced.matches) return;
     const rect = canvas.getBoundingClientRect();
@@ -46,13 +66,6 @@ export function CodecStatusArt({ effect }: { effect: CodecEffectEndpoint }) {
     };
     frame = requestAnimationFrame(render);
     return () => cancelAnimationFrame(frame);
-  }, [effect]);
-  return (
-    <canvas
-      ref={ref}
-      aria-hidden
-      data-codec-status-art={effect.kind}
-      className={styles.statusArt}
-    />
-  );
+  }, [kind]);
+  return <canvas ref={ref} aria-hidden data-codec-status-art={kind} className={styles.statusArt} />;
 }

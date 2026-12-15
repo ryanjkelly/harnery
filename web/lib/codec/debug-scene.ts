@@ -13,7 +13,7 @@ import {
   type CodecTelemetry,
   type Presented,
 } from "./contracts";
-import type { CodecEffectKind } from "./effects/contracts";
+import { type CodecEffectKind, isRouteEffect } from "./effects/contracts";
 
 export const DEBUG_EXPRESSIONS: readonly CodecExpression[] = [
   "neutral",
@@ -61,6 +61,7 @@ export interface CodecDebugAgent {
   name: string;
   packId: string;
   packVersion: string;
+  neutralMotion?: boolean;
 }
 
 export interface CodecDebugCardState {
@@ -87,7 +88,7 @@ export function canPreviewCodecDebugEffect(
 ): boolean {
   return (
     visibleIds.has(targetId) &&
-    (kind !== "ping" || (visibleIds.has(fromId) && fromId !== targetId))
+    (!isRouteEffect(kind) || (visibleIds.has(fromId) && fromId !== targetId))
   );
 }
 
@@ -221,7 +222,11 @@ function debugPanel(
       ? { telemetry_reason: shown("context-observation-missing" as const) }
       : {}),
     ...(parentId ? { parent_instance_id: shown(parentId) } : {}),
-    character: { pack_id: agent.packId, pack_version: agent.packVersion },
+    character: {
+      pack_id: agent.packId,
+      pack_version: agent.packVersion,
+      ...(agent.neutralMotion ? { neutral_motion: true as const } : {}),
+    },
     updated_at: OBSERVED_AT,
   };
 }
@@ -232,7 +237,7 @@ export function buildCodecDebugScene(options: BuildCodecDebugSceneOptions): Code
       agent,
       options.states[agent.id] ?? createDefaultCodecDebugState(index),
       index,
-      index > 0 ? options.agents[0]?.id : undefined,
+      options.showRelationships && index > 0 ? options.agents[0]?.id : undefined,
       options.showRemoteAgents,
     ),
   );

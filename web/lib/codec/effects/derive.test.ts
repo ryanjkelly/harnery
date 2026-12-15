@@ -6,6 +6,7 @@ import {
   type Presented,
 } from "../contracts";
 import { CodecEffectBudget } from "./budget";
+import type { CodecEffectCue } from "./contracts";
 import { deriveCodecEffects, effectForPreview } from "./derive";
 
 const AT = "2026-08-30T20:00:00.000Z";
@@ -305,4 +306,71 @@ test("back-to-back checks light up once each, never again for the same evidence"
     });
   expect(deriveCodecEffects(scene([check("a")]), scene([check("a")]))).toEqual([]);
   expect(deriveCodecEffects(scene([check("a")]), scene([check("b")]))[0]?.kind).toBe("passed");
+});
+
+test("a live assignment follows the first fresh parent link, including a newly mounted child", () => {
+  const lead = panel({ instance_id: "lead" });
+  const link = { ...shown("lead"), provenance: "event" as const, evidence_event_ids: ["dispatch"] };
+  const child = panel({ parent_instance_id: link });
+  const before = { ...scene([lead]), generated_at: "2026-08-30T19:59:57.000Z" };
+  const after = scene([lead, child]);
+  const assignment: CodecEffectCue[] = [
+    {
+      id: "delegated:dispatch",
+      kind: "delegated",
+      sourceInstanceId: "lead",
+      targetInstanceId: child.instance_id,
+      priority: 2,
+    },
+  ];
+  expect(deriveCodecEffects(before, after)).toEqual(assignment);
+  expect(deriveCodecEffects({ ...before, panels: [lead, panel()] }, after)).toEqual(assignment);
+  const known = { ...child, parent_instance_id: { ...link, evidence_event_ids: ["earlier"] } };
+  expect(deriveCodecEffects({ ...before, panels: [lead, known] }, after)).toEqual([]);
+  expect(deriveCodecEffects(after, after)).toEqual([]);
+  expect(deriveCodecEffects({ ...before, freshness: shown("stale" as const) }, after)).toEqual([]);
+  expect(deriveCodecEffects(before, scene([child]))).toEqual([]);
+  for (const candidate of [
+    panel({ parent_instance_id: shown("lead") }),
+    panel({ parent_instance_id: { ...link, evidence_event_ids: [] } }),
+    panel({ parent_instance_id: { ...link, observed_at: "2026-08-30T19:59:45.000Z" } }),
+    panel({ parent_instance_id: { ...link, observed_at: "2026-08-30T20:00:02.000Z" } }),
+    panel({ parent_instance_id: { ...link, value: child.instance_id } }),
+    panel({ parent_instance_id: link, presence: shown("unknown") }),
+    panel({ parent_instance_id: link, lifecycle: shown("done") }),
+  ]) {
+    expect(deriveCodecEffects(before, scene([lead, candidate]))).toEqual([]);
+  }
+});
+
+test("a visible dependency returns from the child to its own parent", () => {
+  const lead = panel({ instance_id: "lead" });
+  const child = panel({ parent_instance_id: { ...shown("lead"), provenance: "event" } });
+  const before = scene([lead, child]);
+  const done = scene([lead, { ...child, lifecycle: shown("done" as const) }]);
+  expect(
+    deriveCodecEffects(before, done).find((c) => c.kind === "dependency-completed"),
+  ).toMatchObject({
+    sourceInstanceId: child.instance_id,
+    targetInstanceId: lead.instance_id,
+  });
+  const transient = scene(
+    [lead, child],
+    [
+      {
+        cue_id: "return",
+        kind: "dependency-completed",
+        from_instance_id: child.instance_id,
+        to_instance_id: lead.instance_id,
+        occurred_at: AT,
+        expires_at: "2099-01-01T00:00:00.000Z",
+        provenance: "event",
+      },
+    ],
+  );
+  expect(deriveCodecEffects(before, transient)[0]).toMatchObject({
+    kind: "dependency-completed",
+    sourceInstanceId: child.instance_id,
+    targetInstanceId: lead.instance_id,
+  });
 });

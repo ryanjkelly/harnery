@@ -4,6 +4,7 @@ import { CodecDebugLab } from "@/components/codec/CodecDebugLab";
 import codecStyles from "@/components/codec/codec.module.css";
 import { FALLBACK_PACK } from "@/lib/codec/contracts";
 import type { CodecDebugAgent } from "@/lib/codec/debug-scene";
+import { hasNeutralArt } from "@/lib/codec/neutral-art";
 import { listPacks } from "@/lib/codec/packs";
 import { COORD_NAMES } from "../../../../src/core/agents/state/name-pool";
 
@@ -19,6 +20,7 @@ export default function CodecDebugPage() {
       name,
       packId: pack.pack_id,
       packVersion: pack.pack_version,
+      neutralMotion: hasNeutralArt(pack.pack_id, pack.pack_version),
     };
   });
 

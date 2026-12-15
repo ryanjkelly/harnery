@@ -5,9 +5,18 @@ import {
   type CodecEffectCue,
   type CodecEffectEndpoint,
   type CodecEffectRuntimeHandle,
+  isRouteEffect,
+  type RouteEffectKind,
 } from "./contracts";
 
+import { paintHandoff } from "./handoff-art";
 import { ARRIVAL_MS, GATHER_MS, type MessageArc, paintMessage } from "./message-art";
+
+const labels = {
+  ping: ["Sent to", "Message from", "sent a message to"],
+  delegated: ["Assigned to", "Task from", "assigned a task to"],
+  "dependency-completed": ["Done for", "Done by", "finished a task for"],
+} as const;
 
 export interface CodecEffectRuntimeOptions {
   layer: HTMLElement;
@@ -47,36 +56,38 @@ export function createCodecEffectRuntime(
     play(cue, scene) {
       const { id, kind, targetInstanceId: target, sourceInstanceId: source } = cue;
       if (options.layer.ownerDocument.visibilityState === "hidden") return false;
-      if (kind === "ping" && (!source || source === target)) return false;
+      if ((kind === "ping" || kind === "delegated") && !source) return false;
+      if (source && source === target) return false;
       if (!budget.start(cue, finish)) return false;
 
       const effect: ActiveEffect = {
         cue,
-        timer: setTimeout(() => finish(id), kind === "ping" ? 3_200 : 2_400),
+        timer: setTimeout(() => finish(id), isRouteEffect(kind) && source ? 3_200 : 2_400),
       };
       active.set(id, effect);
       const targetName = nameOf(scene, target);
-      if (kind === "ping" && source) {
+      if (isRouteEffect(kind) && source) {
         const sourceName = nameOf(scene, source);
-        options.onAnnouncement(`${sourceName} sent a message to ${targetName}.`);
+        const [sent, incoming, action] = labels[kind];
+        options.onAnnouncement(`${sourceName} ${action} ${targetName}.`);
         options.onEndpointChange(source, {
           kind,
           role: "source",
           phase: "sent",
-          label: "Sent to",
+          label: sent,
           peerName: targetName,
         });
-        const showMessage = (phase: "incoming" | "impact") => {
+        const showTarget = (phase: "incoming" | "impact") => {
           options.onEndpointChange(target, {
             kind,
             role: "target",
             phase,
-            label: "Message from",
+            label: incoming,
             peerName: sourceName,
           });
         };
-        effect.motion = animateMessage(options, id, source, target, () => showMessage("impact"));
-        showMessage(effect.motion ? "incoming" : "impact");
+        effect.motion = animateRoute(options, kind, id, source, target, () => showTarget("impact"));
+        showTarget(effect.motion ? "incoming" : "impact");
       } else {
         const label = cue.label ?? CODEC_EFFECT_LABELS[kind];
         options.onAnnouncement(`${targetName}. ${label}.`);
@@ -85,8 +96,20 @@ export function createCodecEffectRuntime(
       return true;
     },
     playMany(cues, scene) {
+      // Prefer the return flight to a second animation on the same child.
+      // If the parent is already occupied the child can still celebrate.
+      const returning = new Set(
+        cues
+          .filter((cue) => cue.kind === "dependency-completed")
+          .map((cue) => cue.sourceInstanceId),
+      );
+      const rank = (cue: CodecEffectCue) => {
+        if (cue.kind === "blocked" || cue.kind === "input" || cue.kind === "error") return 2.5;
+        if (cue.kind === "completed" && returning.has(cue.targetInstanceId)) return 1.5;
+        return cue.priority;
+      };
       return [...cues]
-        .sort((a, b) => b.priority - a.priority)
+        .sort((a, b) => rank(b) - rank(a))
         .reduce((count, cue) => count + (this.play(cue, scene) ? 1 : 0), 0);
     },
     refreshLayout() {
@@ -142,8 +165,9 @@ export function pingProgress(previous: number, elapsed: number, duration: number
   return Math.min(1, previous + 1 / 3, Math.max(previous, elapsed / duration));
 }
 
-function animateMessage(
+function animateRoute(
   options: CodecEffectRuntimeOptions,
+  kind: RouteEffectKind,
   id: string,
   source: string,
   target: string,
@@ -175,15 +199,15 @@ function animateMessage(
     if (Math.hypot(route.end.x - route.start.x, route.end.y - route.start.y) >= 36) return route;
   };
 
-  const initial = measure();
-  if (!initial) return;
-  let geometry = initial;
+  // React commits the new child's portrait after the scene callback. Give
+  // it a few frames to mount before falling back to the static labels.
+  let geometry: MessageArc;
   const canvas = layer.ownerDocument.createElement("canvas");
   const brush = canvas.getContext("2d");
   if (!brush) return;
   canvas.className = options.routeClass;
   canvas.dataset.codecEffect = id;
-  canvas.dataset.effectKind = "ping";
+  canvas.dataset.effectKind = kind;
   canvas.dataset.sourceInstance = source;
   canvas.dataset.targetInstance = target;
   // Allocate only the route and its halo. Bound pixel memory even on a 4K display.
@@ -205,7 +229,8 @@ function animateMessage(
     brush.setTransform(scale, 0, 0, scale, -x * scale, -y * scale);
   };
   let progress = 0;
-  const startedAt = view.performance.now();
+  const requestedAt = view.performance.now();
+  let startedAt: number | undefined;
   let arrivedAt: number | undefined;
   let frame = 0;
   let stopped = false;
@@ -216,6 +241,22 @@ function animateMessage(
   };
   const animate = (now: number) => {
     if (stopped) return;
+    if (startedAt === undefined) {
+      const initial = measure();
+      if (!initial || options.reducedMotion()) {
+        if (!options.reducedMotion() && kind === "delegated" && now - requestedAt < 300) {
+          frame = view.requestAnimationFrame(animate);
+        } else {
+          stop();
+          onArrival();
+        }
+        return;
+      }
+      geometry = initial;
+      startedAt = now;
+      fit();
+      layer.appendChild(canvas);
+    }
     const elapsed = Math.max(0, now - startedAt);
     progress = pingProgress(progress, elapsed - GATHER_MS, geometry.duration);
     if (progress === 1 && arrivedAt === undefined) {
@@ -228,16 +269,15 @@ function animateMessage(
     brush.resetTransform();
     brush.clearRect(0, 0, canvas.width, canvas.height);
     brush.restore();
-    paintMessage(brush, geometry, elapsed, progress, arrival);
+    if (kind === "ping") paintMessage(brush, geometry, elapsed, progress, arrival);
+    else paintHandoff(brush, kind, geometry, elapsed, progress, arrival);
     frame = view.requestAnimationFrame(animate);
   };
-  fit();
-  layer.appendChild(canvas);
   frame = view.requestAnimationFrame(animate);
   return {
     stop,
     refresh() {
-      if (stopped) return;
+      if (stopped || startedAt === undefined) return;
       const next = measure();
       if (!next || options.reducedMotion()) {
         stop();

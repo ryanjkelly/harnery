@@ -1,0 +1,33 @@
+.lines {
+  display: grid;
+  gap: 0.18rem;
+  min-width: 0;
+}
+.primary,
+.detail {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.28;
+}
+.primary {
+  color: #f3f7ff;
+  font-size: clamp(0.8rem, 5cqi, 1.1rem);
+  font-weight: 610;
+}
+.detail {
+  color: color-mix(in srgb, rgb(var(--codec-accent)) 32%, white);
+  font-size: clamp(0.75rem, 4.25cqi, 0.96rem);
+  font-weight: 500;
+}
+.lines[data-compact] .primary,
+.lines[data-compact] .detail {
+  -webkit-line-clamp: 1;
+}
+@container (max-width: 270px) {
+  .detail {
+    -webkit-line-clamp: 1;
+  }
+}

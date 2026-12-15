@@ -29,24 +29,67 @@ export function theaterGrid(count: number, width: number, height: number) {
   return { columns, rows: Math.max(1, Math.ceil(count / columns)) };
 }
 
-export function theaterCaption(panel: CodecPanelScene) {
-  const task = panel.identity.task?.value;
+function normalized(text: string) {
+  return text
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/[.!?…]+$/, "");
+}
+
+/** A declared assignment can outlast a turn. Only an agent actively working
+ * can add a live action, and a generic tool label must never replace the task. */
+export function theaterCaptions(
+  panel: CodecPanelScene,
+  explanation?: string,
+): { primary?: string; detail?: string } {
+  const task = panel.identity.task?.value.trim() || undefined;
   if (
     panel.presence.value !== "online" ||
     panel.activity.value !== "working" ||
     panel.lifecycle.value === "blocked" ||
     panel.lifecycle.value === "done"
   )
-    return task;
+    return { primary: task };
+
   const op = panel.operation?.value;
-  if (op?.intent) return op.intent;
-  if (!op && panel.focus_bubble?.value.basis === "event-backed") {
-    return panel.focus_bubble.value.text;
+  const assignment = task && normalized(task);
+  function withAction(text?: string) {
+    if (!task) return { primary: text };
+    if (!text || normalized(text) === assignment) return { primary: task };
+    return { primary: task, detail: text };
   }
+  const intent = op?.intent?.trim();
+  if (intent) return withAction(intent);
+  const label = op?.label.trim();
+  if (
+    label &&
+    !/^(?:working|running a command|researching|diagnosing|building|editing|testing|coordinating)$/i.test(
+      label,
+    )
+  ) {
+    return withAction(label);
+  }
+
   const semantic = panel.semantic;
-  if (semantic?.state === "current") {
-    const summary = semantic.headline?.value ?? semantic.summary?.value;
-    if (summary) return `AI · ${summary}`;
+  if (semantic?.state === "current" && semantic.reader_outcome === "accepted") {
+    const summary = semantic.headline?.value.trim() || semantic.summary?.value.trim();
+    if (summary && summary !== explanation && normalized(summary) !== assignment) {
+      return withAction(`AI · ${summary}`);
+    }
   }
-  return op?.label ?? task;
+
+  // A focus bubble is a short excerpt of a recent intent. It can remain
+  // after a span closes, so don't present it as a running operation.
+  const bubble = panel.focus_bubble?.value;
+  if (!op && bubble?.basis === "event-backed") {
+    const recent = bubble.text.trim();
+    if (recent && !`${assignment ?? ""} `.startsWith(`${normalized(recent)} `)) {
+      return withAction(`Recent · ${recent}`);
+    }
+  }
+  return withAction(label === "Working" ? undefined : label);
+}
+
+export function theaterCaption(panel: CodecPanelScene) {
+  return panel.identity.task?.value.trim() || theaterCaptions(panel).primary;
 }

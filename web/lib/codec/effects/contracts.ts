@@ -2,6 +2,7 @@ import type { CodecScene } from "../contracts";
 
 export const CODEC_EFFECT_LABELS = {
   ping: "Message",
+  delegated: "Task assigned",
   resumed: "Work resumed",
   input: "Needs input",
   blocked: "Task blocked",
@@ -16,6 +17,11 @@ export const CODEC_EFFECT_LABELS = {
 } as const;
 
 export type CodecEffectKind = keyof typeof CODEC_EFFECT_LABELS;
+export type RouteEffectKind = "ping" | "delegated" | "dependency-completed";
+
+export function isRouteEffect(kind: CodecEffectKind): kind is RouteEffectKind {
+  return kind === "ping" || kind === "delegated" || kind === "dependency-completed";
+}
 export type CodecEffectPriority = 1 | 2 | 3;
 
 /** A presentation-only request. Effect ids are deterministic so repeated

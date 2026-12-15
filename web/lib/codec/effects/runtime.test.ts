@@ -157,7 +157,7 @@ test("slow frames still reach the target before the message labels expire", () =
 test("each status keeps a single named endpoint and announcement without motion", () => {
   const { runtime, scene, announcements, endpoints } = staticHarness();
   for (const kind of Object.keys(CODEC_EFFECT_LABELS) as CodecEffectKind[]) {
-    if (kind === "ping") continue;
+    if (kind === "ping" || kind === "delegated") continue;
     const cue = effectForPreview({ kind, sequence: 1, targetInstanceId: "a" });
     expect(runtime.play(cue, scene)).toBe(true);
     expect(endpoints.get("a")).toEqual({
@@ -170,5 +170,179 @@ test("each status keeps a single named endpoint and announcement without motion"
     runtime.cancelAll();
     expect(endpoints.size).toBe(0);
     expect(runtime.play(cue, scene)).toBe(false);
+  }
+});
+
+test("a reduced motion assignment and return name both agents and reserve both endpoints", () => {
+  const { runtime, scene, announcements, endpoints } = staticHarness();
+  try {
+    const dispatch = effectForPreview({
+      kind: "delegated",
+      sequence: 1,
+      sourceInstanceId: "a",
+      targetInstanceId: "b",
+    });
+    expect(runtime.play({ ...dispatch, sourceInstanceId: undefined }, scene)).toBe(false);
+    expect(runtime.play({ ...dispatch, targetInstanceId: "a" }, scene)).toBe(false);
+    expect(runtime.play(dispatch, scene)).toBe(true);
+    expect(endpoints.get("a")).toMatchObject({
+      label: "Assigned to",
+      peerName: "Birch",
+      phase: "sent",
+    });
+    expect(endpoints.get("b")).toMatchObject({
+      label: "Task from",
+      peerName: "Aster",
+      phase: "impact",
+    });
+    runtime.cancelAll();
+    const completion = effectForPreview({ kind: "completed", sequence: 2, targetInstanceId: "b" });
+    const reply = effectForPreview({
+      kind: "dependency-completed",
+      sequence: 3,
+      sourceInstanceId: "b",
+      targetInstanceId: "a",
+    });
+    expect(runtime.playMany([completion, reply], scene)).toBe(1);
+    expect(endpoints.get("a")).toMatchObject({
+      label: "Done by",
+      peerName: "Birch",
+      phase: "impact",
+    });
+    expect(endpoints.get("b")).toMatchObject({
+      label: "Done for",
+      peerName: "Aster",
+      phase: "sent",
+    });
+    expect(announcements).toEqual([
+      "Aster assigned a task to Birch.",
+      "Birch finished a task for Aster.",
+    ]);
+  } finally {
+    runtime.cancelAll();
+  }
+  expect(endpoints.size).toBe(0);
+});
+
+test("a busy parent still allows its child's own completion", () => {
+  const { runtime, scene, endpoints } = staticHarness();
+  try {
+    const blocked = effectForPreview({ kind: "blocked", sequence: 1, targetInstanceId: "a" });
+    const completion = effectForPreview({ kind: "completed", sequence: 2, targetInstanceId: "b" });
+    const reply = effectForPreview({
+      kind: "dependency-completed",
+      sequence: 3,
+      sourceInstanceId: "b",
+      targetInstanceId: "a",
+    });
+    expect(runtime.play(blocked, scene)).toBe(true);
+    expect(runtime.playMany([completion, reply], scene)).toBe(1);
+    expect(endpoints.get("a")?.kind).toBe("blocked");
+    expect(endpoints.get("b")?.kind).toBe("completed");
+  } finally {
+    runtime.cancelAll();
+  }
+});
+
+test("both transfer directions paint from a newly mounted portrait and release their canvas", () => {
+  const { scene, endpoints } = staticHarness();
+  let frame: FrameRequestCallback | undefined;
+  let mounted = false;
+  let strokes = 0;
+  const brush = new Proxy({} as CanvasRenderingContext2D, {
+    get:
+      (_, method) =>
+      (...args: unknown[]) => {
+        if (method === "stroke") strokes++;
+        if (args.some((v) => typeof v === "number" && !Number.isFinite(v)))
+          throw Error("Nonfinite geometry");
+        if (method === "createLinearGradient" || method === "createRadialGradient")
+          return { addColorStop() {} };
+      },
+  });
+  const canvas = {
+    style: {},
+    dataset: {} as Record<string, string>,
+    getContext: () => brush,
+    remove: () => {
+      mounted = false;
+    },
+  };
+  const layer = {
+    ownerDocument: {
+      visibilityState: "visible",
+      createElement: () => canvas,
+      defaultView: {
+        innerWidth: 1200,
+        innerHeight: 700,
+        devicePixelRatio: 2,
+        performance: { now: () => 0 },
+        requestAnimationFrame: (fn: FrameRequestCallback) => {
+          frame = fn;
+          return 1;
+        },
+        cancelAnimationFrame: () => {
+          frame = undefined;
+        },
+      },
+    },
+    appendChild: () => {
+      mounted = true;
+    },
+  } as unknown as HTMLElement;
+  const anchor = (id: string, left: number) => ({
+    dataset: { codecEffectAnchor: id },
+    querySelector: () => null,
+    getBoundingClientRect: () => ({
+      left,
+      right: left + 230,
+      top: 100,
+      bottom: 460,
+      width: 230,
+      height: 360,
+    }),
+  });
+  const anchors = [anchor("a", 30)];
+  const runtime = createCodecEffectRuntime({
+    layer,
+    anchorRoot: { querySelectorAll: () => anchors } as unknown as HTMLElement,
+    reducedMotion: () => false,
+    routeClass: "route",
+    maxConcurrent: () => 2,
+    onEndpointChange: (id, endpoint) => {
+      if (endpoint) endpoints.set(id, endpoint);
+      else endpoints.delete(id);
+    },
+    onAnnouncement: () => {},
+  });
+  try {
+    for (const kind of ["delegated", "dependency-completed"] as const) {
+      const [source, target] = kind === "delegated" ? ["a", "b"] : ["b", "a"];
+      const cue = effectForPreview({
+        kind,
+        sequence: 1,
+        sourceInstanceId: source,
+        targetInstanceId: target,
+      });
+      expect(runtime.play(cue, scene)).toBe(true);
+      if (kind === "delegated") {
+        frame!(16);
+        expect(mounted).toBe(false);
+        anchors.push(anchor("b", 615));
+      }
+      frame!(64);
+      expect(mounted).toBe(true);
+      expect(canvas.dataset.effectKind).toBe(kind);
+      expect(endpoints.get(target)?.phase).toBe("incoming");
+      const before = strokes;
+      for (const time of [200, 450, 780, 1010, 1430, 1730]) frame!(time);
+      expect(strokes).toBeGreaterThan(before);
+      expect(endpoints.get(target)?.phase).toBe("impact");
+      frame!(2800);
+      expect(mounted).toBe(false);
+      runtime.cancelAll();
+    }
+  } finally {
+    runtime.cancelAll();
   }
 });

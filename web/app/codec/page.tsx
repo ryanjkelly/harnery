@@ -18,7 +18,7 @@ export const revalidate = 0;
 export default async function CodecPage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string }>;
+  searchParams: Promise<{ view?: string; director?: string }>;
 }) {
   const [scene, params] = await Promise.all([getSharedCodecScene(), searchParams]);
 
@@ -26,7 +26,11 @@ export default async function CodecPage({
     <main className={styles.codecPage}>
       <div className={styles.pageGrid} aria-hidden />
       <div className={styles.codecStage}>
-        <CodecView initialScene={scene} initialTheater={params.view !== "cards"} />
+        <CodecView
+          initialScene={scene}
+          initialTheater={params.view !== "cards"}
+          initialDirector={params.director === "1"}
+        />
       </div>
     </main>
   );

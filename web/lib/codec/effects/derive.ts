@@ -1,4 +1,5 @@
 import type { CodecPanelScene, CodecScene, CodecTransient } from "../contracts";
+import { CODEC_FEED_STALE_AFTER_MS } from "../feed-health";
 import type {
   CodecEffectCue,
   CodecEffectKind,
@@ -8,6 +9,7 @@ import type {
 
 const priority: Record<CodecEffectKind, CodecEffectPriority> = {
   ping: 3,
+  delegated: 2,
   resumed: 1,
   input: 2,
   blocked: 2,
@@ -36,35 +38,64 @@ export function deriveCodecEffects(
   const cues: CodecEffectCue[] = [];
   const seen = options.seenTransientIds ?? new Set<string>();
 
-  for (const transient of next.transients) {
-    if (seen.has(transient.cue_id)) continue;
-    const cue = effectForTransient(transient);
-    if (cue) cues.push(cue);
-  }
-
   const previousPanels = new Map(previous.panels.map((panel) => [panel.instance_id, panel]));
   const online = new Set(
     next.panels.filter((p) => p.presence.value === "online").map((p) => p.instance_id),
   );
+  for (const transient of next.transients) {
+    if (seen.has(transient.cue_id)) continue;
+    const cue = effectForTransient(transient, online);
+    if (cue) cues.push(cue);
+  }
+
+  const start = Date.parse(previous.generated_at);
+  const end = Date.parse(next.generated_at);
   for (const panel of next.panels) {
     const prior = previousPanels.get(panel.instance_id);
-    if (!prior) continue;
-    const cue = effectForPanelChange(prior, panel);
+    const cue = prior && effectForPanelChange(prior, panel);
     if (cue) cues.push(cue);
-    // A completed child is a fact about that assignment, not the parent's task.
     const parent = panel.parent_instance_id;
     if (
-      cue?.kind === "completed" &&
-      parent?.provenance === "event" &&
-      parent.value !== panel.instance_id &&
-      online.has(parent.value)
-    ) {
+      parent?.provenance !== "event" ||
+      parent.value === panel.instance_id ||
+      !online.has(parent.value) ||
+      !online.has(panel.instance_id)
+    )
+      continue;
+    // A completed child is a fact about that assignment, not the parent's task.
+    if (cue?.kind === "completed") {
       cues.push({
         id: `child:${cue.id}`,
         kind: "dependency-completed",
         label: "Delegated task done",
+        sourceInstanceId: panel.instance_id,
         targetInstanceId: parent.value,
-        priority: 1,
+        priority: priority["dependency-completed"],
+      });
+      continue;
+    }
+
+    // A new child may first appear in this very frame. Repeated activity
+    // can refresh its parent evidence, which is not another assignment.
+    const proof = parent.evidence_event_ids?.[0];
+    const at = Date.parse(parent.observed_at);
+    if (
+      proof &&
+      previous.freshness.value === "live" &&
+      next.freshness.value === "live" &&
+      previousPanels.get(parent.value)?.presence.value === "online" &&
+      prior?.parent_instance_id?.value !== parent.value &&
+      panel.lifecycle.value !== "done" &&
+      end > start &&
+      at >= Math.max(start - 999, end - CODEC_FEED_STALE_AFTER_MS) &&
+      at <= end
+    ) {
+      cues.push({
+        id: `delegated:${proof}`,
+        kind: "delegated",
+        sourceInstanceId: parent.value,
+        targetInstanceId: panel.instance_id,
+        priority: priority.delegated,
       });
     }
   }
@@ -82,7 +113,10 @@ export function effectForPreview(preview: CodecEffectPreview): CodecEffectCue {
   };
 }
 
-function effectForTransient(transient: CodecTransient): CodecEffectCue | undefined {
+function effectForTransient(
+  transient: CodecTransient,
+  online: ReadonlySet<string>,
+): CodecEffectCue | undefined {
   const { from_instance_id: source, to_instance_id: target } = transient;
   if (!target) return undefined;
   const kind = transient.kind === "message" ? "ping" : transient.kind;
@@ -91,7 +125,9 @@ function effectForTransient(transient: CodecTransient): CodecEffectCue | undefin
     id: `transient:${transient.cue_id}`,
     kind,
     targetInstanceId: target,
-    ...(kind === "ping" ? { sourceInstanceId: source } : {}),
+    ...(kind === "ping" || (source && source !== target && online.has(source) && online.has(target))
+      ? { sourceInstanceId: source }
+      : {}),
     priority: priority[kind],
   };
 }
