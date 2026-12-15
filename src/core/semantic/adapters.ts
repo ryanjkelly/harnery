@@ -13,12 +13,14 @@ import {
   cursorProfile,
   type LaunchRequest,
   lastJsonObject,
+  probeBilling,
   type RawRun,
   runAgent,
   whichBin,
 } from "../../lib/agent-launch/index.ts";
 import { readLocalConfig } from "../config.ts";
 import {
+  SEMANTIC_HARNESSES,
   type SemanticHarness,
   SemanticModelReplyV2Schema,
   type SemanticUsageReceiptV1,
@@ -54,6 +56,7 @@ export interface SemanticAdapterSuccess {
 }
 
 export interface SemanticAdapterFailure {
+  rate_limited?: true;
   ok: false;
   reason_code:
     | "harness_unavailable"
@@ -80,16 +83,33 @@ export interface SemanticAdapter {
 
 export { SEMANTIC_READER_ROUTES, type SemanticReaderRoute } from "./routes.ts";
 
+/** Only a local, explicit list can authorize sending evidence to another provider.
+ * A typo disables fallback instead of widening the choice of readers. */
+export function semanticFallbackReaders(coordRoot: string): SemanticHarness[] {
+  const order = readLocalConfig(coordRoot).semantic?.fallbackReaders;
+  if (
+    !Array.isArray(order) ||
+    !order.every((id): id is SemanticHarness => SEMANTIC_HARNESSES.some((known) => known === id))
+  )
+    return [];
+  return [...new Set(order)];
+}
+
 export function createSemanticAdapters(
   coordRoot?: string,
 ): Record<SemanticHarness, SemanticAdapter> {
+  const requireSubscription = !!coordRoot && semanticFallbackReaders(coordRoot).length > 0;
   const profile = coordRoot ? readLocalConfig(coordRoot).semantic?.claudeConfigDir : undefined;
   const claudeDir = typeof profile === "string" && isAbsolute(profile) ? profile : undefined;
   return {
-    "claude-code": createAdapter(SEMANTIC_READER_ROUTES["claude-code"], claudeDir),
-    codex: createAdapter(SEMANTIC_READER_ROUTES.codex),
-    cursor: createAdapter(SEMANTIC_READER_ROUTES.cursor),
-    antigravity: createAdapter(SEMANTIC_READER_ROUTES.antigravity),
+    "claude-code": createAdapter(
+      SEMANTIC_READER_ROUTES["claude-code"],
+      requireSubscription,
+      claudeDir,
+    ),
+    codex: createAdapter(SEMANTIC_READER_ROUTES.codex, requireSubscription),
+    cursor: createAdapter(SEMANTIC_READER_ROUTES.cursor, requireSubscription),
+    antigravity: createAdapter(SEMANTIC_READER_ROUTES.antigravity, requireSubscription),
   };
 }
 
@@ -106,12 +126,14 @@ export function discoverSemanticReaders(
 
 // The CLI also supports keychain sign-ins. Only an explicit negative answer
 // establishes that the account is signed out. Older CLIs may lack this probe.
-let lastAuth: { key: string; until: number; signedOut: boolean } | undefined;
-function claudeSignedOut(binary: string, env: Record<string, string>): boolean {
+let lastAuth:
+  | { key: string; until: number; state: "signed-out" | "subscription" | "unknown" }
+  | undefined;
+function claudeLogin(binary: string, env: Record<string, string>) {
   const key = JSON.stringify([binary, env.HOME, env.CLAUDE_CONFIG_DIR]);
   const now = Date.now();
-  if (lastAuth?.key === key && lastAuth.until > now) return lastAuth.signedOut;
-  let signedOut = false;
+  if (lastAuth?.key === key && lastAuth.until > now) return lastAuth.state;
+  let state: "signed-out" | "subscription" | "unknown" = "unknown";
   try {
     const result = spawnSync(binary, ["--safe-mode", "auth", "status", "--json"], {
       cwd: tmpdir(),
@@ -121,15 +143,21 @@ function claudeSignedOut(binary: string, env: Record<string, string>): boolean {
       maxBuffer: 32_768,
       windowsHide: true,
     });
-    signedOut = JSON.parse(result.stdout)?.loggedIn === false;
+    const login = JSON.parse(result.stdout);
+    if (login?.loggedIn === false) state = "signed-out";
+    else if (login?.loggedIn === true && login.authMethod === "claude.ai") state = "subscription";
   } catch {
     // The actual call still has its own failure classification and retry limit.
   }
-  lastAuth = { key, until: now + 60_000, signedOut };
-  return signedOut;
+  lastAuth = { key, until: now + 60_000, state };
+  return state;
 }
 
-function createAdapter(route: SemanticReaderRoute, claudeDir?: string): SemanticAdapter {
+function createAdapter(
+  route: SemanticReaderRoute,
+  requireSubscription: boolean,
+  claudeDir?: string,
+): SemanticAdapter {
   const childEnv = () => ({
     ...semanticReaderEnv(),
     ...(claudeDir ? { CLAUDE_CONFIG_DIR: claudeDir } : {}),
@@ -138,8 +166,19 @@ function createAdapter(route: SemanticReaderRoute, claudeDir?: string): Semantic
     route,
     discover(now = () => new Date()) {
       const installed = whichBin(route.binary);
+      const env = childEnv();
+      const login =
+        installed && route.harness === "claude-code" ? claudeLogin(installed, env) : undefined;
+      const billing =
+        installed && requireSubscription && route.harness !== "claude-code"
+          ? probeBilling(route.harness, { env: env as NodeJS.ProcessEnv })
+          : undefined;
       const signedOut =
-        installed && route.harness === "claude-code" && claudeSignedOut(installed, childEnv());
+        login === "signed-out" ||
+        (requireSubscription &&
+          (route.harness === "claude-code"
+            ? login !== "subscription"
+            : billing?.mode !== "subscription" || billing.login !== "present"));
       return {
         harness: route.harness,
         configured_model: route.configured_model,
@@ -219,6 +258,7 @@ async function invokeRoute(
       return {
         ok: false,
         reason_code: classifySemanticFailure(failure),
+        ...(reply.limit ? { rate_limited: true as const } : {}),
         ...requested,
         duration_ms: Date.now() - started,
         usage: unreportedSemanticUsage(),

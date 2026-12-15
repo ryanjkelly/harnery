@@ -39,6 +39,7 @@ export interface SemanticSoakReadingV1 {
   subject_id: string;
   generated_at: string;
   source_harness: SemanticHarness;
+  reader_harness?: SemanticHarness;
   configured_model: SemanticConfiguredModel;
   resolved_model_id?: string;
   model_attestation?: "verified" | "requested-only";
@@ -130,7 +131,8 @@ export function semanticSoakReadings(
       {
         subject_id: semanticSubjectId(outcome.generation_id),
         generated_at: document.generated_at,
-        source_harness: document.reader.harness,
+        source_harness: outcome.source_harness,
+        reader_harness: document.reader.harness,
         configured_model: document.reader.configured_model,
         ...(document.reader.resolved_model_id
           ? { resolved_model_id: document.reader.resolved_model_id }
@@ -568,6 +570,7 @@ function isSemanticSoakReading(value: unknown): value is SemanticSoakReadingV1 {
     validTimestamp(row.generated_at) &&
     (row.origin === "model-call" || row.origin === "cache") &&
     member(SEMANTIC_HARNESSES, row.source_harness) &&
+    (row.reader_harness === undefined || member(SEMANTIC_HARNESSES, row.reader_harness)) &&
     member(SEMANTIC_CONFIGURED_MODELS, row.configured_model) &&
     member(SEMANTIC_PHASES, row.phase) &&
     confidence(row.phase_confidence) &&

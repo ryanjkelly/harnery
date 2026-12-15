@@ -105,13 +105,16 @@ export function semanticReaderCooldown(
   let reason: SemanticReaderResolution["reason_code"];
   for (let i = history.length - 1; i >= 0; i--) {
     const call = history[i]!;
-    if (call.source_harness !== reader.harness || call.configured_model !== reader.configured_model)
+    if (
+      (call.reader_harness ?? call.source_harness) !== reader.harness ||
+      call.configured_model !== reader.configured_model
+    )
       continue;
     if (call.outcome !== "unavailable" || !call.reason_code) break;
     if (reason) return reason;
     if (nowMs - Date.parse(call.started_at) >= SEMANTIC_INVALID_RETRY_COOLDOWN_MS) break;
     reason = call.reason_code;
-    if (reason === "authentication_unavailable") return reason;
+    if (reason === "authentication_unavailable" || call.rate_limited) return reason;
   }
   return undefined;
 }

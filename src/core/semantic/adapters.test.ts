@@ -231,6 +231,33 @@ describe("semantic reader process", () => {
     });
   });
 
+  test("an opted-in pool skips a stored API key and requires a subscription", () => {
+    const original = process.env.CODEX_HOME;
+    try {
+      process.env.CODEX_HOME = dir;
+      mkdirSync(join(dir, ".harnery"));
+      writeFileSync(
+        join(dir, ".harnery", "config.local.jsonc"),
+        JSON.stringify({ semantic: { fallbackReaders: ["codex"] } }),
+      );
+      plantFakeCli(dir, "codex", 'throw new Error("discovery must not invoke the model")');
+      writeFileSync(join(dir, "auth.json"), JSON.stringify({ OPENAI_API_KEY: "fixture" }));
+      const adapter = createSemanticAdapters(dir).codex;
+      expect(adapter.discover()).toMatchObject({
+        available: false,
+        reason_code: "authentication_unavailable",
+      });
+      writeFileSync(
+        join(dir, "auth.json"),
+        JSON.stringify({ tokens: { access_token: "fixture" } }),
+      );
+      expect(adapter.discover().available).toBe(true);
+    } finally {
+      if (original === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = original;
+    }
+  });
+
   test("a timeout stops the reader and everything it started", async () => {
     const marker = join(dir, "grandchild-ran");
     const ready = join(dir, "grandchild-started");

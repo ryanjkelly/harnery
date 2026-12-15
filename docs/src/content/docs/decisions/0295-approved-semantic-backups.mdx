@@ -1,0 +1,48 @@
+---
+title: "ADR 0295: Let operators approve backup readers for Codec"
+description: Keep the source harness first and allow local subscription readers to cover outages within a shared budget.
+sidebar:
+  order: 295
+---
+
+**Date:** 2026-12-15
+
+**Status:** Accepted
+
+## Context
+
+A working session can lose its summaries when its reader signs out or
+hits a provider limit. Other installed readers can interpret the same
+filtered evidence. That evidence can include task text, so choosing
+another provider changes who receives it.
+
+## Alternatives considered
+
+Fixed routing keeps a consistent voice but leaves sessions without summaries
+during an outage. Automatically trusting every installed CLI would let a
+software installation change where task information goes. Giving every
+provider its own hourly allowance would multiply the background work.
+
+## Decision
+
+Keep the session’s harness first. Allow the operator to approve an ordered
+list of backup readers in the checkout’s machine-local configuration.
+Only the four existing model routes qualify. When backups are enabled,
+require a subscription sign-in. Record the originating harness and the
+reader separately. Charge each invocation to the shared rolling limit
+before starting it. Skip paused readers and pause a reader immediately
+when it reports a provider limit.
+
+A backup receives the same evidence and citation requirements. An invalid
+answer or a different model than requested ends the attempt. The scheduler
+can try each approved provider once during an outage. A stop request or an
+exhausted budget prevents further calls.
+
+This changes the routing decisions in ADRs 0097 and 0294. The shared
+budget and roster priority in ADR 0119 still apply.
+
+## Consequences
+
+The summary’s voice can change during an outage. Usage follows the actual
+reader. A local setting can narrow or remove permission for future calls
+without changing another checkout.

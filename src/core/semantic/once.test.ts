@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
-import type { SemanticAdapter } from "./adapters.ts";
+import { type SemanticAdapter, semanticFallbackReaders } from "./adapters.ts";
 import type {
   SemanticConfiguredModel,
   SemanticEvidenceV1,
@@ -18,7 +18,11 @@ import {
   semanticPaths,
   writeSemanticManifest,
 } from "./storage.ts";
-import { estimateVisibleSemanticUsage, unreportedSemanticUsage } from "./usage.ts";
+import {
+  aggregateSemanticUsage,
+  estimateVisibleSemanticUsage,
+  unreportedSemanticUsage,
+} from "./usage.ts";
 
 const EVENT_ONE = "evt_01922e33-7abc-7def-8abc-0123456789ab";
 const EVENT_TWO = "evt_01922e33-7abd-7def-8abc-0123456789ab";
@@ -146,6 +150,175 @@ function fakeAdapters(
 function fixtureRoot(): string {
   return mkdtempSync(join(tmpdir(), "harnery-semantic-once-"));
 }
+
+function setBackups(root: string, fallbackReaders: string[], file = "config.local.jsonc") {
+  mkdirSync(join(root, ".harnery"), { recursive: true });
+  writeFileSync(join(root, ".harnery", file), JSON.stringify({ semantic: { fallbackReaders } }));
+}
+
+describe("semantic reader fallback", () => {
+  test("only local approval enables backups, in order, with no arbitrary models", () => {
+    const root = fixtureRoot();
+    try {
+      setBackups(root, ["cursor"], "config.jsonc");
+      expect(semanticFallbackReaders(root)).toEqual([]);
+      setBackups(root, ["cursor", "unknown"]);
+      expect(semanticFallbackReaders(root)).toEqual([]);
+      setBackups(root, ["cursor", "codex", "cursor"]);
+      expect(semanticFallbackReaders(root)).toEqual(["cursor", "codex"]);
+    } finally {
+      removeDir(root);
+    }
+  });
+
+  test("a provider limit uses the same evidence once per reader and accounts for both attempts", async () => {
+    const root = fixtureRoot();
+    try {
+      const source = evidence();
+      setBackups(root, ["claude-code", "codex", "antigravity"]);
+      const adapters = fakeAdapters(source, { count: 0 });
+      const requests: string[] = [];
+      adapters.codex.invoke = async (prompt) => {
+        requests.push(prompt);
+        return {
+          ok: false,
+          reason_code: "model_unavailable",
+          rate_limited: true,
+          duration_ms: 2,
+          usage: unreportedSemanticUsage(),
+        };
+      };
+      const backup = adapters["claude-code"].invoke;
+      adapters["claude-code"].invoke = async (prompt) => {
+        requests.push(prompt);
+        return backup(prompt);
+      };
+      const input = { coordRoot: root, evidence: [source], adapters, now: () => new Date(NOW) };
+      const report = await runSemanticOnce(input);
+      expect(requests).toHaveLength(2);
+      expect(requests[0]).toEqual(requests[1]);
+      expect(report.model_calls).toBe(2);
+      expect(report.outcomes.map((o) => [o.source_harness, o.reader_harness, o.action])).toEqual([
+        ["codex", "codex", "unavailable"],
+        ["codex", "claude-code", "accepted"],
+      ]);
+      expect(
+        aggregateSemanticUsage(report.outcomes).breakdowns.map((row) => [
+          row.harness,
+          row.call_count,
+        ]),
+      ).toEqual([
+        ["claude-code", 1],
+        ["codex", 1],
+      ]);
+      expect(inspectSemanticDocument(root, GENERATION)).toMatchObject({
+        source: { harness: "codex" },
+        reader: { harness: "claude-code", configured_model: "haiku-4.5" },
+      });
+      const manifest = readSemanticManifest(root)!;
+      expect(manifest.call_history.map((c) => c.reader_harness)).toEqual(["codex", "claude-code"]);
+      expect(manifest.adapter_resolutions.codex?.available).toBe(false);
+      expect(manifest.adapter_resolutions["claude-code"]?.available).toBe(true);
+      rmSync(join(semanticPaths(root).agents, `${GENERATION}.json`));
+      expect(await runSemanticOnce(input)).toMatchObject({ model_calls: 0, cache_hits: 1 });
+      const changed = evidence("b");
+      const recovered = await runSemanticOnce({
+        ...input,
+        evidence: [changed],
+        adapters: fakeAdapters(changed, { count: 0 }),
+        now: () => new Date(Date.parse(NOW) + 300_001),
+      });
+      expect(recovered.outcomes[0]).toMatchObject({ reader_harness: "codex", action: "accepted" });
+    } finally {
+      removeDir(root);
+    }
+  });
+
+  test("a signed-out route costs no calls, and a failing backup cools down independently", async () => {
+    const root = fixtureRoot();
+    try {
+      const source = evidence();
+      const adapters = fakeAdapters(source, { count: 0 });
+      const original = adapters.codex.discover();
+      adapters.codex.discover = () => ({
+        ...original,
+        available: false,
+        reason_code: "authentication_unavailable",
+      });
+      adapters.cursor.invoke = async () => ({
+        ok: false,
+        reason_code: "authentication_unavailable",
+        duration_ms: 1,
+        usage: unreportedSemanticUsage(),
+      });
+      setBackups(root, ["cursor", "cursor", "antigravity"]);
+      const report = await runSemanticOnce({
+        coordRoot: root,
+        evidence: [source],
+        adapters,
+        now: () => new Date(NOW),
+      });
+      expect(report.model_calls).toBe(2);
+      expect(report.outcomes.map((o) => o.reader_harness)).toEqual(["cursor", "antigravity"]);
+      expect(readSemanticManifest(root)?.adapter_resolutions.cursor?.available).toBe(false);
+      expect(inspectSemanticDocument(root, GENERATION)?.reader.harness).toBe("antigravity");
+    } finally {
+      removeDir(root);
+    }
+  });
+
+  for (const scenario of [
+    "cap",
+    "stop",
+    "mismatch",
+    "invalid",
+    "all unavailable",
+    "healthy",
+  ] as const) {
+    test(`fallback respects ${scenario}`, async () => {
+      const root = fixtureRoot();
+      try {
+        const source = evidence();
+        const adapters = fakeAdapters(
+          source,
+          { count: 0 },
+          scenario === "invalid" ? {} : reply(source),
+        );
+        setBackups(root, ["cursor", "codex"]);
+        const failure: SemanticAdapter["invoke"] = async () => ({
+          ok: false,
+          reason_code: scenario === "mismatch" ? "model_mismatch" : "model_unavailable",
+          duration_ms: 1,
+          usage: unreportedSemanticUsage(),
+        });
+        if (scenario !== "invalid" && scenario !== "healthy") adapters.codex.invoke = failure;
+        if (scenario === "all unavailable") adapters.cursor.invoke = failure;
+        let checks = 0;
+        const report = await runSemanticOnce({
+          coordRoot: root,
+          evidence: [source],
+          adapters,
+          now: () => new Date(NOW),
+          callsPerHour: scenario === "cap" ? 1 : 120,
+          shouldStop: () => scenario === "stop" && ++checks > 1,
+        });
+        expect(report.model_calls).toBe(scenario === "all unavailable" ? 2 : 1);
+        expect(readSemanticManifest(root)?.call_history).toHaveLength(report.model_calls);
+        expect(inspectSemanticDocument(root, GENERATION)?.reader_outcome).toBe(
+          scenario === "cap"
+            ? "deferred"
+            : scenario === "invalid"
+              ? "invalid"
+              : scenario === "healthy"
+                ? "accepted"
+                : "unavailable",
+        );
+      } finally {
+        removeDir(root);
+      }
+    });
+  }
+});
 
 describe("semantic once", () => {
   test("a failed login pauses one route across sessions and passes, then recovers", async () => {

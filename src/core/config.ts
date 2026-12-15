@@ -94,7 +94,7 @@ export interface AgentFinalizationRoot {
 
 interface HarneryConfig {
   /** The reader selects its subscription only from the machine-local layer. */
-  semantic?: { claudeConfigDir?: string };
+  semantic?: { claudeConfigDir?: string; fallbackReaders?: string[] };
   /** Host CLI bin name, stamped by `harn init` for a consumer (e.g. "acme"). */
   binName?: string;
   /**

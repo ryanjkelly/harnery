@@ -89,6 +89,7 @@ export function readSemanticServiceStatus(coordRootRaw: string): SemanticService
   const rollingUsage = aggregateSemanticUsage(
     history.map((call) => ({
       source_harness: call.source_harness,
+      reader_harness: call.reader_harness,
       configured_model: call.configured_model,
       resolved_model_id: call.resolved_model_id,
       model_attestation: call.model_attestation,

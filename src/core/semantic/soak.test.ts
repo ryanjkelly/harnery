@@ -28,7 +28,7 @@ describe("semantic soak", () => {
     const readings = semanticSoakReadings(root, [
       {
         generation_id: generationId,
-        source_harness: "codex",
+        source_harness: "claude-code",
         configured_model: "gpt-5.6-luna",
         action: "accepted",
         model_call: true,
@@ -39,7 +39,8 @@ describe("semantic soak", () => {
       {
         subject_id: expect.stringMatching(/^subject_[a-f0-9]{16}$/),
         generated_at: "2026-08-24T10:00:00.000Z",
-        source_harness: "codex",
+        source_harness: "claude-code",
+        reader_harness: "codex",
         configured_model: "gpt-5.6-luna",
         resolved_model_id: "gpt-5.6-luna",
         model_attestation: "requested-only",

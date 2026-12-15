@@ -20,8 +20,8 @@ keeping old meaning.
 
 ## Model routing
 
-The source harness determines the reader. Harnery does not fall back to a model
-from another harness.
+Harnery tries the session’s own harness first. By default it sends evidence
+only to that harness.
 
 | Source harness | Configured reader |
 | --- | --- |
@@ -30,10 +30,33 @@ from another harness.
 | Cursor | Composer 2.5 |
 | Antigravity | Gemini 4 Hydrogen |
 
-The adapters request those exact models. When a harness does not attest the
-executed model in its result envelope, the stored reader records
-`model_attestation: "requested-only"` rather than claiming that the model was
-verified.
+To approve backup readers for a checkout, put the following setting in
+`.harnery/config.local.jsonc`. Each entry authorizes the named provider to
+receive the same filtered task and activity evidence as the preferred reader.
+
+```json
+{
+  "semantic": {
+    "fallbackReaders": ["claude-code", "codex", "antigravity", "cursor"]
+  }
+}
+```
+
+Choose just the providers you approve, in the order you prefer. Harnery
+ignores the setting in the shared project file. An empty list or an unknown
+entry disables fallback. Run `harn semantic doctor` to see the local order
+and reader availability.
+
+With fallback enabled, Harnery requires a detected subscription sign-in.
+It skips unavailable readers and tries each eligible reader at most once.
+A failed sign-in, provider limit or outage can send the same evidence to
+the next reader. A model mismatch or invalid answer ends the attempt.
+All calls, including retries, count toward the same rolling hourly limit.
+
+The session’s harness appears in `source.harness`. The reader that produced
+the summary appears in `reader.harness`. The adapters request the exact
+models above. A reader that cannot confirm the executed model records
+`model_attestation: "requested-only"`.
 
 ## Subcommands
 
@@ -68,7 +91,7 @@ semantic reading.
 limit is still a call ceiling. The same response contains token usage for the
 current reader process and active rolling hour. It keeps native and estimated
 token maps separate, counts unreported calls, and groups calls and outcomes by
-source harness, configured model, resolved model, and model attestation. It also
+reader harness, configured model, resolved model, and model attestation. It also
 lists the four fixed harness routes, pending work, and the latest reader error.
 Invalid outcomes are grouped into bounded reason categories such as `schema`,
 `citation`, `privacy`, and `unsupported_claim`; rejected model text is not
@@ -148,7 +171,7 @@ environment of the process that started the reader. The reader never copies
 credentials. The service caches the sign-in check for up to one minute.
 
 A confirmed sign-out skips the model call. After a call reports a sign-in
-failure or two consecutive calls to the same reader report an outage, that
+failure or provider limit, or two consecutive calls report an outage, that
 reader pauses for five minutes. Other readers keep their turns. Attempts
 already made still count toward the hourly limit.
 

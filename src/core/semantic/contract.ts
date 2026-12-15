@@ -352,6 +352,7 @@ const ReadModelBase = {
   instance_id: InstanceId,
   generation_id: GenerationId,
   source: StrictObject({
+    harness: Type.Optional(HarnessSchema),
     ledger_genesis_id: Type.String({ pattern: "^gex_[a-zA-Z0-9._-]{1,128}$" }),
     evidence_digest: Sha256,
     observed_through_event_id: EventId,

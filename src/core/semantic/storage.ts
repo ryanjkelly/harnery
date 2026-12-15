@@ -55,6 +55,8 @@ export interface SemanticCallReceipt {
   generation_id: string;
   started_at: string;
   source_harness?: SemanticHarness;
+  reader_harness?: SemanticHarness;
+  rate_limited?: true;
   configured_model?: SemanticConfiguredModel;
   resolved_model_id?: string;
   model_attestation?: "verified" | "requested-only";

@@ -98,6 +98,7 @@ const SEMANTIC_READING_FIELDS = [
   "subject_id",
   "generated_at",
   "source_harness",
+  "reader_harness",
   "configured_model",
   "resolved_model_id",
   "model_attestation",
@@ -726,7 +727,7 @@ function semanticHarnessMetrics(
     antigravity: emptyHarnessMetrics(report.evidence_by_harness.antigravity),
   };
   for (const outcome of report.outcomes) {
-    const harness = metrics[outcome.source_harness];
+    const harness = metrics[outcome.reader_harness ?? outcome.source_harness];
     if (outcome.model_call) harness.model_calls += 1;
     if (outcome.action === "cached") harness.cache_hits += 1;
     if (outcome.action === "accepted") harness.accepted += 1;

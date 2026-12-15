@@ -25,6 +25,7 @@ export type SemanticUsageOutcome = "accepted" | "invalid" | "unavailable" | "def
 
 export interface SemanticUsageEvent {
   source_harness?: SemanticHarness;
+  reader_harness?: SemanticHarness;
   configured_model?: SemanticConfiguredModel;
   resolved_model_id?: string;
   model_attestation?: "verified" | "requested-only";
@@ -118,14 +119,15 @@ export function aggregateSemanticUsage(
       addReceipt(aggregate, event.usage);
     }
     if (!outcome && !event.model_call) continue;
+    const reader = event.reader_harness ?? event.source_harness;
     const key = [
-      event.source_harness ?? "unattributed",
+      reader ?? "unattributed",
       event.configured_model ?? "unattributed",
       event.resolved_model_id ?? "unresolved",
       event.model_attestation ?? "unattested",
     ].join("\u0000");
     const row = rows.get(key) ?? {
-      ...(event.source_harness ? { harness: event.source_harness } : {}),
+      ...(reader ? { harness: reader } : {}),
       ...(event.configured_model ? { configured_model: event.configured_model } : {}),
       ...(event.resolved_model_id ? { resolved_model_id: event.resolved_model_id } : {}),
       ...(event.model_attestation ? { model_attestation: event.model_attestation } : {}),

@@ -5,6 +5,7 @@ export {
   type SemanticAdapterFailure,
   type SemanticAdapterResult,
   type SemanticAdapterSuccess,
+  semanticFallbackReaders,
 } from "./adapters.ts";
 export {
   SEMANTIC_CONFIGURED_MODELS,

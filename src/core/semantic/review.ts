@@ -93,6 +93,7 @@ export interface SemanticReviewCandidateV1 {
     observed_through_ts: string;
     generated_at: string;
     harness: SemanticHarness;
+    session_harness?: SemanticHarness;
     configured_model: SemanticConfiguredModel;
     resolved_model_id: string;
     model_attestation: "verified" | "requested-only";
@@ -141,6 +142,7 @@ export interface SemanticReviewReceiptRowV1 extends SemanticReviewResponseV1 {
   subject_id: string;
   candidate_generated_at: string;
   source_harness: SemanticHarness;
+  reader_harness?: SemanticHarness;
   configured_model: SemanticConfiguredModel;
   resolved_model_id: string;
   model_attestation: "verified" | "requested-only";
@@ -231,6 +233,7 @@ export function captureSemanticReviewCandidate(
       observed_through_ts: evidence.source.observed_through_ts,
       generated_at: document.generated_at,
       harness: document.reader.harness,
+      session_harness: evidence.source_harness,
       configured_model: document.reader.configured_model,
       resolved_model_id: document.reader.resolved_model_id,
       model_attestation: document.reader.model_attestation,
@@ -349,7 +352,8 @@ export function storeSemanticReviewSubmission(
       ...response,
       subject_id: candidate.subject_id,
       candidate_generated_at: candidate.source.generated_at,
-      source_harness: candidate.source.harness,
+      source_harness: candidate.source.session_harness ?? candidate.source.harness,
+      reader_harness: candidate.source.harness,
       configured_model: candidate.source.configured_model,
       resolved_model_id: candidate.source.resolved_model_id,
       model_attestation: candidate.source.model_attestation,
@@ -653,6 +657,8 @@ function isSemanticReviewCandidate(value: unknown): value is SemanticReviewCandi
     !isTimestamp(value.source.observed_through_ts) ||
     !isTimestamp(value.source.generated_at) ||
     !includes(SEMANTIC_HARNESSES, value.source.harness) ||
+    (value.source.session_harness !== undefined &&
+      !includes(SEMANTIC_HARNESSES, value.source.session_harness)) ||
     !configuredModels.has(value.source.configured_model as SemanticConfiguredModel) ||
     !isBoundedString(value.source.resolved_model_id, 1, 160) ||
     (value.source.model_attestation !== "verified" &&

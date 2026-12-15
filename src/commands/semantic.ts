@@ -13,6 +13,7 @@ import {
   requestSemanticServiceStop,
   runSemanticOnce,
   runSemanticServiceDaemon,
+  semanticFallbackReaders,
   semanticPaths,
   spawnSemanticService,
   storeSemanticReviewSubmission,
@@ -30,7 +31,7 @@ export function registerSemanticCommand(
 
   semantic
     .command("once")
-    .description("Run one bounded semantic pass using each generation's source harness")
+    .description("Run one bounded semantic pass with the preferred and approved backup readers")
     .option("--root <path>", "Explicit coordination root")
     .option("--calls-per-hour <count>", "Configured call ceiling below the hard limit", integer)
     .action(async (options: { root?: string; callsPerHour?: number }) => {
@@ -211,6 +212,7 @@ export function registerSemanticCommand(
           schema_version: 1,
           root,
           storage: semanticPaths(root).root,
+          fallback_readers: semanticFallbackReaders(root),
           readers: discoverSemanticReaders(createSemanticAdapters(root)),
           manifest: readManifestSafe(root),
         });

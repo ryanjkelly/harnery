@@ -2,6 +2,7 @@ import {
   createSemanticAdapters,
   type SemanticAdapter,
   type SemanticAdapterResult,
+  semanticFallbackReaders,
 } from "./adapters.ts";
 import {
   SEMANTIC_EVIDENCE_CONTRACT_VERSION,
@@ -47,6 +48,7 @@ import { classifySemanticValidationIssues, validateSemanticModelReply } from "./
 export interface SemanticOnceOutcome {
   generation_id: string;
   source_harness: SemanticHarness;
+  reader_harness?: SemanticHarness;
   configured_model?: SemanticConfiguredModel;
   resolved_model_id?: string;
   model_attestation?: "verified" | "requested-only";
@@ -87,6 +89,7 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
   const nowIso = nowDate.toISOString();
   const evidence = input.evidence ?? buildSemanticEvidenceV1(input.coordRoot, nowDate.getTime());
   const ledgerGenesisId = evidence[0]?.source.ledger_genesis_id;
+  const backups = semanticFallbackReaders(input.coordRoot);
   const adapters = input.adapters ?? createSemanticAdapters(input.coordRoot);
   const resolutions = resolveReaders(adapters, now);
   const configurationDigest = semanticConfigurationDigest(resolutions);
@@ -146,7 +149,7 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
   let calls = 0;
   let cacheHits = 0;
   const heldGenerations = new Set<string>();
-  while (current.pending.length > 0) {
+  queue: while (current.pending.length > 0) {
     if (input.shouldStop?.()) break;
     const eligiblePending = current.pending.filter(
       (pending) =>
@@ -166,8 +169,17 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
       );
       continue;
     }
-    const resolution = resolutions[item.source_harness];
-    if (!resolution.available || !resolution.resolved_model_id || !resolution.model_attestation) {
+    const readers = [...new Set([item.source_harness, ...backups])]
+      .map((harness) => resolutions[harness])
+      .filter(
+        (
+          route,
+        ): route is SemanticReaderResolution &
+          Required<Pick<SemanticReaderResolution, "resolved_model_id" | "model_attestation">> =>
+          route.available && !!route.resolved_model_id && !!route.model_attestation,
+      );
+    if (!readers.length) {
+      const resolution = resolutions[item.source_harness];
       writeSemanticAgentDocument(input.coordRoot, unavailableDocument(item, resolution, nowIso));
       outcomes.push({
         generation_id: item.generation_id,
@@ -185,123 +197,147 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
       removePending(current, pending.generation_id);
       continue;
     }
-    const cacheKey = semanticCacheKey({
-      evidence_digest: item.evidence_digest,
-      source_harness: item.source_harness,
-      configured_model: resolution.configured_model,
-      resolved_model_id: resolution.resolved_model_id,
-      evidence_contract_version: SEMANTIC_EVIDENCE_CONTRACT_VERSION,
-      prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
-    });
-    const cached = readSemanticCache(input.coordRoot, cacheKey);
-    if (
-      cached?.reader_outcome === "accepted" &&
-      cached.instance_id === item.instance_id &&
-      cached.generation_id === item.generation_id &&
-      cached.source.evidence_digest === item.evidence_digest
-    ) {
-      writeSemanticAgentDocument(input.coordRoot, cached);
-      captureReviewCandidateSafely(input.coordRoot, item, cached);
-      cacheHits += 1;
-      outcomes.push({
-        generation_id: item.generation_id,
-        source_harness: item.source_harness,
-        action: "cached",
-        model_call: false,
-      });
-      current.newest_successful_pass = nowIso;
-      removePending(current, pending.generation_id);
-      continue;
-    }
-    const cap = semanticRateCap(current.call_history, nowDate.getTime(), input.callsPerHour);
-    if (cap.available === 0) {
-      const deferred = deferredDocument(item, resolution, cap.eligible_after!, nowIso);
-      writeSemanticAgentDocument(input.coordRoot, deferred);
-      outcomes.push({
-        generation_id: item.generation_id,
+    let prompt: ReturnType<typeof buildSemanticPrompt> | undefined;
+    for (const [index, resolution] of readers.entries()) {
+      const cacheKey = semanticCacheKey({
+        evidence_digest: item.evidence_digest,
         source_harness: item.source_harness,
         configured_model: resolution.configured_model,
-        ...(resolution.resolved_model_id
-          ? { resolved_model_id: resolution.resolved_model_id }
-          : {}),
-        ...(resolution.model_attestation
-          ? { model_attestation: resolution.model_attestation }
-          : {}),
-        action: "deferred",
-        model_call: false,
+        resolved_model_id: resolution.resolved_model_id,
+        evidence_contract_version: SEMANTIC_EVIDENCE_CONTRACT_VERSION,
+        prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
       });
-      removePending(current, pending.generation_id);
-      continue;
-    }
-    if (
-      !semanticGenerationCallEligible(
-        current.call_history,
-        pending.generation_id,
-        nowDate.getTime(),
-        input.minimumGenerationCallIntervalMs ?? semanticPendingCallIntervalMs(pending),
+      const cached = readSemanticCache(input.coordRoot, cacheKey);
+      if (
+        cached?.reader_outcome === "accepted" &&
+        cached.instance_id === item.instance_id &&
+        cached.generation_id === item.generation_id &&
+        cached.reader.harness === resolution.harness &&
+        cached.reader.configured_model === resolution.configured_model &&
+        cached.source.evidence_digest === item.evidence_digest
+      ) {
+        writeSemanticAgentDocument(input.coordRoot, cached);
+        captureReviewCandidateSafely(input.coordRoot, item, cached);
+        cacheHits += 1;
+        outcomes.push({
+          generation_id: item.generation_id,
+          source_harness: item.source_harness,
+          reader_harness: resolution.harness,
+          action: "cached",
+          model_call: false,
+        });
+        current.newest_successful_pass = nowIso;
+        break;
+      }
+      const attempt = now();
+      const cap = semanticRateCap(current.call_history, attempt.getTime(), input.callsPerHour);
+      if (cap.available === 0) {
+        const deferred = deferredDocument(item, resolution, cap.eligible_after!, nowIso);
+        writeSemanticAgentDocument(input.coordRoot, deferred);
+        outcomes.push({
+          generation_id: item.generation_id,
+          source_harness: item.source_harness,
+          reader_harness: resolution.harness,
+          configured_model: resolution.configured_model,
+          ...(resolution.resolved_model_id
+            ? { resolved_model_id: resolution.resolved_model_id }
+            : {}),
+          ...(resolution.model_attestation
+            ? { model_attestation: resolution.model_attestation }
+            : {}),
+          action: "deferred",
+          model_call: false,
+        });
+        break;
+      }
+      if (
+        index === 0 &&
+        !semanticGenerationCallEligible(
+          current.call_history,
+          pending.generation_id,
+          nowDate.getTime(),
+          input.minimumGenerationCallIntervalMs ?? semanticPendingCallIntervalMs(pending),
+        )
+      ) {
+        heldGenerations.add(pending.generation_id);
+        continue queue;
+      }
+      prompt ??= buildSemanticPrompt(item);
+      const callReceipt: SemanticCallReceipt = {
+        generation_id: item.generation_id,
+        started_at: attempt.toISOString(),
+        source_harness: item.source_harness,
+        reader_harness: resolution.harness,
+        configured_model: resolution.configured_model,
+        resolved_model_id: resolution.resolved_model_id,
+        model_attestation: resolution.model_attestation,
+        input_bytes: prompt.bytes,
+        usage: unreportedSemanticUsage(),
+      };
+      current.call_history.push(callReceipt);
+      // Persist the charged call before invocation. A crash leaves an honest
+      // unreported receipt and cannot silently return capacity to the hour.
+      writeSemanticManifest(input.coordRoot, current);
+      calls += 1;
+      const result = await adapters[resolution.harness].invoke(
+        prompt.prompt,
+        undefined,
+        prompt.response_schema,
+      );
+      const outcome = materializeAdapterResult(item, resolution, result, attempt.toISOString());
+      callReceipt.outcome = outcome.document.reader_outcome as
+        | "accepted"
+        | "invalid"
+        | "unavailable";
+      if (!result.ok) {
+        callReceipt.reason_code = result.reason_code;
+        if (result.rate_limited) callReceipt.rate_limited = true;
+        updateHealth(resolution);
+      }
+      callReceipt.duration_ms = result.duration_ms;
+      callReceipt.usage = result.usage;
+      if (outcome.invalid_reason_codes) {
+        callReceipt.invalid_reason_codes = outcome.invalid_reason_codes;
+      }
+      if (result.resolved_model_id) callReceipt.resolved_model_id = result.resolved_model_id;
+      if (result.model_attestation) callReceipt.model_attestation = result.model_attestation;
+      if (result.ok) callReceipt.output_bytes = result.output_bytes;
+
+      if (outcome.document.reader_outcome === "accepted") {
+        writeSemanticCache(input.coordRoot, cacheKey, outcome.document);
+        captureReviewCandidateSafely(input.coordRoot, item, outcome.document);
+        current.newest_successful_pass = nowIso;
+      }
+      outcomes.push({
+        generation_id: item.generation_id,
+        source_harness: item.source_harness,
+        reader_harness: resolution.harness,
+        configured_model: resolution.configured_model,
+        ...(result.resolved_model_id ? { resolved_model_id: result.resolved_model_id } : {}),
+        ...(result.model_attestation ? { model_attestation: result.model_attestation } : {}),
+        action: outcome.document.reader_outcome,
+        model_call: true,
+        duration_ms: result.duration_ms,
+        input_bytes: prompt.bytes,
+        ...(result.ok ? { output_bytes: result.output_bytes } : {}),
+        usage: result.usage,
+        ...(outcome.invalid_reason_codes
+          ? { invalid_reason_codes: outcome.invalid_reason_codes }
+          : {}),
+      });
+      // A rejected claim stays rejected. Only an unavailable CLI or provider
+      // can send the same bounded evidence to the next locally approved reader.
+      if (pending.band === 1) current.last_first_band_generation_id = pending.generation_id;
+      if (
+        !result.ok &&
+        result.reason_code !== "model_mismatch" &&
+        index + 1 < readers.length &&
+        !input.shouldStop?.()
       )
-    ) {
-      heldGenerations.add(pending.generation_id);
-      continue;
+        continue;
+      writeSemanticAgentDocument(input.coordRoot, outcome.document);
+      break;
     }
-    const prompt = buildSemanticPrompt(item);
-    const callReceipt: SemanticCallReceipt = {
-      generation_id: item.generation_id,
-      started_at: nowIso,
-      source_harness: item.source_harness,
-      configured_model: resolution.configured_model,
-      resolved_model_id: resolution.resolved_model_id,
-      model_attestation: resolution.model_attestation,
-      input_bytes: prompt.bytes,
-      usage: unreportedSemanticUsage(),
-    };
-    current.call_history.push(callReceipt);
-    // Persist the charged call before invocation. A crash leaves an honest
-    // unreported receipt and cannot silently return capacity to the hour.
-    writeSemanticManifest(input.coordRoot, current);
-    calls += 1;
-    const result = await adapters[item.source_harness].invoke(
-      prompt.prompt,
-      undefined,
-      prompt.response_schema,
-    );
-    const outcome = materializeAdapterResult(item, resolution, result, nowIso);
-    callReceipt.outcome = outcome.document.reader_outcome as "accepted" | "invalid" | "unavailable";
-    if (!result.ok) {
-      callReceipt.reason_code = result.reason_code;
-      updateHealth(resolution);
-    }
-    callReceipt.duration_ms = result.duration_ms;
-    callReceipt.usage = result.usage;
-    if (outcome.invalid_reason_codes) {
-      callReceipt.invalid_reason_codes = outcome.invalid_reason_codes;
-    }
-    if (result.resolved_model_id) callReceipt.resolved_model_id = result.resolved_model_id;
-    if (result.model_attestation) callReceipt.model_attestation = result.model_attestation;
-    if (result.ok) callReceipt.output_bytes = result.output_bytes;
-    writeSemanticAgentDocument(input.coordRoot, outcome.document);
-    if (outcome.document.reader_outcome === "accepted") {
-      writeSemanticCache(input.coordRoot, cacheKey, outcome.document);
-      captureReviewCandidateSafely(input.coordRoot, item, outcome.document);
-      current.newest_successful_pass = nowIso;
-    }
-    outcomes.push({
-      generation_id: item.generation_id,
-      source_harness: item.source_harness,
-      configured_model: resolution.configured_model,
-      ...(result.resolved_model_id ? { resolved_model_id: result.resolved_model_id } : {}),
-      ...(result.model_attestation ? { model_attestation: result.model_attestation } : {}),
-      action: outcome.document.reader_outcome,
-      model_call: true,
-      duration_ms: result.duration_ms,
-      input_bytes: prompt.bytes,
-      ...(result.ok ? { output_bytes: result.output_bytes } : {}),
-      usage: result.usage,
-      ...(outcome.invalid_reason_codes
-        ? { invalid_reason_codes: outcome.invalid_reason_codes }
-        : {}),
-    });
-    if (pending.band === 1) current.last_first_band_generation_id = pending.generation_id;
     removePending(current, pending.generation_id);
   }
 
@@ -392,7 +428,7 @@ function materializeAdapterResult(
         ...documentBase(evidence, generatedAt),
         reader_outcome: "invalid",
         reader: {
-          harness: evidence.source_harness,
+          harness: resolution.harness,
           configured_model: resolution.configured_model,
           resolved_model_id: result.resolved_model_id,
           model_attestation: result.model_attestation,
@@ -412,7 +448,7 @@ function materializeAdapterResult(
       ...documentBase(evidence, generatedAt),
       reader_outcome: "accepted",
       reader: {
-        harness: evidence.source_harness,
+        harness: resolution.harness,
         configured_model: resolution.configured_model,
         resolved_model_id: result.resolved_model_id,
         model_attestation: result.model_attestation,
@@ -434,7 +470,7 @@ function unavailableDocument(
     ...documentBase(evidence, generatedAt),
     reader_outcome: "unavailable",
     reader: {
-      harness: evidence.source_harness,
+      harness: resolution.harness,
       configured_model: resolution.configured_model,
       ...(resolution.resolved_model_id && resolution.model_attestation
         ? {
@@ -461,7 +497,7 @@ function deferredDocument(
     ...documentBase(evidence, generatedAt),
     reader_outcome: "deferred",
     reader: {
-      harness: evidence.source_harness,
+      harness: resolution.harness,
       configured_model: resolution.configured_model,
       ...(resolution.resolved_model_id && resolution.model_attestation
         ? {
@@ -481,6 +517,7 @@ function documentBase(evidence: SemanticEvidenceV1, generatedAt: string) {
     instance_id: evidence.instance_id,
     generation_id: evidence.generation_id,
     source: {
+      harness: evidence.source_harness,
       ledger_genesis_id: evidence.source.ledger_genesis_id,
       evidence_digest: evidence.evidence_digest,
       observed_through_event_id: evidence.source.observed_through_event_id,
