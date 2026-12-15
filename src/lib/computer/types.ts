@@ -338,6 +338,19 @@ export interface DesktopDriver {
   ): boolean;
   /** The handle of the window in front now, so it can be given the front back. */
   frontWindow?(host: HostInfo): number | undefined;
+  /**
+   * After this driver has left a browser: cancel its "Allow remote debugging?"
+   * prompts that no client waits for, and say whether its automation notice
+   * still shows. Approving such a prompt later makes the notice permanent
+   * (ADR 0300). Undefined when another client is connected, or when the
+   * browser could not be read.
+   */
+  settleDebugging?(host: HostInfo, pid: number): { cancelled: number; notice: boolean } | undefined;
+  /**
+   * True when this driver can work in the person's running browser without its
+   * debugging port, so nothing asks the person to approve a connection.
+   */
+  worksWithoutDebuggingPort?(host: HostInfo): boolean;
   /** How many tabs a browser window holds; undefined when it cannot be read. */
   tabCount?(host: HostInfo, window: WindowRef): number | undefined;
   /**

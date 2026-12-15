@@ -476,6 +476,7 @@ function fakeGuard(
       work.sessions.length === 0 &&
       work.windows.length === 0 &&
       log.recorded.length === 0,
+    attachedPids: () => (attached ? [700] : []),
     forgetAttach() {
       log.forgot++;
       attached = false;
@@ -1956,6 +1957,65 @@ describe("computer browser cleanup", () => {
     expect((json.data[0] as { disconnected: boolean }).disconnected).toBe(true);
   });
 
+  test("after disconnecting, prompts nobody waits for are cancelled and a stuck notice is reported", async () => {
+    const settle = async (settled: { cancelled: number; notice: boolean } | undefined) => {
+      const { driver } = browserDriver();
+      const asked: number[] = [];
+      driver.settleDebugging = (_host, pid) => {
+        // Only a client that has left makes a prompt abandoned.
+        expect(driver.daemonStatus(WSL_HOST).running).toBe(false);
+        asked.push(pid);
+        return settled;
+      };
+      const guard = fakeGuard({ work, attached: true });
+      const cap = await run(["done"], { driver, browserGuard: () => guard });
+      expect(asked).toEqual([700]);
+      return cap.text.join("\n");
+    };
+    const cancelled = await settle({ cancelled: 2, notice: false });
+    expect(cancelled).toContain('Cancelled 2 "Allow remote debugging?" prompts');
+    expect(cancelled).not.toContain("still says");
+    const stuck = await settle({ cancelled: 0, notice: true });
+    expect(stuck).toContain("still says it is controlled by automated test software");
+    expect(stuck).toContain("chrome://inspect/#remote-debugging");
+    expect(await settle(undefined)).not.toMatch(/Cancelled|still says/);
+  });
+
+  test("a failed attach is disconnected too, because its prompt may still be open", async () => {
+    const open = async (list: GuardWindow[]) => {
+      const { driver } = browserDriver({ prepareExit: 1 });
+      const guard = fakeGuard({ list });
+      const asked: number[] = [];
+      driver.settleDebugging = (_host, pid) => {
+        asked.push(pid);
+        return { cancelled: 1, notice: false };
+      };
+      const cap = await run(["browser", "open"], {
+        driver,
+        browserGuard: () => guard,
+        config: () => cfg("on", { browser_attach: true, project_browser_attach: true }),
+        personIdleMs: () => 60_000,
+      });
+      expect(cap.exitCode()).toBe(1);
+      return { asked, running: driver.daemonStatus(WSL_HOST).running, err: cap.stderr.join("") };
+    };
+    const alone = await open([]);
+    expect(alone.asked).toEqual([700]);
+    expect(alone.running).toBe(false);
+    expect(alone.err).toContain("Disconnected fake from the browser.");
+    expect(alone.err).toContain('Cancelled 1 "Allow remote debugging?" prompt that');
+    const other: GuardWindow = {
+      owner_id: "other",
+      owner_label: "agent-Other",
+      pid: 700,
+      window_id: 99,
+      session: "agent-Other",
+      opened_at: new Date(NOW).toISOString(),
+    };
+    expect((await open([other])).running).toBe(true);
+    expect((await open([{ ...other, holds_tabs: true }])).running).toBe(false);
+  });
+
   test("an agent with no browser work of its own still disconnects an idle attachment", async () => {
     const { driver, order } = browserDriver();
     const guard = fakeGuard({ attached: true });
@@ -2408,6 +2468,43 @@ describe("placeWindow", () => {
         resize: true,
       }),
     ).toEqual({ skipped: "placing the window failed: bad handle" });
+  });
+});
+
+describe("computer browser open when the extension driver works", () => {
+  const setup = (works: boolean) => {
+    const cua = browserDriver();
+    const quiet = fakeDriver();
+    (quiet as { id: string }).id = "playwright";
+    quiet.worksWithoutDebuggingPort = () => works;
+    const go = (argv: string[]) =>
+      run(["browser", "open", "https://example.com/", "--driver", "fake", ...argv], {
+        driver: cua.driver,
+        drivers: [cua.driver, quiet],
+        browserGuard: () => fakeGuard(),
+        config: () => cfg("on", { browser_attach: true, project_browser_attach: true }),
+        personIdleMs: () => 60_000,
+      });
+    return { cua, go };
+  };
+
+  test("is refused before anything opens, and names the other driver", async () => {
+    const { cua, go } = setup(true);
+    const cap = await go([]);
+    expect(cua.order).toEqual([]);
+    expect(cap.exitCode()).toBe(1);
+    const said = JSON.stringify(cap.errors);
+    expect(said).toContain("browser_open_asks_person");
+    expect(said).toContain("--driver playwright");
+  });
+
+  test("runs with --debugging-port, or when the extension driver is not set up", async () => {
+    const asked = setup(true);
+    await asked.go(["--debugging-port"]);
+    expect(asked.cua.order[0]).toBe("open");
+    const missing = setup(false);
+    await missing.go([]);
+    expect(missing.cua.order[0]).toBe("open");
   });
 });
 

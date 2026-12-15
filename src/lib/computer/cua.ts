@@ -39,9 +39,11 @@ import {
   FRONT_WINDOW_SCRIPT,
   isCuaRefusal,
   newWindowScript,
+  parseSettled,
   parseWindowList,
   pickBrowser,
   processPathScript,
+  settleDebuggingScript,
   showTabScript,
   tabCountScript,
   windowFrameArgs,
@@ -938,6 +940,19 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
     return result.status === 0 && /^\d+$/.test(text) ? Number(text) : undefined;
   }
 
+  function settleDebugging(
+    host: HostInfo,
+    pid: number,
+  ): { cancelled: number; notice: boolean } | undefined {
+    if (host.kind !== "windows" && host.kind !== "wsl") return undefined;
+    const result = run(
+      windowsExecutable("powershell.exe"),
+      ["-NoProfile", "-Command", settleDebuggingScript(pid)],
+      { timeout: 60_000, env: baseEnv() },
+    );
+    return result.status === 0 ? parseSettled(normalize(result.stdout)) : undefined;
+  }
+
   function frontWindow(host: HostInfo): number | undefined {
     if (host.kind !== "windows" && host.kind !== "wsl") return undefined;
     const result = run(
@@ -1029,6 +1044,7 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
     showTab,
     frontWindow,
     tabCount,
+    settleDebugging,
     closeWindow,
     setWindowFrame,
     windowsOf,

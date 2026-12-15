@@ -1,0 +1,92 @@
+---
+title: "ADR 0300: Cancel abandoned debugging prompts, and make the debugging port opt-in"
+description: "ADR: after the driver leaves a browser, the command cancels 'Allow remote debugging?' prompts nobody waits for, because approving one later makes the automation notice permanent. Opening a window through the debugging port needs a flag when the extension driver works."
+sidebar:
+  order: 300
+---
+
+**Date:** 2026-12-15
+
+**Status:** Accepted. Amends [ADR 0270](/decisions/0270-disconnect-the-driver-when-browser-work-ends/).
+
+## Context
+
+ADR 0270 disconnects the desktop driver when the last agent's browser work
+ends, because Chrome shows "Chrome is being controlled by automated test
+software" while a debugging client is connected. On one host the notice was
+in every window again, with the driver disconnected and no connection to the
+debugging port.
+
+Chrome asks the person to approve each connection. When the client leaves
+before they answer, the prompt stays open. If they then press Allow, Chrome
+adds that client to its list of connections, although its socket has already
+closed. The close was the only event that would have removed it, so the list
+never empties. This is in `HandleDebuggingApproval` and `OnClose` in
+`content/browser/devtools/devtools_http_handler.cc` at Chromium 158.0.8127.108.
+
+A client leaves early in ordinary use: an attach fails or times out, the
+driver gives up on a reconnect, or an agent's cleanup stops the daemon.
+
+Pressing the notice's X hides it only until the next connection, which brings
+it back for good. Turning the browser's remote debugging setting off and on
+resets the list.
+
+## Decision
+
+1. **Abandoned prompts are cancelled.** After the driver disconnects, the
+   command presses Cancel on each "Allow remote debugging?" prompt in that
+   browser. A cancelled prompt adds nothing to the list.
+2. **Only when no client is connected.** A waiting client holds an open
+   connection to the debugging port. If there is one, the prompt may be its
+   own, and nothing is touched.
+3. **A failed attach disconnects too.** `browser open` used to close its window
+   and leave the driver running, with its request possibly still open.
+4. **A notice that is already stuck is reported**, with the setting that
+   clears it. The command does not change the person's setting itself.
+5. **The debugging port is opt-in when the extension driver works.**
+   `browser open` refuses, opens nothing and names the Playwright driver.
+   `--debugging-port` runs it anyway. Without the extension or its token, the
+   command works as before.
+6. **An extension driver's window does not keep the connection.** Such a window
+   never uses the debugging port, so it no longer delays the disconnect.
+
+## Alternatives rejected
+
+- **Reset the setting automatically.** It needs a settings page in the
+  person's browser and briefly takes their focus. Preventing the stuck state
+  makes it rare enough to report instead.
+- **Leave the choice of driver to the skill text.** It already preferred the
+  extension. Agents still opened windows through the port, and the person
+  reported approving about nine prompts in five minutes.
+- **Remove the debugging-port route.** It is the only one that works without
+  the extension.
+
+## Consequences
+
+- Disconnecting takes about five seconds longer on Windows.
+- Prompts and the notice are found by their English names. In another
+  language nothing is cancelled or reported.
+- Only Windows, also from WSL, cancels prompts.
+- An abandoned prompt approved before cleanup runs still makes the notice
+  stick. It is then reported.
+
+## Verification
+
+The stuck notice was reproduced in an isolated Chrome 159 on Linux: after a
+normal connection closed, the notice left; after an abandoned prompt was
+approved, it stayed with no connection open. Dismissing it and connecting once
+more brought it back. Turning the setting off and on cleared it.
+
+The cleanup was run on Windows in an isolated profile of the Chrome version
+the problem was seen in, 158.0.8127.108:
+
+| State | Result |
+|---|---|
+| Client still waiting for an answer | Nothing touched |
+| Client gone, one prompt open | 1 cancelled, no notice |
+| Two clients gone | 2 cancelled, no notice |
+| Normal connection, then closed | Nothing to cancel, no notice |
+| Prompt approved after its client left | Notice reported |
+
+Tests cover the order of the disconnect and the cleanup, the failed attach, the
+refusal and its flag, and the messages.

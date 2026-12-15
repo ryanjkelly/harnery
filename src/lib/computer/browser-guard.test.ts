@@ -287,6 +287,17 @@ describe("idle attachment", () => {
     expect(g.idleAttach()).toBe(true);
   });
 
+  test("a window that only holds an extension driver's tabs does not keep the connection", () => {
+    const g = guard();
+    setupBound(g);
+    g.clear(A);
+    g.recordWindow(B, { pid: 10, window_id: 3, session: "s3", holds_tabs: true });
+    expect(g.idleAttach()).toBe(true);
+    expect(g.attachedPids()).toEqual([10]);
+    g.recordWindow(B, { pid: 10, window_id: 4, session: "s4" });
+    expect(g.idleAttach()).toBe(false);
+  });
+
   test("forgetting the attachment ends the idle report and persists", () => {
     const g = setupBound();
     g.clear(A);

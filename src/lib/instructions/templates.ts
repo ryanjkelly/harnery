@@ -588,7 +588,7 @@ Look up a tool's arguments with \`${b} computer describe --driver playwright <to
    focus. If your first call printed that the tab opened in the window the
    person used last, you have no window of your own and your tab stays
    hidden: read and navigate there, but for clicks run
-   \`${b} computer done\` and use the cua route below with \`--driver cua\`.
+   \`${b} computer done\` and use the cua route below.
    That window is attached through the DevTools protocol, so if the page
    asks for a sign-in there, stop and use the sign-in route below.
    A tab in your list that you did not open is the person's, from a link
@@ -603,7 +603,10 @@ Look up a tool's arguments with \`${b} computer describe --driver playwright <to
 **The cua route** is the fallback when the Playwright driver is not set up,
 or when you need to click and your Playwright tab has no window of its own:
 
-1. Run \`${b} computer browser open --driver cua <url>\`. It waits for a quiet keyboard
+1. Run \`${b} computer browser open --driver cua <url>\`. While the Playwright
+   driver works it refuses, because this route can stop the person with a
+   prompt; add \`--debugging-port\` only for work Playwright cannot do, and
+   tell the person why. It waits for a quiet keyboard
    and mouse, opens a new window for you in their default browser,
    attaches and binds it, and prints \`pid\`, \`window_id\`, \`session\`,
    \`target_id\` and \`tab_id\`. Keep them; work only in that window.
@@ -628,9 +631,10 @@ or when you need to click and your Playwright tab has no window of its own:
    password manager's save or fill offer. \`call\` refuses both (exit 4):
    tell the person, or use the sign-in route below.
 4. Run \`${b} computer browser close\` when done (\`done\` and
-   \`lease release\` also do it). If it says the window stayed open, tell
-   the person. Pass \`--person-window\` only when the person asked you to
-   work in a window they opened.
+   \`lease release\` also do it). If it says the window stayed open, or
+   that the browser still says it is controlled, tell the person. Pass
+   \`--person-window\` only when the person asked you to work in a window
+   they opened.
 
 The browser tools never sign in. A sign-in page goes through "Signing in for
 the person" below.

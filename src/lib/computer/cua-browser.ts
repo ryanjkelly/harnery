@@ -571,6 +571,72 @@ export function tabCountScript(window: WindowRef): string {
   );
 }
 
+/** The browser's "Allow remote debugging?" prompt and its automation notice, as English builds name them. */
+const DEBUGGING_PROMPT = "Allow remote debugging?";
+const AUTOMATION_NOTICE = " is being controlled by automated test software";
+
+/**
+ * PowerShell that cleans up after a debugging client has gone (ADR 0300).
+ *
+ * A browser that asks before each connection counts one when the person presses
+ * Allow, even if the client has already left. That count never returns to zero,
+ * so the automation notice stays in every window until the browser restarts.
+ * This cancels each prompt that no client waits for, then says whether the
+ * notice is still showing. Prints `cancelled=<n> notice=<True|False>`, or
+ * `busy` without touching anything when a client holds a connection to the
+ * process's debugging port, because the prompt may then be that client's.
+ */
+export function settleDebuggingScript(processId: number): string {
+  const pid = requirePositiveInteger("pid", processId);
+  return (
+    "Add-Type -Namespace H -Name D -ReferencedAssemblies Accessibility " +
+    "-UsingNamespace System.Text,System.Collections.Generic,Accessibility -MemberDefinition '" +
+    [
+      "public delegate bool EachWindow(IntPtr h, IntPtr l);",
+      '[DllImport("user32.dll")] static extern bool EnumWindows(EachWindow f, IntPtr l);',
+      '[DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);',
+      '[DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);',
+      '[DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid g, [MarshalAs(UnmanagedType.Interface)] out object o);',
+      '[DllImport("oleacc.dll")] static extern int AccessibleChildren(IAccessible a, int s, int n, [Out] object[] c, out int got);',
+      "static int Role(IAccessible a) { try { return Convert.ToInt32(a.get_accRole(0)); } catch { return 0; } }",
+      'static string Name(IAccessible a) { try { return a.get_accName(0) ?? ""; } catch { return ""; } }',
+      "static List<IntPtr> Windows(uint pid) { var r = new List<IntPtr>(); EnumWindows((h, l) => { uint p; " +
+        "GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) r.Add(h); return true; }, IntPtr.Zero); return r; }",
+      "static IAccessible Root(IntPtr h) { object o; " +
+        'var g = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71"); ' +
+        "return AccessibleObjectFromWindow(h, 0, ref g, out o) >= 0 ? o as IAccessible : null; }",
+      // The first descendant `want` accepts. 15 is a page, whose own content is never read.
+      "static IAccessible Find(IAccessible a, Func<IAccessible, bool> want, int depth) { int n = 0, got; " +
+        "try { n = a.accChildCount; } catch { return null; } if (n <= 0 || depth > 25) return null; " +
+        "var c = new object[n]; if (AccessibleChildren(a, 0, n, c, out got) < 0) return null; " +
+        "for (int i = 0; i < got; i++) { var k = c[i] as IAccessible; if (k == null) continue; if (want(k)) return k; " +
+        "if (Role(k) == 15) continue; var f = Find(k, want, depth + 1); if (f != null) return f; } return null; }",
+      // 43 is a button.
+      "public static bool Cancel(uint pid) { foreach (var h in Windows(pid)) { var root = Root(h); if (root == null) continue; " +
+        `Func<IAccessible, bool> prompt = k => Name(k) == "${DEBUGGING_PROMPT}" && k.accChildCount > 0; ` +
+        "var d = prompt(root) ? root : Find(root, prompt, 0); if (d == null) continue; " +
+        'var b = Find(d, k => Role(k) == 43 && Name(k) == "Cancel", 0); if (b == null) continue; ' +
+        "b.accDoDefaultAction(0); return true; } return false; }",
+      "public static bool Notice(uint pid) { foreach (var h in Windows(pid)) { var root = Root(h); if (root == null) continue; " +
+        `if (Find(root, k => Name(k).EndsWith("${AUTOMATION_NOTICE}"), 0) != null) return true; } return false; }`,
+    ].join(" ") +
+    `'; $t=@(Get-NetTCPConnection -OwningProcess ${pid} -ErrorAction SilentlyContinue); ` +
+    "$ports=@($t | Where-Object { $_.State -eq 'Listen' } | ForEach-Object { $_.LocalPort }); " +
+    "if (@($t | Where-Object { $_.State -eq 'Established' -and $ports -contains $_.LocalPort }).Count -gt 0) { 'busy' } else { " +
+    // Prompts queue, so the next one shows once this one is gone.
+    `$n=0; while ($n -lt 20 -and [H.D]::Cancel(${pid})) { $n++; Start-Sleep -Milliseconds 400 }; ` +
+    // The notice of a connection that just closed takes a moment to leave.
+    `for ($i=0; $i -lt 6; $i++) { $k=[H.D]::Notice(${pid}); if (-not $k) { break }; Start-Sleep -Milliseconds 400 }; ` +
+    '"cancelled=$n notice=$k" }'
+  );
+}
+
+/** What `settleDebuggingScript` printed, or undefined when it changed and learned nothing. */
+export function parseSettled(stdout: string): { cancelled: number; notice: boolean } | undefined {
+  const m = /^cancelled=(\d+) notice=(True|False)$/m.exec(stdout.trim());
+  return m ? { cancelled: Number(m[1]), notice: m[2] === "True" } : undefined;
+}
+
 /** PowerShell that prints the handle of the window in front. */
 export const FRONT_WINDOW_SCRIPT =
   "Add-Type -Namespace H -Name F -MemberDefinition '" +

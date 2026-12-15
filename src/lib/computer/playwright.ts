@@ -1090,6 +1090,14 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
     }
   }
 
+  function worksWithoutDebuggingPort(host: HostInfo): boolean {
+    try {
+      return extensionProfiles(host).some((profile) => profile.token);
+    } catch {
+      return false;
+    }
+  }
+
   function tabToShow(tool: string, stdout: string, firstTab: boolean): number | undefined {
     if (tool === "browser_tabs") return parseCurrentTab(stdout) ?? (firstTab ? 0 : undefined);
     if (firstTab) return 0;
@@ -1242,6 +1250,7 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
     callTimeoutMs: CALL_TIMEOUT_MS + 10_000,
     takesForeground,
     opensFirstTab,
+    worksWithoutDebuggingPort,
     tabToShow,
     mayOpenTab,
     attachesPersonBrowser: () => true,

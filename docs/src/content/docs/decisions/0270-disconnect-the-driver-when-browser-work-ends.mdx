@@ -3,7 +3,7 @@ title: "0270: Disconnect the driver when browser work ends"
 description: "ADR: when the last agent's browser work is cleared, `computer browser close`, `computer done` and `computer lease release` stop the driver's daemon so it drops its connection to the person's browser, because the browser shows its automation notice for as long as that connection lasts."
 ---
 
-**Status:** accepted (2026-11-21); amends [ADR 0250](/decisions/0250-keep-agents-in-their-own-browser-window/), which ended the agent's sessions and closed its windows but left the driver connected · **Scope:** product tier (`commands/computer`, `lib/computer`)
+**Status:** accepted (2026-11-21); amended by [ADR 0300](/decisions/0300-cancel-abandoned-debugging-prompts/), which also cancels the prompts the driver leaves behind; amends [ADR 0250](/decisions/0250-keep-agents-in-their-own-browser-window/), which ended the agent's sessions and closed its windows but left the driver connected · **Scope:** product tier (`commands/computer`, `lib/computer`)
 
 ## Context
 

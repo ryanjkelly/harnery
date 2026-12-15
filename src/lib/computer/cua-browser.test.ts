@@ -8,10 +8,12 @@ import {
   defaultBrowserPattern,
   newWindowScript,
   PASSWORD_OFFER_PATTERN,
+  parseSettled,
   parseWindowList,
   pickBrowser,
   pickFrontBrowser,
   SENSITIVE_FIELD_PATTERN,
+  settleDebuggingScript,
   showTabScript,
   tabCountScript,
   windowFrameArgs,
@@ -423,6 +425,26 @@ describe("newWindowScript", () => {
     );
     expect(newWindowScript("C:\\chrome.exe", "about:blank")).not.toContain("profile-directory");
     expect(() => newWindowScript("x", "about:blank", 'a" --evil')).toThrow("profile directory");
+  });
+});
+
+describe("settling a browser's debugging prompts", () => {
+  test("cancels only while no client holds a connection to the debugging port", () => {
+    const script = settleDebuggingScript(7);
+    expect(script).toContain("Get-NetTCPConnection -OwningProcess 7");
+    expect(script.indexOf("'busy'")).toBeLessThan(script.indexOf("[H.D]::Cancel(7)"));
+    expect(script).toContain('Name(k) == "Cancel"');
+    expect(script).not.toContain('"Allow"');
+    const source = /-MemberDefinition '([^']*)'; /.exec(script)?.[1] ?? "";
+    expect(source).toContain("public static bool Notice(uint pid)");
+    expect(() => settleDebuggingScript(0)).toThrow("pid");
+  });
+
+  test("reads what the script printed, and nothing from a busy browser", () => {
+    expect(parseSettled("cancelled=2 notice=False\r\n")).toEqual({ cancelled: 2, notice: false });
+    expect(parseSettled("cancelled=0 notice=True")).toEqual({ cancelled: 0, notice: true });
+    expect(parseSettled("busy")).toBeUndefined();
+    expect(parseSettled("")).toBeUndefined();
   });
 });
 

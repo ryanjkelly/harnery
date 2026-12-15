@@ -70,6 +70,8 @@ export interface BrowserGuard {
    * connection lasts (ADR 0270).
    */
   idleAttach(): boolean;
+  /** The browser processes the driver is recorded as attached to. */
+  attachedPids(): number[];
   /** Forget the recorded attachments, after the driver was disconnected. */
   forgetAttach(): void;
 }
@@ -455,9 +457,16 @@ export function createBrowserGuard(options: { dir: string; now?: () => number })
 
     idleAttach() {
       const store = load();
+      // A window that only holds an extension driver's tabs does not use this connection.
       return (
-        store.attached_pids.length > 0 && store.windows.length === 0 && store.targets.length === 0
+        store.attached_pids.length > 0 &&
+        store.windows.every((w) => w.holds_tabs) &&
+        store.targets.length === 0
       );
+    },
+
+    attachedPids() {
+      return load().attached_pids.map((a) => a.pid);
     },
 
     forgetAttach() {

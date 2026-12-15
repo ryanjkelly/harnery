@@ -1186,6 +1186,9 @@ export function createComputerCommand(
                 : `${driver.id}: daemon stopped.`,
           );
           if (status.running || status.unanswered) deps.emit.setExitCode(1);
+          else if (!heldByOther && driver.settleDebugging)
+            for (const pid of browserGuardFor(deps, host).attachedPids())
+              lines.push(...settleDebugging(driver, host, pid));
         }
         emitLine(deps.emit, lines.length ? lines.join("\n") : "No driver is installed.");
       }),
@@ -1507,6 +1510,10 @@ export function createComputerCommand(
       "The browser process to open the window in (default: the front-most supported browser).",
     )
     .option(DRIVER_OPTION, driverHelp("to use (default: the project's default driver)"))
+    .option(
+      "--debugging-port",
+      "Attach through the browser's debugging port although the extension driver works here; the browser may stop the person to ask.",
+    )
     .option("--json", "Emit the ids as JSON.")
     .action(
       guarded(
@@ -1514,7 +1521,12 @@ export function createComputerCommand(
         async (
           deps,
           url: string | undefined,
-          opts: { browserPid?: string; driver?: string; json?: boolean },
+          opts: {
+            browserPid?: string;
+            driver?: string;
+            debuggingPort?: boolean;
+            json?: boolean;
+          },
         ) => {
           const config = requireEnabled(deps);
           const host = requireSupported(deps.host());
@@ -1540,6 +1552,15 @@ export function createComputerCommand(
               `Browser attach is ${describeBrowserAttach(config, deps.binName)}, so no window was opened in the person's running browser.`,
               EXIT_APPROVAL_REQUIRED,
               "Nothing was sent. Work in the browser window through the accessibility route instead (get_window_state or agent-desktop refs), or ask the person whether to turn browser attach on.",
+            );
+          }
+          const quieter = opts.debuggingPort ? undefined : quietBrowserDriver(deps, host, driver);
+          if (quieter) {
+            throw new ComputerError(
+              "browser_open_asks_person",
+              `The ${quieter.id} driver works in this browser without its debugging port, so no window was opened. This command attaches through the port, and the browser can stop the person to ask each time.`,
+              1,
+              `Use \`${deps.binName} computer call --driver ${quieter.id} browser_navigate '{"url": "..."}'\`; it opens a window of your own. Add --debugging-port only for work that driver cannot do.`,
             );
           }
           const session = owner.label;
@@ -1617,6 +1638,8 @@ export function createComputerCommand(
                 ? `The browser did not attach. Window ${win.window_id} (pid ${win.pid}) is still open; tell the person.\n`
                 : `The browser did not attach, so the window opened for it was closed again.\n`,
             );
+            const disconnected = disconnectIdleBrowser(deps, host, win.pid);
+            if (disconnected) deps.writeStderr(`${disconnected}\n`);
             deps.emit.setExitCode(1);
           };
           const prepared = send("browser_prepare", {
@@ -2742,34 +2765,82 @@ function describeCleanup(cleanup: BrowserCleanup | null): string[] {
  * work left (ADR 0270). The driver keeps its connection after its last
  * session ends and has no call that drops it, so the daemon is stopped; the
  * next call starts it again. Left alone while another agent holds the desktop,
- * since a call of theirs may be using the daemon. Best effort: never throws.
- * Returns the line to report, or null when nothing was done.
+ * since a call of theirs may be using the daemon. `attempted` is a browser an
+ * attach just failed on: its request may still be open, and nothing records it.
+ * Then the prompts nobody waits for any more are cancelled (ADR 0300). Best
+ * effort: never throws. Returns the line to report, or null when nothing was
+ * done.
  */
-function disconnectIdleBrowser(deps: ComputerDeps, host: HostInfo): string | null {
+function disconnectIdleBrowser(
+  deps: ComputerDeps,
+  host: HostInfo,
+  attempted?: number,
+): string | null {
   try {
     if (host.kind === "unsupported" || !host.desktopStateDir) return null;
     const driver = browserDriver(deps);
     if (!driver?.hasDaemon || !driver.installedExecutable(host)) return null;
     const supported = host as SupportedHost;
     const guard = browserGuardFor(deps, supported);
-    if (!guard.idleAttach()) return null;
+    const attached = guard.attachedPids();
+    const idle =
+      attached.length > 0
+        ? guard.idleAttach()
+        : attempted !== undefined && guard.list().every((w) => w.holds_tabs);
+    if (!idle) return null;
     const holder = deps.lease.read(leaseOptions(deps, supported));
     if (holder && holder.owner_id !== deps.owner().id) return null;
     const daemonStatus = driver.daemonStatus(host);
     if (daemonStatus.unanswered) return null;
-    if (!daemonStatus.running) {
-      guard.forgetAttach();
-      return null;
-    }
-    const stopped = driver.stopDaemon(host);
-    if (stopped.running) {
-      return `Could not disconnect ${driver.id} from the browser${stopped.detail ? `: ${stopped.detail}` : "."} The browser may keep showing its automation notice; \`${deps.binName} computer down\` stops the driver.`;
+    const lines: string[] = [];
+    if (daemonStatus.running) {
+      const stopped = driver.stopDaemon(host);
+      if (stopped.running) {
+        return `Could not disconnect ${driver.id} from the browser${stopped.detail ? `: ${stopped.detail}` : "."} The browser may keep showing its automation notice; \`${deps.binName} computer down\` stops the driver.`;
+      }
+      lines.push(`Disconnected ${driver.id} from the browser.`);
     }
     guard.forgetAttach();
-    return `Disconnected ${driver.id} from the browser.`;
+    const pids = new Set([...attached, ...(attempted !== undefined ? [attempted] : [])]);
+    for (const pid of pids) lines.push(...settleDebugging(driver, host, pid));
+    return lines.length > 0 ? lines.join("\n") : null;
   } catch {
     return null;
   }
+}
+
+/** Cancel the prompts a departed driver left in one browser, and say what is still showing. */
+function settleDebugging(driver: DesktopDriver, host: HostInfo, pid: number): string[] {
+  const settled = driver.settleDebugging?.(host, pid);
+  if (!settled) return [];
+  const { cancelled, notice } = settled;
+  return [
+    ...(cancelled > 0
+      ? [
+          `Cancelled ${cancelled} "Allow remote debugging?" ${cancelled === 1 ? "prompt" : "prompts"} that nothing was waiting for.`,
+        ]
+      : []),
+    ...(notice
+      ? [
+          'The browser still says it is controlled by automated test software, but nothing is connected: a prompt was approved after its program had left. To clear it, open chrome://inspect/#remote-debugging in a window of your own and turn "Allow remote debugging for this browser instance" off and on again.',
+        ]
+      : []),
+  ];
+}
+
+/**
+ * The driver that can do browser work here without the browser's debugging
+ * port, when one is set up. Opening a window through the port makes the browser
+ * ask the person each time, so that route needs a reason (ADR 0300).
+ */
+function quietBrowserDriver(
+  deps: ComputerDeps,
+  host: HostInfo,
+  chosen: DesktopDriver,
+): DesktopDriver | undefined {
+  return deps.drivers.find(
+    (d) => d.id !== chosen.id && d.installedExecutable(host) && d.worksWithoutDebuggingPort?.(host),
+  );
 }
 
 /** The target and tab a bind (get_browser_state) returned, read leniently. */

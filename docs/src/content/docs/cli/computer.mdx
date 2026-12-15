@@ -504,8 +504,15 @@ Decision records:
 ```bash
 harn computer browser open https://example.com
 harn computer browser open --browser-pid 4120 --json
+harn computer browser open --debugging-port https://example.com
 harn computer browser close
 ```
+
+This route attaches through the browser's debugging port, and Chrome can stop
+the person with "Allow remote debugging?" on each attach. When the Playwright
+driver works in this browser, `browser open` therefore refuses and names that
+driver. `--debugging-port` runs it anyway, for work the Playwright driver
+cannot do ([ADR 0300](/decisions/0300-cancel-abandoned-debugging-prompts/)).
 
 `browser open [url]` needs [browser attach](#browser-attach) on. It waits for
 a quiet keyboard and mouse, opens a new window in the person's default
@@ -538,7 +545,13 @@ shows its automation notice for as long as a debugging client is connected.
 The driver has no call that drops the connection, so its daemon is stopped;
 the next `call` starts it again. The daemon is left running while another
 agent has browser work recorded or holds the desktop. With `--json`,
-`browser close` reports this as `disconnected`.
+`browser close` reports this as `disconnected`. A failed `browser open`
+disconnects the same way.
+
+On Windows, also from WSL, the command then cancels each "Allow remote
+debugging?" prompt whose program has left. Approving one later would make the
+browser show its automation notice until it restarts. If the notice is
+already stuck that way, the command says how to clear it.
 
 ## computer displays
 
