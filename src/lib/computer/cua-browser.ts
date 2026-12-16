@@ -580,7 +580,8 @@ const AUTOMATION_NOTICE = " is being controlled by automated test software";
  *
  * A browser that asks before each connection counts one when the person presses
  * Allow, even if the client has already left. That count never returns to zero,
- * so the automation notice stays in every window until the browser restarts.
+ * so the automation notice stays in every window until the browser restarts or
+ * its remote debugging setting is turned off and on.
  * This cancels each prompt that no client waits for, then says whether the
  * notice is still showing. Prints `cancelled=<n> notice=<True|False>`, or
  * `busy` without touching anything when a client holds a connection to the
