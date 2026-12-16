@@ -530,12 +530,14 @@ export interface PressureWaitOptions {
 export async function waitForMemoryPressure(options: PressureWaitOptions): Promise<number> {
   const read = options.read ?? memoryPressureFullAvg10;
   const pollMs = options.pollMs ?? 5_000;
-  const started = Date.now();
+  // Not Date.now(): a host that resets its clock mid-wait would end it early.
+  const started = performance.now();
+  const elapsedMs = () => Math.round(performance.now() - started);
   let announced = false;
   while (true) {
     const pressure = read();
-    if (pressure === undefined || pressure <= options.threshold) return Date.now() - started;
-    const waitedMs = Date.now() - started;
+    if (pressure === undefined || pressure <= options.threshold) return elapsedMs();
+    const waitedMs = elapsedMs();
     if (waitedMs + pollMs > options.maxWaitMs) {
       options.onWait?.({ pressure, waitedMs, gaveUp: true });
       return waitedMs;

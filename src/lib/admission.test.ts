@@ -427,6 +427,31 @@ describe("waitForMemoryPressure", () => {
     expect(events).toEqual([false]);
   });
 
+  test("keeps waiting when the system clock jumps forward", async () => {
+    const readings = [90, 90, 10];
+    const events: boolean[] = [];
+    const realNow = Date.now;
+    let jumpMs = 0;
+    Date.now = () => {
+      jumpMs += 60_000;
+      return realNow() + jumpMs;
+    };
+    try {
+      const waited = await waitForMemoryPressure({
+        threshold: 40,
+        maxWaitMs: 30_000,
+        pollMs: 20,
+        read: () => readings.shift(),
+        onWait: (event) => events.push(event.gaveUp),
+      });
+      expect(waited).toBeLessThan(30_000);
+    } finally {
+      Date.now = realNow;
+    }
+    expect(events).toEqual([false]);
+    expect(readings).toEqual([]);
+  });
+
   test("gives up after maxWaitMs and lets the caller start", async () => {
     const events: boolean[] = [];
     const waited = await waitForMemoryPressure({
