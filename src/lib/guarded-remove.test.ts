@@ -322,7 +322,9 @@ test("--allow-protected refuses a path reached through a symlink", () => {
 });
 
 function git(args: string[]) {
-  const result = spawnSync("git", args, {
+  // Commit and fetch start a detached maintenance job. It can touch the clone
+  // while the guard inspects it, which the guard rightly refuses.
+  const result = spawnSync("git", ["-c", "maintenance.auto=false", ...args], {
     encoding: "utf8",
     env: {
       ...process.env,
