@@ -15,6 +15,7 @@
 import { allowlistMatches, compileAllowlist } from "./allowlist.ts";
 import { renderTunnelErrorPage } from "./error-page";
 import { applyUpstreamHeaders } from "./forward-headers";
+import { fetchLeases, leaseMatcher } from "./leases.ts";
 import { ALLOW_PATHS_ENV, isPathAllowed, parseAllowPathsEnv } from "./path-scope.ts";
 
 // `--port`/`--name` are also passed on argv (not just env) so the gate's port
@@ -35,6 +36,18 @@ const VHOST = process.env.HARNERY_TUNNEL_VHOST ?? "localhost";
 const PORT = Number(process.env.HARNERY_TUNNEL_PORT ?? argvFlag("--port") ?? "9001");
 const ACCESS = process.env.HARNERY_TUNNEL_ACCESS ?? "cloudflare-allowlist";
 const ALLOW_PATHS = parseAllowPathsEnv(process.env[ALLOW_PATHS_ENV]);
+const command = process.env.HARNERY_TUNNEL_ALLOW_COMMAND;
+const leased =
+  command && ACCESS === "cloudflare-allowlist"
+    ? leaseMatcher(
+        () => fetchLeases(command),
+        Date.now,
+        () => {
+          // lint-ok-emission: detached worker, see file note above
+          console.warn("Temporary IP lookup failed. Only configured addresses can connect.");
+        },
+      )
+    : null;
 const NAME = argvFlag("--name") ?? "default";
 
 const UPSTREAM_HTTP = `http://${TARGET}`;
@@ -78,7 +91,10 @@ const server = Bun.serve<WsData, never>({
     const url = new URL(req.url);
     if (ACCESS === "cloudflare-allowlist") {
       const ip = req.headers.get("cf-connecting-ip") ?? "";
-      if (!allowlistMatches(ALLOW, ip)) {
+      if (
+        !allowlistMatches(ALLOW, ip) &&
+        !(leased && isPathAllowed(url.pathname, ALLOW_PATHS) && (await leased(ip)))
+      ) {
         const details = requestDetails(req, url);
         // Log denials so operators can whitelist a phone/laptop that just
         // hit 403 without asking the human to dig up their public IP.

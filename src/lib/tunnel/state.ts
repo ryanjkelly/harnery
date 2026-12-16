@@ -105,6 +105,8 @@ export interface TunnelState {
   provider: TunnelProvider;
   url: string;
   gate_pid: number;
+  /** Whether this worker can refresh temporary host-supplied addresses. */
+  dynamic_allow?: boolean;
   /** Present for Cloudflare quick tunnels; absent for Tailscale Serve/Funnel. */
   cloudflared_pid?: number;
   /** Optional provider-side process when a provider owns one. */

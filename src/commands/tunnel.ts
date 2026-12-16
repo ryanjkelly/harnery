@@ -597,6 +597,10 @@ function spawnGate(o: GateSpawnOpts, launch: GateLaunch): ChildProcess {
     env: {
       ...process.env,
       HARNERY_TUNNEL_ALLOW: o.allowedIps.join(","),
+      HARNERY_TUNNEL_ALLOW_COMMAND:
+        o.provider === "cloudflare" && context?.tunnelAllowCommand?.length
+          ? JSON.stringify(context.tunnelAllowCommand)
+          : "",
       HARNERY_TUNNEL_ACCESS:
         o.provider === "cloudflare" ? "cloudflare-allowlist" : "trusted-local-proxy",
       HARNERY_TUNNEL_TARGET: o.target,
@@ -664,7 +668,11 @@ async function up(opts: UpOpts): Promise<void> {
   if (sweepStrays(gatePort, new Set())) await sleep(500);
 
   const cfg = readConfig();
-  if (provider === "cloudflare" && cfg.allowed_ips.length === 0) {
+  if (
+    provider === "cloudflare" &&
+    cfg.allowed_ips.length === 0 &&
+    !context?.tunnelAllowCommand?.length
+  ) {
     emit.error({
       code: "tunnel_allowlist_empty",
       message: `Allowlist is empty; refusing to start. Add an IP first: ${resolveBinName()} tunnel allow add <ip> (or --current)`,
@@ -789,6 +797,7 @@ async function up(opts: UpOpts): Promise<void> {
     provider,
     url,
     gate_pid: gateProc.pid!,
+    dynamic_allow: provider === "cloudflare" && !!context?.tunnelAllowCommand?.length,
     cloudflared_pid: cloudflaredPid,
     started_at: new Date().toISOString(),
     target,
@@ -1026,8 +1035,13 @@ export async function reloadOne(state: TunnelState): Promise<{ ok: boolean; mess
     };
   }
 
-  writeState({ ...state, gate_pid: pid });
-  recordTunnelServer({ ...state, gate_pid: pid });
+  const updated = {
+    ...state,
+    gate_pid: pid,
+    dynamic_allow: state.provider === "cloudflare" && !!context?.tunnelAllowCommand?.length,
+  };
+  writeState(updated);
+  recordTunnelServer(updated);
   const allowNote =
     state.provider === "cloudflare" ? ` Allowlist: ${cfg.allowed_ips.length} IP(s).` : "";
   return { ok: true, message: `[${name}] gate reloaded, URL unchanged: ${state.url}.${allowNote}` };
@@ -1108,6 +1122,7 @@ function statusDetail(state: TunnelState): void {
   emit.text(`  Gate port:   ${state.gate_port}\n`);
   if (state.provider === "cloudflare") {
     emit.text(`  Allowed IPs: ${cfg.allowed_ips.join(", ")}\n`);
+    if (state.dynamic_allow) emit.text("  Temporary IPs: checked on demand\n");
   } else {
     emit.text(`  TS path:     ${state.tailscale_path ?? "/"}\n`);
   }

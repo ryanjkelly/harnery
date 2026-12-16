@@ -1,0 +1,24 @@
+---
+title: "ADR 0301: Temporary addresses for tunnel gates"
+description: "How a host supplies short-lived additional addresses without changing a tunnel's saved configuration."
+sidebar:
+  order: 301
+---
+
+**Date:** 2026-12-16
+
+**Status:** Accepted
+
+## Context
+
+A host may know which networks its users recently signed in from. Writing those addresses into the permanent allowlist loses the expiry time. Reloading the gate on each change also interrupts ongoing requests.
+
+## Decision
+
+An embedding application can supply a trusted executable and fixed arguments through `tunnelAllowCommand`. No request data enters the command line or standard input. The worker asks for exact addresses only when a request inside the shared paths misses the configured list. One lookup serves concurrent requests. The host decides which addresses qualify and when they expire.
+
+Each gate keeps the result in memory for at most one minute. The deadline for each address still applies during that minute. An invalid response or a failed command clears the temporary list and delays the next attempt for 15 seconds. One malformed entry or address range invalidates the whole response. Configured addresses keep working independently.
+
+## Alternatives
+
+A timer running on every host would keep polling even when no one visits. A lookup for every unknown address would let outside traffic control the rate of queries. Passing code through a saved tunnel configuration would give a data file authority to execute programs. Only the embedding application selects a command.

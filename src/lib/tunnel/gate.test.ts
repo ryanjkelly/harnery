@@ -40,6 +40,7 @@ async function startGate(
   upstreamPort: number,
   allowPaths: string,
   allow: string = CLIENT_IP,
+  command?: string[],
 ): Promise<Gate> {
   const port = await freePort();
   const proc = spawn("bun", ["run", join(import.meta.dir, "gate.ts"), "--port", String(port)], {
@@ -47,6 +48,7 @@ async function startGate(
       ...process.env,
       HARNERY_TUNNEL_ACCESS: "cloudflare-allowlist",
       HARNERY_TUNNEL_ALLOW: allow,
+      HARNERY_TUNNEL_ALLOW_COMMAND: JSON.stringify(command),
       HARNERY_TUNNEL_TARGET: `127.0.0.1:${upstreamPort}`,
       HARNERY_TUNNEL_VHOST: `localhost:${upstreamPort}`,
       HARNERY_TUNNEL_PORT: String(port),
@@ -186,4 +188,26 @@ describe("tunnel gate allowlist ranges", () => {
     expect(await status(null)).toBe(403);
     expect(await status("not-an-ip")).toBe(403);
   });
+});
+
+test("a temporary grant works only on shared paths and coexists with static entries", async () => {
+  const upstream = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("ok") });
+  const cmd = [
+    process.execPath,
+    "-e",
+    'console.log(JSON.stringify([{ ip:"203.0.113.9",expiresAt: Date.now()+30000 }]))',
+  ];
+  const gate = await startGate(upstream.port!, "/shared", CLIENT_IP, cmd);
+  try {
+    const get = async (ip: string, path: string) =>
+      (await fetch(`http://127.0.0.1:${gate.port}${path}`, { headers: { "cf-connecting-ip": ip } }))
+        .status;
+    expect(await get(CLIENT_IP, "/shared")).toBe(200);
+    expect(await get("203.0.113.9", "/shared")).toBe(200);
+    expect(await get("203.0.113.9", "/private")).toBe(403);
+    expect(await get("203.0.113.10", "/shared")).toBe(403);
+  } finally {
+    gate.proc.kill();
+    upstream.stop(true);
+  }
 });

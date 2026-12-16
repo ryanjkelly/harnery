@@ -225,6 +225,8 @@ export interface HarneryProgramContext {
    * default (`localhost`).
    */
   tunnelDefaultVhost?: string | (() => string | null | undefined);
+  /** Trusted argv returning a JSON array of {ip, expiresAt} leases (milliseconds since epoch). */
+  tunnelAllowCommand?: readonly string[];
 }
 
 /**

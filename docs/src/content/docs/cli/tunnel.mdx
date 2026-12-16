@@ -73,6 +73,12 @@ Entries are normalized when added, so `2601:DB8:0:0::1` and `2601:db8::1` are on
 
 Each gate reads the allowlist once, when it starts, so editing the config alone changes nothing for a tunnel that is already running.
 
+### Temporary addresses from a host application
+
+A CLI embedding Harnery can set `context.tunnelAllowCommand` to an executable and fixed arguments. The command prints a JSON array of up to 512 objects with an exact `ip` and an `expiresAt` timestamp in milliseconds since the Unix epoch. It must finish within 12 seconds and keep its output under 64 KiB. A gate with a provider can start with an empty static list.
+
+Cloudflare gates check the command on demand for requests inside the shared paths that miss the configured list. The gate remembers the answer for at most 60 seconds and honors earlier expiry times. On failure it drops temporary access and waits 15 seconds before retrying. The static list and Tailscale behavior stay unchanged. See [ADR 0301](/decisions/0301-temporary-tunnel-addresses/).
+
 ### `allow add --current`
 
 `--current` asks Cloudflare which public addresses this machine reaches it from (`https://1.1.1.1/cdn-cgi/trace` over IPv4 and `https://[2606:4700:4700::1111]/cdn-cgi/trace` over IPv6, the same address the gate later sees in `CF-Connecting-IP`). It allows the IPv4 address as a /32 and the IPv6 address as its /64, then reloads every live Cloudflare gate so the public URLs stay the same.
