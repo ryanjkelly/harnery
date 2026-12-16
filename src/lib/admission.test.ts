@@ -263,8 +263,9 @@ describe("admission history", () => {
   test("a dead holder pruned by a peer is recorded once as abandoned", async () => {
     const dir = fixture();
     const pid = spawnReapedChild().pid as number;
-    const created = new Date(Date.now() - 5_000).toISOString();
-    const acquired = new Date(Date.now() - 4_000).toISOString();
+    const now = Date.now();
+    const created = new Date(now - 5_000).toISOString();
+    const acquired = new Date(now - 4_000).toISOString();
     seedEntry(dir, "held", {
       pid,
       label: "killed",
