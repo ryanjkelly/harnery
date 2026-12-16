@@ -1,0 +1,36 @@
+---
+title: "0290: Scheduled write-capable workers and ordered account failover"
+description: "ADR: Amend ADR 0272 so Harnery scheduled jobs can opt into full-access worker runs with strict ordered account failover, configurable turn caps, per-job catch-up windows, and per-job execution leases while keeping read-only judges as the default."
+---
+
+**Status:** accepted (2026-12-16); amends [ADR 0272](/decisions/0272-scheduler-with-an-opt-in-timer/) · **Scope:** product tier (`core/run/child-env`, `core/run/spawn-claude`, `core/run/spawn-codex`, `core/schedule/{accounts,describe-work,job-types,launch,report,tick,types,readers/harnery}`)
+
+## Context
+
+[ADR 0272](/decisions/0272-scheduler-with-an-opt-in-timer/) limited scheduled agents to read-only judges running inside an OS sandbox. That rule fits routine checks, but it prevents a scheduled job from fixing a recurring operational error, running tests, and committing a patch on a clock.
+
+Three practical gaps showed up when wiring a scheduled remediation worker on top of `core/schedule`:
+
+1. `claudeCodeSpawner` ignored `req.childEnv`, so the billing probe could inspect one environment while the Claude CLI launched with another.
+2. Scheduled jobs had no way to name an ordered list of subscription accounts (for example, an organization seat first and a personal fallback seat second) without hardcoding personal directory paths inside tracked `.harnery/schedules.jsonc`.
+3. A long write-capable worker needs a higher turn cap than 25, a shorter missed-run catch-up window than seven days so a waking machine does not run morning repairs in the afternoon, and a guard against starving read-only checks or overlapping a manual run.
+
+## Decision
+
+1. **Read-only stays the default; full access is an explicit opt-in.** A job's `agent.access` field accepts `"read-only"` (default) or `"full"`. Existing jobs keep their exact enrollment hash. Setting `access: "full"` requires an adapter with a declared full-access rendering ([ADR 0192](/decisions/0192-worker-full-access/)), runs under subscription-only billing with all API-key variables scrubbed, and pins `access` in the enrollment hash so a pulled edit cannot grant write access without re-enrollment on that machine.
+2. **Fix child-environment forwarding in both spawners.** `claudeCodeSpawner` now honors `req.childEnv`, and both `claudeCodeSpawner` and `codexSpawner` accept `envSource` and `extraEnv` so the exact environment probed for billing is the environment the child receives.
+3. **Ordered local account failover without committed paths.** `agent.accounts` accepts an ordered list of account labels (such as email addresses). At run time, Harnery resolves each label through `lib/usage-route` and `lib/usage/limit-hits` in exact declared order without re-sorting by remaining quota. The launcher skips signed-out, billing-refused, or exhausted accounts and fails over to the next account only on usage-limit, sign-in, or upstream service failures. Timeouts and ordinary task failures stop immediately rather than burning a second seat. Every attempt is recorded in `run.json` and `report.md`.
+4. **Configurable turn cap and per-job catch-up window.** `agent.max_turns` (1 to 500, default 25) and `job.catch_up_minutes` (1 to 10080, default 7 days) are optional job fields pinned in the enrollment hash when set.
+5. **Scheduling fairness and checkout hygiene.** Inside a tick, read-only and gather-only jobs run before `access: "full"` jobs due in the same tick. Each full-access job acquires a per-job execution lease (`job-<id>`) so a manual launch and a timer tick cannot overlap. Before and after a full-access worker runs, Harnery compares `git status --porcelain`; any newly dirtied paths that remain after an `ok` exit raise the run to `attention` and list those paths in the report.
+
+## Alternatives considered
+
+- **Wrapping `claude -p` inside a gather command.** That avoids changing Harnery, but it bypasses enrollment hashing of the model and account list, skips billing probes, and forces every project to rebuild account discovery and limit-hit tracking.
+- **Re-sorting scheduled accounts by remaining room.** `headlessAccounts()` already picks the seat with the most room for interactive helper batches, but operators running scheduled jobs often want a primary organization seat used first and a personal seat reserved strictly for fallback.
+- **Running write-capable workers in isolated Git worktrees.** Multi-submodule repositories push directly from the shared checkout and rely on pathspec commits and peer claims; a full worktree copy adds setup and sync cost without preventing upstream races.
+
+## Consequences
+
+- Projects can schedule both read-only judges and full-access workers through one enrollment, reporting, and health surface.
+- Changing `access`, `accounts`, `max_turns`, or `catch_up_minutes` invalidates the machine's enrollment until an operator enrolls the updated job locally.
+- Headless full-access workers still share the checkout with other sessions, so skills must check active peer claims and commit by exact pathspec.

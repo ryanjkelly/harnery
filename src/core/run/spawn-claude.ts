@@ -72,6 +72,9 @@ export const claudeCodeSpawner: Spawner = async (req: SpawnRequest): Promise<Spa
       ...buildChildEnv(req.runId, {
         subscriptionOnly: req.subscriptionOnly,
         agentId: req.agentId,
+        ...(req.childEnv ? { allowList: req.childEnv } : {}),
+        ...(req.envSource ? { source: req.envSource } : {}),
+        ...(req.extraEnv ? { set: req.extraEnv } : {}),
       }),
       ...claudeMcpLaunch(req.mcp).env,
     },

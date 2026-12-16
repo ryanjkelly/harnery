@@ -406,9 +406,16 @@ export interface SpawnRequest {
    * is the per-spawn opt-in (see `ClaudeMcpMode`). Other adapters ignore it. */
   mcp?: ClaudeMcpMode;
   /** A closed child environment (see `buildChildEnv`). Absent keeps every
-   * spawner's ordinary environment. Only the codex spawner honours it today;
-   * the others ignore it. */
+   * spawner's ordinary environment. Honoured by the codex and claude-code
+   * spawners. */
   childEnv?: ChildEnvAllowList;
+  /** Source environment for the ordinary workflow-child profile when
+   * `childEnv` is absent; defaults to `process.env`. */
+  envSource?: Readonly<Record<string, string | undefined>>;
+  /** Extra variables set on the child env when `childEnv` is absent (for
+   * example an account locator such as `CLAUDE_CONFIG_DIR` or
+   * `HARNERY_SCHEDULE_CHILD`). API-key variables are dropped. */
+  extraEnv?: Readonly<Record<string, string>>;
   /** Only self-contained, read-only Codex judges may omit project instructions. */
   projectDocs?: false;
 }

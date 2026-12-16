@@ -5,6 +5,7 @@ import { delimiter, join } from "node:path";
 import { plantFakeCli } from "../../../tests/helpers/fake-cli.ts";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import { buildAllowListedChildEnv, buildChildEnv, type ChildEnvOpts } from "./child-env.ts";
+import { claudeCodeSpawner } from "./spawn-claude.ts";
 import { codexSpawner } from "./spawn-codex.ts";
 
 const PARENT_VARS: Record<string, string> = {
@@ -197,5 +198,73 @@ describe("codex spawner child environment", () => {
     expect(seen.env.OPENAI_API_KEY).toBe("sk-test");
     expect(seen.env.HARNERY_WORKFLOW_CHILD).toBe("1");
     expect(seen.env.CODEX_CHILD_ENV_TEST).toBeUndefined();
+  }, 30_000);
+});
+
+describe("claudeCodeSpawner honours childEnv and extraEnv", () => {
+  let binDir: string;
+  let savedPath: string | undefined;
+
+  beforeEach(() => {
+    binDir = mkdtempSync(join(tmpdir(), "harnery-claude-env-bin-"));
+    plantFakeCli(
+      binDir,
+      "claude",
+      [
+        "process.stdout.write(JSON.stringify({",
+        "  type: 'result', subtype: 'success', is_error: false,",
+        "  result: JSON.stringify({ env: process.env, argv: process.argv.slice(2) }),",
+        "}));",
+      ].join("\n"),
+    );
+    savedPath = process.env.PATH;
+    process.env.PATH = `${binDir}${delimiter}${savedPath ?? ""}`;
+  });
+
+  afterEach(() => {
+    process.env.PATH = savedPath;
+    removeDir(binDir);
+  });
+
+  test("passes allow-listed childEnv to claude and strips API keys", async () => {
+    const result = await claudeCodeSpawner({
+      prompt: "hi",
+      timeoutMs: 20_000,
+      maxTurns: 1,
+      cwd: tmpdir(),
+      subscriptionOnly: true,
+      childEnv: {
+        names: ["PATH", "HARNERY_CHILD_ENV_TEST_PLAIN"],
+        set: { HARNERY_SCHEDULE_CHILD: "1", CLAUDE_CONFIG_DIR: "/override-claude" },
+      },
+    });
+    expect(result.ok).toBe(true);
+    const seen = JSON.parse(result.text) as { env: Record<string, string> };
+    expect(seen.env.HARNERY_CHILD_ENV_TEST_PLAIN).toBe("plain");
+    expect(seen.env.HARNERY_SCHEDULE_CHILD).toBe("1");
+    expect(seen.env.CLAUDE_CONFIG_DIR).toBe("/override-claude");
+    expect(seen.env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(seen.env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+  }, 30_000);
+
+  test("applies extraEnv and subscriptionOnly on full-access claude launches", async () => {
+    const result = await claudeCodeSpawner({
+      prompt: "hi",
+      timeoutMs: 20_000,
+      maxTurns: 5,
+      cwd: tmpdir(),
+      subscriptionOnly: true,
+      access: "full-access",
+      extraEnv: { HARNERY_SCHEDULE_CHILD: "1", CLAUDE_CONFIG_DIR: "/acct-admin" },
+    });
+    expect(result.ok).toBe(true);
+    const seen = JSON.parse(result.text) as { env: Record<string, string>; argv: string[] };
+    expect(seen.env.CLAUDE_CONFIG_DIR).toBe("/acct-admin");
+    expect(seen.env.HARNERY_SCHEDULE_CHILD).toBe("1");
+    expect(seen.env.HARNERY_WORKFLOW_CHILD).toBe("1");
+    expect(seen.env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(seen.env.CLAUDE_CHILD_ENV_TEST).toBeUndefined();
+    expect(seen.argv).toContain("bypassPermissions");
+    expect(seen.argv).toContain('{"sandbox":{"enabled":false}}');
   }, 30_000);
 });

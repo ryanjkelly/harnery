@@ -615,3 +615,162 @@ test("runs are pruned to the newest twenty after each launch", async () => {
   expect(names).toHaveLength(20);
   expect(names[0]).toBe("20260101T060003000Z");
 });
+
+describe("full-access scheduled workers and ordered account failover", () => {
+  test("launches claude-code with full-access, custom max_turns, and ordered account failover on usage limit", async () => {
+    const c = clock();
+    const seenReqs: SpawnRequest[] = [];
+    const recordedHits: string[] = [];
+    const j = job({
+      id: "fix-logs",
+      title: "Fix logs",
+      agent: {
+        adapter: "claude-code",
+        model: "claude-opus-5-5",
+        effort: "high",
+        access: "full",
+        accounts: ["admin@example.com", "ryan@example.com"],
+        max_turns: 150,
+        prompt: "Run /fix-logs.",
+      },
+    });
+    const { record } = await launchScheduledJob(request(j, T0 + 3_600_000), {
+      now: c.now,
+      env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-ant-should-drop" },
+      dirtyPaths: () => [],
+      resolveAccounts: async () => [
+        {
+          label: "admin@example.com",
+          status: "ready",
+          tool: "claude-code",
+          accountId: "acct-admin",
+          home: "/home/test/.claude_admin",
+          env: { CLAUDE_CONFIG_DIR: "/home/test/.claude_admin" },
+        },
+        {
+          label: "ryan@example.com",
+          status: "ready",
+          tool: "claude-code",
+          accountId: "acct-ryan",
+          home: "/home/test/.claude_ryan",
+          env: { CLAUDE_CONFIG_DIR: "/home/test/.claude_ryan" },
+        },
+      ],
+      probeBilling: (adapter) =>
+        ({
+          adapter,
+          apiKeyPresent: false,
+          login: "present",
+          mode: "subscription",
+        }) as BillingProbe,
+      recordLimitHit: ({ account }) => {
+        recordedHits.push(account.label);
+        return true;
+      },
+      spawnerFor: () => async (req) => {
+        seenReqs.push(req);
+        if (seenReqs.length === 1) {
+          c.advance(5_000);
+          return {
+            ok: false,
+            text: "",
+            durationMs: 5_000,
+            error: "You've hit your limit · resets 5pm",
+          };
+        }
+        c.advance(10_000);
+        return { ok: true, text: "STATUS: ok\nAll alerts handled.", durationMs: 10_000 };
+      },
+    });
+
+    expect(record.result).toBe("ok");
+    expect(record.agent?.access).toBe("full");
+    expect(record.agent?.account).toBe("ryan@example.com");
+    expect(record.agent?.attempts).toEqual([
+      {
+        account: "admin@example.com",
+        status: "failed",
+        reason: "usage limit reached: You've hit your limit · resets 5pm",
+      },
+      { account: "ryan@example.com", status: "succeeded" },
+    ]);
+    expect(recordedHits).toEqual(["admin@example.com"]);
+    expect(seenReqs).toHaveLength(2);
+    expect(seenReqs[0]?.access).toBe("full-access");
+    expect(seenReqs[0]?.filesystemPolicy).toBeUndefined();
+    expect(seenReqs[0]?.maxTurns).toBe(150);
+    expect(seenReqs[0]?.extraEnv?.CLAUDE_CONFIG_DIR).toBe("/home/test/.claude_admin");
+    expect(seenReqs[1]?.extraEnv?.CLAUDE_CONFIG_DIR).toBe("/home/test/.claude_ryan");
+    expect(validateScheduleRunRecord(record).ok).toBe(true);
+  });
+
+  test("does not fail over to the next account on a timeout", async () => {
+    const c = clock();
+    let launches = 0;
+    const j = job({
+      agent: {
+        adapter: "claude-code",
+        access: "full",
+        accounts: ["admin@example.com", "ryan@example.com"],
+        prompt: "Fix it.",
+      },
+    });
+    const { record } = await launchScheduledJob(request(j, T0 + 3_600_000), {
+      now: c.now,
+      dirtyPaths: () => [],
+      resolveAccounts: async () => [
+        {
+          label: "admin@example.com",
+          status: "ready",
+          tool: "claude-code",
+          accountId: "acct-admin",
+          home: "/home/test/.claude_admin",
+          env: { CLAUDE_CONFIG_DIR: "/home/test/.claude_admin" },
+        },
+        {
+          label: "ryan@example.com",
+          status: "ready",
+          tool: "claude-code",
+          accountId: "acct-ryan",
+          home: "/home/test/.claude_ryan",
+          env: { CLAUDE_CONFIG_DIR: "/home/test/.claude_ryan" },
+        },
+      ],
+      probeBilling: (adapter) =>
+        ({ adapter, apiKeyPresent: false, login: "present", mode: "subscription" }) as BillingProbe,
+      spawnerFor: () => async () => {
+        launches += 1;
+        return { ok: false, text: "", durationMs: 60_000, error: "Process timed out" };
+      },
+    });
+    expect(launches).toBe(1);
+    expect(record.result).toBe("failed");
+    expect(record.agent?.attempts).toHaveLength(1);
+  });
+
+  test("raises status to attention when a full-access worker leaves new uncommitted files", async () => {
+    const c = clock();
+    let calls = 0;
+    const j = job({
+      agent: {
+        adapter: "claude-code",
+        access: "full",
+        prompt: "Fix it.",
+      },
+    });
+    const { record } = await launchScheduledJob(request(j, T0 + 600_000), {
+      now: c.now,
+      dirtyPaths: () => {
+        calls += 1;
+        return calls === 1 ? ["preexisting.ts"] : ["preexisting.ts", "forgot-to-commit.ts"];
+      },
+      probeBilling: (adapter) =>
+        ({ adapter, apiKeyPresent: false, login: "present", mode: "subscription" }) as BillingProbe,
+      spawnerFor: () => async () => ({ ok: true, text: "STATUS: ok\nDone.", durationMs: 1000 }),
+    });
+    expect(record.result).toBe("attention");
+    expect(record.agent?.status_line).toBe("attention");
+    const reportPath = join(scheduleRunsDir(root, j.id), "20260101T060000000Z", "report.md");
+    expect(readFileSync(reportPath, "utf8")).toContain("forgot-to-commit.ts");
+  });
+});

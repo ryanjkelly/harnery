@@ -554,3 +554,86 @@ describe("activity throttle and detached start", () => {
     expect(unrefs).toBe(1);
   });
 });
+
+describe("per-job catch_up_minutes and full-access job ordering", () => {
+  test("skips a missed due time older than the job's catch_up_minutes", async () => {
+    const j = job({
+      id: "morning-worker",
+      trigger: { type: "every", minutes: 60 },
+      catch_up_minutes: 30,
+    });
+    setup(j);
+    // Enrolled at 12:00. One due time at 13:00; tick arrives at 13:45 (45 min late > 30 min cap).
+    let launched = 0;
+    const launcher: ScheduleLauncher = async (req) => {
+      launched += 1;
+      return {
+        record: {
+          schema_version: 1,
+          run_id: req.claim.run_id,
+          job_id: req.job.id,
+          scheduled_for: req.claim.scheduled_for,
+          kind: req.claim.kind,
+          started_at: iso(105),
+          finished_at: iso(106),
+          result: "ok",
+          gather: [],
+          agent: null,
+          report_file: "report.md",
+        },
+      };
+    };
+    const res = await runScheduleTick({
+      coordRoot: root,
+      source: "timer",
+      now: at(105),
+      machine: MACHINE,
+      launcher,
+      env: {},
+    });
+    expect(launched).toBe(0);
+    expect(res.jobs[0]?.skipped_range?.count).toBe(1);
+  });
+
+  test("runs read-only jobs before full-access jobs due in the same tick", async () => {
+    const fullJob = job({
+      id: "full-worker",
+      agent: { adapter: "claude-code", access: "full", prompt: "Fix logs." },
+    });
+    const readJob = job({
+      id: "read-check",
+      agent: { adapter: "codex", prompt: "Judge check." },
+    });
+    writeJobs([fullJob, readJob]);
+    enroll(fullJob);
+    enroll(readJob);
+    const order: string[] = [];
+    const launcher: ScheduleLauncher = async (req) => {
+      order.push(req.job.id);
+      return {
+        record: {
+          schema_version: 1,
+          run_id: req.claim.run_id,
+          job_id: req.job.id,
+          scheduled_for: req.claim.scheduled_for,
+          kind: req.claim.kind,
+          started_at: iso(60),
+          finished_at: iso(61),
+          result: "ok",
+          gather: [],
+          agent: null,
+          report_file: "report.md",
+        },
+      };
+    };
+    await runScheduleTick({
+      coordRoot: root,
+      source: "timer",
+      now: at(60),
+      machine: MACHINE,
+      launcher,
+      env: {},
+    });
+    expect(order).toEqual(["read-check", "full-worker"]);
+  });
+});

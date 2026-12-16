@@ -84,9 +84,24 @@ export function renderScheduleRunReport(
   if (record.agent === null) {
     lines.push("No agent ran.");
   } else {
-    lines.push(
-      `Adapter ${record.agent.adapter}; ${record.agent.ok ? "finished" : "did not finish"}; status line ${record.agent.status_line}.`,
-    );
+    const details = [
+      `Adapter ${record.agent.adapter}`,
+      ...(record.agent.access === "full" ? ["full access"] : []),
+      ...(record.agent.account ? [`account ${record.agent.account}`] : []),
+      record.agent.ok ? "finished" : "did not finish",
+      `status line ${record.agent.status_line}`,
+    ];
+    lines.push(`${details.join("; ")}.`);
+    if (record.agent.attempts?.length) {
+      lines.push("");
+      lines.push("| Account | Status | Detail |");
+      lines.push("| --- | --- | --- |");
+      for (const attempt of record.agent.attempts) {
+        lines.push(
+          `| ${cell(attempt.account)} | ${attempt.status} | ${cell(attempt.reason ?? "")} |`,
+        );
+      }
+    }
     lines.push("");
     lines.push("### Final message");
     lines.push("");

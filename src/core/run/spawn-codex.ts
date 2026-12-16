@@ -83,6 +83,8 @@ export const codexSpawner: Spawner = async (req: SpawnRequest): Promise<SpawnRes
         subscriptionOnly: req.subscriptionOnly,
         agentId: req.agentId,
         ...(req.childEnv ? { allowList: req.childEnv } : {}),
+        ...(req.envSource ? { source: req.envSource } : {}),
+        ...(req.extraEnv ? { set: req.extraEnv } : {}),
       }),
       timeout: req.timeoutMs,
       processGroup: true,

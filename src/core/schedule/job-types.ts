@@ -11,7 +11,14 @@
 import { coordEnv } from "../../lib/env.ts";
 import { stripJsonComments } from "../config.ts";
 import { stableDigest } from "../storage/durable-record.ts";
-import { isScheduleIsoInstant, ScheduleFieldChecker, type ScheduleValidation } from "./types.ts";
+import {
+  isScheduleIsoInstant,
+  type ScheduleAgentAccess,
+  ScheduleFieldChecker,
+  type ScheduleValidation,
+} from "./types.ts";
+
+export type { ScheduleAgentAccess } from "./types.ts";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -50,6 +57,9 @@ export const SCHEDULE_JOB_FILE_VERSION = 1;
 export const SCHEDULE_EVERY_MIN_MINUTES = 5;
 export const SCHEDULE_TIMEOUT_MINUTES_MAX = 240;
 export const SCHEDULE_LAUNCHES_PER_DAY_MAX = 48;
+export const SCHEDULE_AGENT_MAX_TURNS_MAX = 500;
+export const SCHEDULE_CATCH_UP_MINUTES_MAX = 7 * 24 * 60;
+export const SCHEDULE_AGENT_ACCESS_MODES: readonly ScheduleAgentAccess[] = ["read-only", "full"];
 
 // ---------------------------------------------------------------------------
 // The job file: `<coordRoot>/.harnery/schedules.jsonc` (tracked)
@@ -86,13 +96,22 @@ export interface ScheduleGatherCommand {
   env?: string[];
 }
 
-/** The read-only judge. The launcher refuses an adapter with no read-only projection. */
+/**
+ * The job's agent. Defaults to a read-only judge; `access: "full"` opts into
+ * a write-capable worker pinned by machine enrollment (ADR 0290).
+ */
 export interface ScheduleJobAgent {
   adapter: string;
   model?: string;
   effort?: string;
   /** Set false for a self-contained Codex judge. Defaults to loading project instructions. */
   project_docs?: boolean;
+  /** Access mode: `"read-only"` (default) or `"full"`. */
+  access?: ScheduleAgentAccess;
+  /** Ordered account labels (for example emails) resolved locally at run time. */
+  accounts?: string[];
+  /** Per-attempt turn cap (1 to 500). Defaults to 25. */
+  max_turns?: number;
   prompt: string;
 }
 
@@ -109,6 +128,8 @@ export interface ScheduleJob {
   timeout_minutes: number;
   /** Launches allowed per day, counting catch-up and manual runs: 1 to 48. */
   max_launches_per_day: number;
+  /** Per-job missed-run catch-up window in minutes (1 to 10080). Defaults to 7 days. */
+  catch_up_minutes?: number;
   /** Agent name to ping when a run needs attention. */
   owner?: string;
   /** Defaults to true; see `isScheduleJobEnabled`. */
@@ -322,7 +343,11 @@ function checkGather(c: ScheduleFieldChecker, value: unknown, path: string): voi
 function checkAgent(c: ScheduleFieldChecker, value: unknown, path: string): void {
   const a = c.object(value, path);
   if (!a) return;
-  c.onlyKeys(a, ["adapter", "model", "effort", "project_docs", "prompt"], path);
+  c.onlyKeys(
+    a,
+    ["adapter", "model", "effort", "project_docs", "access", "accounts", "max_turns", "prompt"],
+    path,
+  );
   c.string(a.adapter, `${path}.adapter`);
   c.string(a.model, `${path}.model`, { optional: true });
   c.string(a.effort, `${path}.effort`, { optional: true });
@@ -330,6 +355,26 @@ function checkAgent(c: ScheduleFieldChecker, value: unknown, path: string): void
   if (a.project_docs !== undefined && a.adapter !== "codex") {
     c.fail(`${path}.project_docs`, "is supported only for the codex adapter");
   }
+  if (a.access !== undefined) {
+    c.oneOf(a.access, SCHEDULE_AGENT_ACCESS_MODES, `${path}.access`);
+  }
+  if (a.accounts !== undefined) {
+    if (!Array.isArray(a.accounts) || a.accounts.length === 0) {
+      c.fail(`${path}.accounts`, "must be a non-empty list of account labels");
+    } else {
+      const seen = new Set<string>();
+      a.accounts.forEach((label, i) => {
+        if (typeof label !== "string" || label.trim().length === 0) {
+          c.fail(`${path}.accounts[${i}]`, "must be a non-empty string");
+        } else {
+          const norm = label.trim().toLowerCase();
+          if (seen.has(norm)) c.fail(`${path}.accounts[${i}]`, "is listed twice");
+          else seen.add(norm);
+        }
+      });
+    }
+  }
+  c.integer(a.max_turns, `${path}.max_turns`, 1, SCHEDULE_AGENT_MAX_TURNS_MAX, { optional: true });
   c.string(a.prompt, `${path}.prompt`);
 }
 
@@ -341,6 +386,7 @@ const JOB_KEYS = [
   "trigger",
   "timeout_minutes",
   "max_launches_per_day",
+  "catch_up_minutes",
   "owner",
   "enabled",
   "gather",
@@ -363,6 +409,9 @@ function checkJob(c: ScheduleFieldChecker, value: unknown, path: string): void {
     1,
     SCHEDULE_LAUNCHES_PER_DAY_MAX,
   );
+  c.integer(j.catch_up_minutes, `${path}.catch_up_minutes`, 1, SCHEDULE_CATCH_UP_MINUTES_MAX, {
+    optional: true,
+  });
   c.string(j.owner, `${path}.owner`, { optional: true });
   c.boolean(j.enabled, `${path}.enabled`, { optional: true });
   if (j.gather !== undefined) checkGather(c, j.gather, `${path}.gather`);
@@ -442,6 +491,9 @@ export interface ScheduleJobExecutionFields {
     model: string | null;
     effort: string | null;
     project_docs?: boolean;
+    access?: ScheduleAgentAccess;
+    accounts?: string[];
+    max_turns?: number;
     prompt: string;
   } | null;
   trigger: ScheduleJobTrigger;
@@ -449,6 +501,7 @@ export interface ScheduleJobExecutionFields {
   host: string;
   timeout_minutes: number;
   max_launches_per_day: number;
+  catch_up_minutes?: number;
 }
 
 /**
@@ -481,8 +534,11 @@ export function scheduleJobExecutionFields(
           adapter: job.agent.adapter,
           model: job.agent.model ?? null,
           effort: job.agent.effort ?? null,
-          // Keep the original hash for every job using the default.
+          // Keep the original hash for every job using defaults.
           ...(job.agent.project_docs === false ? { project_docs: false } : {}),
+          ...(job.agent.access === "full" ? { access: "full" as const } : {}),
+          ...(job.agent.accounts?.length ? { accounts: [...job.agent.accounts] } : {}),
+          ...(job.agent.max_turns !== undefined ? { max_turns: job.agent.max_turns } : {}),
           prompt: job.agent.prompt,
         }
       : null,
@@ -491,6 +547,7 @@ export function scheduleJobExecutionFields(
     host: job.host,
     timeout_minutes: job.timeout_minutes,
     max_launches_per_day: job.max_launches_per_day,
+    ...(job.catch_up_minutes !== undefined ? { catch_up_minutes: job.catch_up_minutes } : {}),
   };
 }
 
@@ -622,12 +679,25 @@ export interface ScheduleGatherResult {
 
 export type ScheduleRunResult = "ok" | "attention" | "failed";
 
+/** One ordered account attempt recorded on a scheduled run. */
+export interface ScheduleAgentAttempt {
+  account: string;
+  status: "succeeded" | "skipped" | "failed";
+  reason?: string;
+}
+
 /** The agent's outcome. `status_line` comes from `parseScheduleStatusLine`. */
 export interface ScheduleAgentOutcome {
   adapter: string;
   /** False when the agent could not start, timed out, or exited with an error. */
   ok: boolean;
   status_line: "ok" | "attention" | "missing";
+  /** Access mode when non-default ("full"). */
+  access?: ScheduleAgentAccess;
+  /** Selected account label when ordered account profiles were used. */
+  account?: string;
+  /** Every account attempt in order when ordered account profiles were used. */
+  attempts?: ScheduleAgentAttempt[];
   error?: string;
 }
 
@@ -947,10 +1017,35 @@ export function validateScheduleRunRecord(value: unknown): ScheduleValidation<Sc
   if (r.agent !== null) {
     const a = c.object(r.agent, "run.agent");
     if (a) {
-      c.onlyKeys(a, ["adapter", "ok", "status_line", "error"], "run.agent");
+      c.onlyKeys(
+        a,
+        ["adapter", "ok", "status_line", "access", "account", "attempts", "error"],
+        "run.agent",
+      );
       c.string(a.adapter, "run.agent.adapter");
       c.boolean(a.ok, "run.agent.ok");
       c.oneOf(a.status_line, ["ok", "attention", "missing"] as const, "run.agent.status_line");
+      if (a.access !== undefined) {
+        c.oneOf(a.access, SCHEDULE_AGENT_ACCESS_MODES, "run.agent.access");
+      }
+      c.string(a.account, "run.agent.account", { optional: true });
+      if (a.attempts !== undefined) {
+        if (!Array.isArray(a.attempts)) {
+          c.fail("run.agent.attempts", "must be an array");
+        } else {
+          a.attempts.forEach((entry, i) => {
+            const p = `run.agent.attempts[${i}]`;
+            const item = c.object(entry, p);
+            if (!item) return;
+            c.onlyKeys(item, ["account", "status", "reason"], p);
+            c.string(item.account, `${p}.account`);
+            c.oneOf(item.status, ["succeeded", "skipped", "failed"] as const, `${p}.status`);
+            if (item.reason !== undefined && typeof item.reason !== "string") {
+              c.fail(`${p}.reason`, "must be a string");
+            }
+          });
+        }
+      }
       if (a.error !== undefined && typeof a.error !== "string")
         c.fail("run.agent.error", "must be a string");
     }

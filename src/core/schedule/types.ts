@@ -111,6 +111,9 @@ export interface ScheduleCommand {
   finding_exit_codes: number[];
 }
 
+/** Access level for a scheduled job's agent. Defaults to read-only. */
+export type ScheduleAgentAccess = "read-only" | "full";
+
 /** The AI agent a schedule starts. */
 export interface ScheduleAgent {
   /** The adapter or provider that runs it ("codex", a T3 Code provider instance). */
@@ -121,6 +124,12 @@ export interface ScheduleAgent {
   effort: string | null;
   /** False when a Codex judge skips project instructions. */
   project_docs?: boolean;
+  /** Explicit access mode when non-default ("full"). */
+  access?: ScheduleAgentAccess;
+  /** Ordered account labels tried in turn when configured. */
+  accounts?: string[];
+  /** Turn limit when explicitly configured. */
+  max_turns?: number;
   /** The prompt, after the secret redactor. */
   prompt: string;
 }
@@ -700,11 +709,20 @@ function checkWork(c: ScheduleFieldChecker, value: unknown, path: string): void 
   if (w.agent !== null) {
     const a = c.object(w.agent, `${path}.agent`);
     if (a) {
-      c.onlyKeys(a, ["adapter", "model", "effort", "project_docs", "prompt"], `${path}.agent`);
+      c.onlyKeys(
+        a,
+        ["adapter", "model", "effort", "project_docs", "access", "accounts", "max_turns", "prompt"],
+        `${path}.agent`,
+      );
       c.string(a.adapter, `${path}.agent.adapter`);
       c.nullableString(a.model, `${path}.agent.model`);
       c.nullableString(a.effort, `${path}.agent.effort`);
       c.boolean(a.project_docs, `${path}.agent.project_docs`, { optional: true });
+      if (a.access !== undefined) {
+        c.oneOf(a.access, ["read-only", "full"] as const, `${path}.agent.access`);
+      }
+      if (a.accounts !== undefined) checkStringList(c, a.accounts, `${path}.agent.accounts`);
+      c.integer(a.max_turns, `${path}.agent.max_turns`, 1, 500, { optional: true });
       if (typeof a.prompt !== "string") c.fail(`${path}.agent.prompt`, "must be a string");
     }
   }

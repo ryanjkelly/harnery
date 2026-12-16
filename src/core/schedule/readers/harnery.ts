@@ -139,6 +139,9 @@ function jobRecord(ctx: ScheduleReadContext, job: ScheduleJob): ScheduleRecord {
           model: job.agent.model ?? null,
           effort: job.agent.effort ?? null,
           ...(job.agent.project_docs === false ? { project_docs: false } : {}),
+          ...(job.agent.access === "full" ? { access: "full" as const } : {}),
+          ...(job.agent.accounts?.length ? { accounts: [...job.agent.accounts] } : {}),
+          ...(job.agent.max_turns !== undefined ? { max_turns: job.agent.max_turns } : {}),
           prompt: job.agent.prompt,
         }
       : null,

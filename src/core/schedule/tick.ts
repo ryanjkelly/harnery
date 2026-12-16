@@ -251,27 +251,48 @@ interface RunClaimOutput {
 /** Start, launch and finish one claim. A launcher that throws leaves it `started`. */
 async function runClaim(input: RunClaimInput): Promise<RunClaimOutput> {
   const { coordRoot, job, enrollment, launcher, clock } = input;
-  const startedAt = clock();
-  const started = markScheduleClaimStarted(coordRoot, input.claim, {
-    now: startedAt,
-    pid: process.pid,
-  });
-  const deadline = new Date(startedAt.getTime() + job.timeout_minutes * 60_000);
-  let record: ScheduleRunRecord;
-  try {
-    ({ record } = await launcher({
-      job,
-      enrollment,
-      claim: started,
-      coordRoot,
-      deadline_at: deadline.toISOString(),
-    }));
-  } catch (error) {
-    return { error: oneLineScheduleError(errorText(error)) };
+  let jobLease: ReturnType<typeof acquireScheduleLease> | null = null;
+  if (job.agent?.access === "full") {
+    try {
+      jobLease = acquireScheduleLease(coordRoot, `job-${job.id}`, {
+        staleAfterMs: job.timeout_minutes * 60_000 + 60_000,
+      });
+    } catch (error) {
+      if (isScheduleLeaseBusy(error)) {
+        return { error: `job "${job.id}" is already running` };
+      }
+      return { error: oneLineScheduleError(`job lease: ${errorText(error)}`) };
+    }
   }
-  markScheduleClaimFinished(coordRoot, started, { now: clock() });
-  const runDir = scheduleRunDir(coordRoot, job.id, scheduleRunStamp(record.started_at));
-  return { record, runDir, reportPath: join(runDir, record.report_file) };
+  try {
+    const startedAt = clock();
+    const started = markScheduleClaimStarted(coordRoot, input.claim, {
+      now: startedAt,
+      pid: process.pid,
+    });
+    const deadline = new Date(startedAt.getTime() + job.timeout_minutes * 60_000);
+    let record: ScheduleRunRecord;
+    try {
+      ({ record } = await launcher({
+        job,
+        enrollment,
+        claim: started,
+        coordRoot,
+        deadline_at: deadline.toISOString(),
+      }));
+    } catch (error) {
+      return { error: oneLineScheduleError(errorText(error)) };
+    }
+    markScheduleClaimFinished(coordRoot, started, { now: clock() });
+    const runDir = scheduleRunDir(coordRoot, job.id, scheduleRunStamp(record.started_at));
+    return { record, runDir, reportPath: join(runDir, record.report_file) };
+  } finally {
+    try {
+      jobLease?.release();
+    } catch {
+      // Stale lease recovery handles an interrupted release.
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -301,7 +322,11 @@ async function tickJob(input: JobTickInput): Promise<ScheduleTickJobOutcome> {
     uncertain: [],
   };
   const enrolledAtMs = Date.parse(enrollment.enrolled_at);
-  const windowStart = nowMs - SCHEDULE_CATCH_UP_WINDOW_MS;
+  const catchUpWindowMs =
+    job.catch_up_minutes !== undefined
+      ? job.catch_up_minutes * 60_000
+      : SCHEDULE_CATCH_UP_WINDOW_MS;
+  const windowStart = nowMs - catchUpWindowMs;
 
   const recent = listScheduleClaims(coordRoot, job.id, { sinceMs: windowStart - 86_400_000 });
   const byTime = new Map(recent.map((entry) => [entry.scheduled_for, entry]));
@@ -520,7 +545,12 @@ export async function runScheduleTick(opts: ScheduleTickOptions): Promise<Schedu
       const env: Env = opts.env ?? process.env;
       const notify = opts.notify ?? notifyScheduleOwner;
       let launcher = opts.launcher;
-      for (const job of loaded.file.jobs) {
+      // Run read-only and gather-only jobs before full-access workers so a long
+      // repair worker never delays a quick systems check due in the same tick.
+      const orderedJobs = [...loaded.file.jobs].sort(
+        (a, b) => Number(a.agent?.access === "full") - Number(b.agent?.access === "full"),
+      );
+      for (const job of orderedJobs) {
         const base = { job_id: job.id, launches: [], refused: [], abandoned: [], uncertain: [] };
         if (!isScheduleJobEnabled(job)) {
           result.jobs.push({

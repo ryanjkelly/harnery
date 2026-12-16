@@ -57,6 +57,10 @@ export interface ChildEnvOpts {
   agentId?: string;
   /** Build a closed environment instead of copying the parent's (see module note). */
   allowList?: ChildEnvAllowList;
+  /** Source environment when not using `allowList`; defaults to `process.env`. */
+  source?: Readonly<Record<string, string | undefined>>;
+  /** Extra variables set after building the workflow-child env (API-key names are dropped). */
+  set?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -79,14 +83,16 @@ export function buildAllowListedChildEnv(allowList: ChildEnvAllowList): Record<s
 /** A worker's environment: `buildAgentEnv`'s `workflow-child` profile plus the workflow markers. */
 export function buildChildEnv(runId?: string, opts: ChildEnvOpts = {}): Record<string, string> {
   if (opts.allowList) return buildAllowListedChildEnv(opts.allowList);
+  const extra = Object.fromEntries(Object.entries(opts.set ?? {}).filter(([k]) => !isApiKeyVar(k)));
   return buildAgentEnv({
     profile: "workflow-child",
-    source: process.env,
+    source: opts.source ?? process.env,
     ...(opts.subscriptionOnly ? { subscriptionOnly: true } : {}),
     set: {
       HARNERY_WORKFLOW_CHILD: "1",
       ...(runId ? { HARNERY_WORKFLOW_RUN_ID: runId } : {}),
       ...(opts.agentId ? { HARNERY_WORKFLOW_AGENT_ID: opts.agentId } : {}),
+      ...extra,
     },
   });
 }
