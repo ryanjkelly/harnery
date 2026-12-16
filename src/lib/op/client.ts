@@ -686,8 +686,11 @@ export function createOpClient(config: OpHostConfig) {
 
     let created = false;
     let before: string | undefined;
+    let beforeType: string | undefined;
+    let beforeSection: string | undefined;
     let concealed = false;
     let deduplicated = 0;
+    const requestedType = opts.type?.toUpperCase();
     const matching = fieldsWithLabel(item, field);
     if (matching.length > 1 && !opts.dedupe) {
       throw new Error(
@@ -695,11 +698,18 @@ export function createOpClient(config: OpHostConfig) {
       );
     }
     const f = matching[0];
+    let afterType: string | undefined;
+    let afterSection: string | undefined;
     if (f) {
       before = f.value;
-      concealed = isConcealed(f);
+      beforeType = f.type;
+      beforeSection = f.section?.id ?? f.section?.label;
       f.value = val;
+      if (requestedType) f.type = requestedType;
       if (section) f.section = section;
+      afterType = f.type;
+      afterSection = f.section?.id ?? f.section?.label;
+      concealed = isConcealed(f);
       if (matching.length > 1) {
         let kept = false;
         item.fields = (item.fields ?? []).filter((candidate) => {
@@ -713,11 +723,13 @@ export function createOpClient(config: OpHostConfig) {
         });
       }
     } else if (opts.create) {
-      concealed = (opts.type ?? "STRING").toUpperCase() === "CONCEALED";
+      afterType = requestedType ?? "STRING";
+      afterSection = section?.id ?? section?.label;
+      concealed = afterType === "CONCEALED";
       if (!item.fields) item.fields = [];
       item.fields.push({
         label: field,
-        type: (opts.type ?? "STRING").toUpperCase(),
+        type: afterType,
         value: val,
         ...(section ? { section } : {}),
       });
@@ -726,15 +738,22 @@ export function createOpClient(config: OpHostConfig) {
       throw new Error(`field not found on item: ${field} (pass --create to add it)`);
     }
 
+    const titleChanged = opts.title !== undefined && item.title !== opts.title;
     if (opts.title !== undefined) item.title = opts.title;
     const edited = await pipeItemEdit(t, item, opts.dryRun);
-    verifyReturnedField(edited, field, val);
+    verifyReturnedField(edited, field, val, opts.section);
     if (opts.title !== undefined && edited.title !== opts.title) {
       throw new Error("1Password edit response did not verify the requested title");
     }
     return {
       created,
-      changed: before !== val || deduplicated > 0,
+      changed:
+        created ||
+        before !== val ||
+        beforeType !== afterType ||
+        beforeSection !== afterSection ||
+        deduplicated > 0 ||
+        titleChanged,
       before,
       after: val,
       concealed,

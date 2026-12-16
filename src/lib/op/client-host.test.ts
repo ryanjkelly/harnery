@@ -171,6 +171,36 @@ describe.if(posix)("createOpClient against a fake op", () => {
     expect(await op.getField({ item: "Example" }, "api_secret")).toBe("new");
   });
 
+  test("setField reports changed when moving an existing field to a new section or changing type", async () => {
+    const mock = installMockOp({
+      id: "item-1",
+      title: "Dev AI",
+      sections: [{ id: "existing", label: "EXISTING" }],
+      fields: [{ id: "f1", label: "gemini_api_key", type: "STRING", value: "same-secret" }],
+    });
+    const op = client();
+    const moved = await op.setField({ item: "Dev AI", vault: "Dev" }, "gemini_api_key", "same-secret", {
+      section: "GEMINI",
+      create: true,
+      type: "concealed",
+    });
+    expect(moved).toMatchObject({
+      created: false,
+      changed: true,
+      concealed: true,
+      deduplicated: 0,
+    });
+    const edited = JSON.parse(readFileSync(mock.itemPath, "utf8")) as {
+      sections: Array<{ id: string; label: string }>;
+      fields: Array<{ label: string; type: string; section?: { id: string; label: string } }>;
+    };
+    expect(edited.sections).toContainEqual({ id: "add_gemini", label: "GEMINI" });
+    expect(edited.fields.find((f) => f.label === "gemini_api_key")).toMatchObject({
+      type: "CONCEALED",
+      section: { id: "add_gemini", label: "GEMINI" },
+    });
+  });
+
   test("masks concealed values unless revealed", async () => {
     installMockOp({
       fields: [
