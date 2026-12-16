@@ -18,6 +18,7 @@ export function expandWatchPath(
   entry: string,
   projectRoot: string,
   env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): string | null {
   let unset = false;
   let out = entry.replace(
@@ -33,7 +34,12 @@ export function expandWatchPath(
   );
   if (unset) return null;
   if (out === "~" || out.startsWith("~/") || out.startsWith("~\\")) {
-    const home = env.HOME || env.USERPROFILE || homedir();
+    // On Windows (e.g. Git Bash), HOME can diverge from USERPROFILE / os.homedir(),
+    // which Node's homedir() and Harnery's config readers use.
+    const home =
+      platform === "win32"
+        ? env.USERPROFILE || env.HOME || homedir()
+        : env.HOME || env.USERPROFILE || homedir();
     out = join(home, out.slice(1));
   }
   return isAbsolute(out) ? resolve(out) : resolve(projectRoot, out);

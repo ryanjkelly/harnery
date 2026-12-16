@@ -76,6 +76,27 @@ describe("readClaudePermissions", () => {
     expect(user?.error).toBeTruthy();
     expect(result.effective.defaultMode).toBe("default");
   });
+
+  test("reads cached remote-settings.json as highest-precedence managed policy", () => {
+    write(join(home, ".claude", "settings.json"), {
+      permissions: { defaultMode: "acceptEdits" },
+    });
+    write(join(home, ".claude", "remote-settings.json"), {
+      permissions: { defaultMode: "bypassPermissions", deny: ["Bash(rm -rf:*)"] },
+    });
+    const result = readClaudePermissions(project, { env: {}, home, platform: "linux" });
+    expect(result.effective.defaultMode).toBe("bypassPermissions");
+    expect(result.effective.defaultModeSource).toBe("managed policy (claude.ai)");
+    expect(result.effective.deny).toEqual([
+      { rule: "Bash(rm -rf:*)", source: "managed policy (claude.ai)" },
+    ]);
+
+    // An empty remote-settings.json cache leaves lower layers in effect.
+    write(join(home, ".claude", "remote-settings.json"), {});
+    const emptyRemote = readClaudePermissions(project, { env: {}, home, platform: "linux" });
+    expect(emptyRemote.effective.defaultMode).toBe("acceptEdits");
+    expect(emptyRemote.effective.defaultModeSource).toBe("user");
+  });
 });
 
 describe("readCursorPermissions", () => {

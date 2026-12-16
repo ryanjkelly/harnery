@@ -26,6 +26,7 @@ const SOURCE_LABELS: Record<string, string> = {
   "project (shared)": "this project's shared settings",
   "project (this computer)": "this project's settings on this computer only",
   "managed policy": "your organization's policy",
+  "managed policy (claude.ai)": "your organization's policy on claude.ai",
   "Claude Code's default": "Claude Code's built-in default",
 };
 

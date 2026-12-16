@@ -27,6 +27,14 @@ test("expands ~ and $VAR / braced VAR", () => {
   expect(expandWatchPath(["$", "{TOOLS}/x"].join(""), root, env)).toBe(join(root, "tools", "x"));
 });
 
+test("prefers USERPROFILE over HOME on Windows so ~ matches os.homedir()", () => {
+  const profileDir = join(root, "win-profile");
+  const gitBashHome = join(root, "git-bash-home");
+  const env = { HOME: gitBashHome, USERPROFILE: profileDir };
+  expect(expandWatchPath("~/a", "/elsewhere", env, "win32")).toBe(join(profileDir, "a"));
+  expect(expandWatchPath("~/a", "/elsewhere", env, "linux")).toBe(join(gitBashHome, "a"));
+});
+
 test("changes when a watched file or a watched directory's child changes", () => {
   writeFileSync(join(root, "tool"), "v1");
   mkdirSync(join(root, "dir"));

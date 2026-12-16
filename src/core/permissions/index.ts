@@ -99,12 +99,14 @@ export function readClaudePermissions(
   const env = opts.env ?? process.env;
   const configDir = str(env.CLAUDE_CONFIG_DIR) ?? join(opts.home ?? homedir(), ".claude");
   // Lowest precedence first; Claude Code applies the most specific last,
-  // and managed policy overrides everything.
+  // and managed policy overrides everything (server-managed remote-settings.json
+  // takes precedence over filesystem managed-settings.json when present).
   const files: Array<{ scope: string; path: string }> = [
     { scope: "user", path: join(configDir, "settings.json") },
     { scope: "project (shared)", path: join(projectRoot, ".claude", "settings.json") },
     { scope: "project (this computer)", path: join(projectRoot, ".claude", "settings.local.json") },
     { scope: "managed policy", path: claudeManagedSettingsPath(opts.platform) },
+    { scope: "managed policy (claude.ai)", path: join(configDir, "remote-settings.json") },
   ];
   const sources: ClaudeSource[] = files.map(({ scope, path }) => {
     const read = readJson(path);
