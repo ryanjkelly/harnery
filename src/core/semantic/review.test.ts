@@ -87,7 +87,7 @@ function accepted(
       configured_model: "gpt-5.6-luna",
       resolved_model_id: "gpt-5.6-luna",
       model_attestation: "requested-only",
-      prompt_contract_version: 5,
+      prompt_contract_version: 6,
     },
     meaning: {
       headline: field("Verifying the review lab"),

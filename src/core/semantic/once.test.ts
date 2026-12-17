@@ -551,7 +551,7 @@ describe("semantic once", () => {
       expect(report.outcomes[0]?.action).toBe("deferred");
       expect(calls.count).toBe(1);
       expect(readSemanticManifest(root)).toMatchObject({
-        prompt_contract_version: 5,
+        prompt_contract_version: 6,
         call_history: [
           {
             generation_id: GENERATION,

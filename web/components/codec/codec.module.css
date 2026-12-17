@@ -2572,7 +2572,7 @@
 }
 .posterSurface {
   --badge-size: clamp(2.25rem, 13.5cqi, 2.625rem);
-  container-type: inline-size;
+  container-type: size;
   position: absolute;
   inset: 0;
   overflow: hidden;

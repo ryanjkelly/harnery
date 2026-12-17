@@ -111,7 +111,7 @@ function accepted(observedThrough = "2026-08-22T19:59:00.000Z"): SemanticAccepte
       configured_model: "gpt-5.6-luna",
       resolved_model_id: "gpt-5.6-luna",
       model_attestation: "requested-only",
-      prompt_contract_version: 5,
+      prompt_contract_version: 6,
     },
     receipt: {
       usage: {
@@ -141,6 +141,12 @@ function accepted(observedThrough = "2026-08-22T19:59:00.000Z"): SemanticAccepte
         value: "implementing",
         basis: "model-synthesis",
         confidence: "high",
+        evidence_event_ids: cited,
+      },
+      monologue: {
+        value: "Can I fit this whole scene on one card?",
+        basis: "model-synthesis",
+        confidence: "medium",
         evidence_event_ids: cited,
       },
       expression_cue: {
@@ -175,7 +181,7 @@ function unavailable(): SemanticAgentReadModelV2 {
     reader: {
       harness: "codex",
       configured_model: "gpt-5.6-luna",
-      prompt_contract_version: 5,
+      prompt_contract_version: 6,
     },
     receipt: { reason_code: "authentication_unavailable" },
     generated_at: "2026-08-22T19:59:05.000Z",
@@ -197,6 +203,7 @@ describe("Codec semantic read model", () => {
     applySemanticReadModel(scene(p), source(), root);
     expect(p.semantic?.state).toBe("stale");
     expect(p.semantic?.summary).toBeUndefined();
+    expect(p.semantic?.monologue).toBeUndefined();
     expect(p.focus_bubble).toBeUndefined();
     writeSemanticAgentDocument(root, accepted(NOW));
     applySemanticReadModel(scene(p), source(), root);
@@ -218,6 +225,7 @@ describe("Codec semantic read model", () => {
     applySemanticReadModel(scene(p), source(), root);
     expect(p.semantic?.state).toBe("stale");
     expect(p.semantic?.summary).toBeUndefined();
+    expect(p.semantic?.monologue).toBeUndefined();
     expect(p.focus_bubble).toBeUndefined();
     expect(codecEvidenceReceiptRows(p)).toContainEqual(
       expect.objectContaining({ channel: "retry succeeded", value: "Unknown option" }),
@@ -337,6 +345,7 @@ describe("Codec semantic read model", () => {
       reader: { configured_model: "gpt-5.6-luna", model_attestation: "requested-only" },
       summary: { basis: "model-synthesis" },
       expression_cue: { value: "weighing", basis: "model-synthesis" },
+      monologue: { value: "Can I fit this whole scene on one card?", evidence_event_ids: [EVENT] },
       next_step: { basis: "prediction", confidence: "low" },
       usage: {
         source: "native",
@@ -414,6 +423,7 @@ describe("Codec semantic read model", () => {
       expect(agent.semantic?.summary).toBeUndefined();
       expect(agent.semantic?.phase).toBeUndefined();
       expect(agent.semantic?.expression_cue).toBeUndefined();
+      expect(agent.semantic?.monologue).toBeUndefined();
       expect(agent.semantic?.next_step).toBeUndefined();
     }
   });
@@ -430,6 +440,7 @@ describe("Codec semantic read model", () => {
       expect(applySemanticReadModel(scene(agent), events, root, new Date(NOW))).toBe(1);
       expect(agent.expression.value).toBe("neutral");
       expect(agent.focus_bubble).toBeUndefined();
+      expect(agent.semantic?.monologue).toBeUndefined();
       expect(agent.semantic?.next_step).toBeUndefined();
     }
   });

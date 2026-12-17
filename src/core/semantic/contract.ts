@@ -3,7 +3,7 @@ import { type Static, type TProperties, type TSchema, Type } from "@sinclair/typ
 export const SEMANTIC_EVIDENCE_SCHEMA_VERSION = 1 as const;
 export const SEMANTIC_READ_MODEL_SCHEMA_VERSION = 2 as const;
 export const SEMANTIC_EVIDENCE_CONTRACT_VERSION = 1 as const;
-export const SEMANTIC_PROMPT_CONTRACT_VERSION = 5 as const;
+export const SEMANTIC_PROMPT_CONTRACT_VERSION = 6 as const;
 export const SEMANTIC_LIVE_WINDOW_MS = 5 * 60_000;
 export const SEMANTIC_TERMINAL_WINDOW_MS = 30 * 60_000;
 export const SEMANTIC_USAGE_SCHEMA_VERSION = 1 as const;
@@ -262,6 +262,7 @@ function semanticMeaningSchema<C extends TSchema>(citation: C) {
     headline: field(Type.String({ minLength: 1, maxLength: 60 })),
     summary: field(Type.String({ minLength: 1, maxLength: 240 })),
     phase: field(PhaseSchema),
+    monologue: Type.Optional(field(Type.String({ minLength: 1, maxLength: 72 }))),
     expression_cue: Type.Optional(field(ExpressionCueSchema, { kind: "expression" })),
     purpose: Type.Optional(field(Type.String({ minLength: 1, maxLength: 180 }))),
     recent_result: Type.Optional(field(Type.String({ minLength: 1, maxLength: 180 }))),

@@ -361,6 +361,36 @@ describe("semantic read-model contract", () => {
       expect(classifySemanticValidationIssues(unsupported.issues)).toEqual(["unsupported_claim"]);
   });
 
+  test("binds fictional dialogue to the same evidence and drops only an invalid aside", () => {
+    const source = evidence();
+    expect(buildSemanticPrompt(source).prompt).toContain("first-person self-talk");
+    const wire = readerReply(source);
+    const monologue = {
+      ...wire.meaning.headline,
+      value: "Can I catch that edge case with one test?",
+      evidence_event_ids: [1],
+    };
+    wire.meaning.monologue = monologue;
+    expect(validateSemanticReaderReply(wire, source)).toMatchObject({
+      ok: true,
+      value: { meaning: { monologue: { ...monologue, evidence_event_ids: [EVENT_ONE] } } },
+    });
+    for (const invalid of [
+      { value: "x".repeat(73) },
+      { value: " " },
+      { value: "Line one\nLine two" },
+      { value: "I found /tmp/private" },
+      { value: "I passed all the tests!" },
+      { evidence_event_ids: [3] },
+      { evidence_event_ids: [] },
+    ]) {
+      wire.meaning.monologue = { ...monologue, ...invalid };
+      expect(validateSemanticReaderReply(wire, source)).toEqual({ ok: true, value: reply() });
+    }
+    wire.meaning.summary.evidence_event_ids = [];
+    expect(validateSemanticReaderReply(wire, source).ok).toBe(false);
+  });
+
   test("rejects unsupported or overconfident expression cues", () => {
     const source = evidence();
     const overconfident = reply();

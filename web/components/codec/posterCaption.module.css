@@ -31,3 +31,43 @@
     -webkit-line-clamp: 1;
   }
 }
+
+.monologue {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  margin-top: 0.2rem;
+  font-size: clamp(0.8rem, 4.5cqi, 1.05rem);
+  line-height: 1.32;
+  color: #f3f7ff;
+}
+.imagined {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-right: 0.2rem;
+  color: color-mix(in srgb, rgb(var(--codec-accent)) 60%, white);
+  font:
+    700 0.7em / 1 var(--font-geist-mono),
+    monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  vertical-align: 0.04em;
+}
+.lines[data-compact] .monologue {
+  -webkit-line-clamp: 2;
+}
+@container (max-height: 375px) {
+  .lines:has(.monologue) .detail,
+  .lines:has(.monologue) .primary {
+    -webkit-line-clamp: 1;
+  }
+  .monologue {
+    -webkit-line-clamp: 2;
+  }
+  .lines[data-compact] .monologue {
+    display: none;
+  }
+}

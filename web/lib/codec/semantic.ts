@@ -220,6 +220,7 @@ function presentSemantic(
       : {}),
     ...(meaning.purpose ? { purpose: presentField(meaning.purpose, document) } : {}),
     ...(meaning.attention ? { attention: presentField(meaning.attention, document) } : {}),
+    ...(meaning.monologue ? { monologue: presentField(meaning.monologue, document) } : {}),
     ...(meaning.next_step ? { next_step: presentField(meaning.next_step, document) } : {}),
     ...(meaning.tags ? { tags: presentField(meaning.tags, document) } : {}),
   };

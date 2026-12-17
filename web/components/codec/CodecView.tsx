@@ -98,7 +98,7 @@ import {
 } from "@/lib/codec/portrait";
 import type { CodecReplayPhase } from "@/lib/codec/replay-scene";
 import { codecSemanticBriefLines, readerIssue, summaryIssue } from "@/lib/codec/semantic-brief";
-import { codecSemantic } from "@/lib/codec/semantic-contract";
+import { codecSemantic, imaginedMonologue } from "@/lib/codec/semantic-contract";
 import {
   formatSemanticUsageAggregate,
   formatSemanticUsageReceipt,
@@ -1686,6 +1686,7 @@ function Poster({
   const incident = primaryIncident(panel);
   const recovered = incident && "failed_at" in incident.value;
   const citation = incident && incidentCitation(incident, panel.semantic);
+  const monologue = imaginedMonologue(panel);
   const action = incident?.value.action !== caption ? incident?.value.action : undefined;
   const issue =
     incident &&
@@ -1726,7 +1727,7 @@ function Poster({
         type="button"
         className={styles.posterInspect}
         aria-haspopup="dialog"
-        aria-label={`Inspect ${panel.identity.display_name} on ${panel.machine ?? "this machine"}${parentName ? `, delegated by ${parentName}` : childCount ? `, ${childCount} delegated` : ""}${issue ? `. ${issue}` : ""}`}
+        aria-label={`Inspect ${panel.identity.display_name} on ${panel.machine ?? "this machine"}${parentName ? `, delegated by ${parentName}` : childCount ? `, ${childCount} delegated` : ""}${issue ? `. ${issue}` : ""}${monologue ? `. Imagined monologue. ${monologue}` : ""}`}
         onClick={() => inspect(panel.instance_id)}
       >
         <span className={styles.posterText}>
@@ -2110,7 +2111,9 @@ function SemanticRead({ panel, current }: { panel: CodecPanelScene; current?: st
         (working && line.text !== current && line.text !== panel.identity.task?.value)),
   );
   const attention = semantic.attention?.value !== citation ? semantic.attention : undefined;
-  if (!briefLines.length && !(working && (semantic.purpose || attention))) return null;
+  const monologue = imaginedMonologue(panel);
+  if (!briefLines.length && !monologue && !(working && (semantic.purpose || attention)))
+    return null;
   const readerLabel = semantic.reader.resolved_model_id ?? semantic.reader.configured_model;
 
   return (
@@ -2166,6 +2169,11 @@ function SemanticRead({ panel, current }: { panel: CodecPanelScene; current?: st
             {semantic.headline && semantic.summary && semantic.summary.value !== citation && (
               <p className={styles.semanticDetail}>
                 <span>Summary</span> {semantic.summary.value}
+              </p>
+            )}
+            {monologue && (
+              <p className={styles.semanticDetail}>
+                <span>Imagined monologue</span> <i>{monologue}</i>
               </p>
             )}
             {semantic.purpose && (

@@ -1,0 +1,40 @@
+---
+title: "ADR 0302: Give working Codec portraits a fictional voice"
+description: How Theater distinguishes imagined self-talk from a recorded action.
+sidebar:
+  order: 302
+---
+
+**Date:** 2026-12-17
+
+**Status:** Accepted
+
+## Context
+
+A Theater portrait shows what an agent is doing. A short line of self-talk
+can give the character a voice, but a viewer needs to know who wrote it.
+The ledger records actions. It cannot tell us what an agent was thinking.
+
+## Alternatives considered
+
+Rewriting the headline in first person would mix fiction into summaries and
+incident explanations. A separate writer would need another model call and
+could answer for a different moment in the session.
+
+## Decision
+
+Prompt contract 6 asks the existing semantic reader to invent one line of up
+to 72 characters from the same bounded evidence. The optional `monologue`
+field cites the events that inspired it. The citations support the details
+in the line, never its wording as a quotation. The reader can abstain.
+
+Theater labels the line “Imagined” and keeps the task, operation and incident
+report separate. The expanded summary and evidence receipt show the full
+line. The field has no role in deciding status, expression or recovery.
+
+## Result
+
+When a reply fails validation and includes a monologue, the reader removes
+that field and validates the rest again locally. An invalid report still
+fails. The same checks that retire a headline after a new turn, task change,
+incident or expiry retire the monologue. Idle portraits stay quiet.

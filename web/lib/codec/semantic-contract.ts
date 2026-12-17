@@ -1,3 +1,4 @@
+import { canInferLiveWork } from "./activity";
 import type { CodecPanelScene, CodecSemanticChannel } from "./contracts";
 
 export type {
@@ -12,6 +13,18 @@ export type {
 
 export function codecSemantic(panel: CodecPanelScene): CodecSemanticChannel | undefined {
   return panel.semantic;
+}
+
+export function imaginedMonologue(panel: CodecPanelScene): string | undefined {
+  const { semantic } = panel;
+  if (
+    semantic?.state !== "current" ||
+    semantic.reader_outcome !== "accepted" ||
+    !canInferLiveWork(panel)
+  ) {
+    return undefined;
+  }
+  return semantic.monologue?.value.trim() || undefined;
 }
 
 export function setCodecSemantic(panel: CodecPanelScene, semantic: CodecSemanticChannel): void {

@@ -152,6 +152,7 @@ export interface CodecSemanticChannel {
   purpose?: CodecSemanticPresented<string>;
   recent_result?: CodecSemanticPresented<string>;
   attention?: CodecSemanticPresented<string>;
+  monologue?: CodecSemanticPresented<string>;
   next_step?: CodecSemanticPresented<string>;
   tags?: CodecSemanticPresented<CodecSemanticTag[]>;
   receipt?: {

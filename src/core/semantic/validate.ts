@@ -147,6 +147,28 @@ export function validateSemanticReaderReply(
   input: unknown,
   evidence: SemanticEvidenceV1,
 ): SemanticValidationResult<SemanticModelReplyV2> {
+  const verdict = validateReaderFields(input, evidence);
+  // A bad line of dialogue must not cost the operator a valid incident report.
+  // Revalidate the entire remaining reply locally, without a second reader call.
+  if (
+    !verdict.ok &&
+    input &&
+    typeof input === "object" &&
+    "meaning" in input &&
+    input.meaning &&
+    typeof input.meaning === "object" &&
+    "monologue" in input.meaning
+  ) {
+    const { monologue: _discarded, ...meaning } = input.meaning;
+    return validateReaderFields({ ...input, meaning }, evidence);
+  }
+  return verdict;
+}
+
+function validateReaderFields(
+  input: unknown,
+  evidence: SemanticEvidenceV1,
+): SemanticValidationResult<SemanticModelReplyV2> {
   if (!Value.Check(SemanticReaderReplySchema, input)) {
     return { ok: false, issues: ["schema:reader_reply"] };
   }
@@ -250,6 +272,9 @@ export function validateSemanticModelReply(
       issues.push("attention:unsupported_evidence_kind");
     }
     if (typeof field.value === "string") {
+      if (name === "monologue" && (!field.value.trim() || /[\r\n]/.test(field.value))) {
+        issues.push("monologue:unsupported_line");
+      }
       const privacyIssue = semanticPrivacyIssue(field.value);
       if (privacyIssue) issues.push(`${name}:privacy_${privacyIssue}`);
       for (const [pattern, issue] of FORBIDDEN_CLAIM_PATTERNS) {

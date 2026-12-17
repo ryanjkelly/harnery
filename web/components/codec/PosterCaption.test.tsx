@@ -23,3 +23,25 @@ test("Theater puts the task above a changing operation and drops duplicate incid
   delete panel.identity.task;
   expect(render(true)).toBe("");
 });
+
+test("Theater labels invented self-talk and only shows it for live, accepted work", () => {
+  const panel = createCodecReplayPhases()[0]!.scene.panels.find((p) => p.semantic?.summary)!;
+  const render = () => renderToStaticMarkup(<PosterCaption panel={panel} compact={false} />);
+  const line = "Can I fit the last column on a phone?";
+  expect(render()).not.toContain("Imagined");
+  panel.semantic!.monologue = { ...panel.semantic!.summary!, value: line };
+  panel.operation!.value.intent = "Check the mobile layout";
+  const html = render();
+  expect(html).toContain(panel.identity.task!.value);
+  expect(html).toContain("Check the mobile layout");
+  expect(html).toContain("Imagined");
+  expect(html).toContain(line);
+  panel.semantic!.state = "stale";
+  expect(render()).not.toContain(line);
+  panel.semantic!.state = "current";
+  panel.semantic!.reader_outcome = "invalid";
+  expect(render()).not.toContain(line);
+  panel.semantic!.reader_outcome = "accepted";
+  panel.activity.value = "idle";
+  expect(render()).not.toContain(line);
+});
