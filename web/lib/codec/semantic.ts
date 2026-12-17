@@ -183,8 +183,29 @@ function presentSemantic(
     ...(usage ? { usage } : {}),
   };
   if (document.reader_outcome !== "accepted") {
+    const line = document.reader_outcome === "deferred" && document.previous_monologue;
+    let monologue: CodecSemanticPresented<string> | undefined;
+    if (line && !stale && canInferLiveWork(panel)) {
+      const observed = semanticTimestamp(line.observed_through_ts);
+      const generated = semanticTimestamp(line.generated_at);
+      if (
+        observed !== undefined &&
+        generated !== undefined &&
+        observed <= observedThroughMs &&
+        generated <= generatedAtMs &&
+        nowMs < observed + SEMANTIC_LIVE_WINDOW_MS &&
+        (workBoundaryMs === undefined || observed >= workBoundaryMs) &&
+        (boundary === undefined || observed >= Date.parse(boundary))
+      ) {
+        monologue = {
+          ...presentField(line.field, line),
+          expires_at: new Date(observed + SEMANTIC_LIVE_WINDOW_MS).toISOString(),
+        };
+      }
+    }
     return {
       ...common,
+      ...(monologue ? { monologue } : {}),
       receipt: {
         reason_code: document.receipt.reason_code,
         ...(document.reader_outcome === "deferred"
@@ -235,7 +256,7 @@ function semanticDocumentUsage(document: SemanticAgentReadModelV2) {
 
 function presentField<T>(
   field: SemanticField<T>,
-  document: SemanticAgentReadModelV2,
+  document: Pick<SemanticAgentReadModelV2, "generated_at">,
 ): CodecSemanticPresented<T> {
   return {
     value: field.value,

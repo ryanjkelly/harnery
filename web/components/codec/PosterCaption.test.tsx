@@ -41,7 +41,9 @@ test("Theater labels invented self-talk and only shows it for live, accepted wor
   panel.semantic!.state = "current";
   panel.semantic!.reader_outcome = "invalid";
   expect(render()).not.toContain(line);
-  panel.semantic!.reader_outcome = "accepted";
+  panel.semantic!.state = "deferred";
+  panel.semantic!.reader_outcome = "deferred";
+  expect(render()).toContain(line);
   panel.activity.value = "idle";
   expect(render()).not.toContain(line);
 });

@@ -253,6 +253,8 @@ export const SemanticEvidenceV1Schema = StrictObject({
   evidence_digest: Sha256,
 });
 
+const MonologueText = Type.String({ minLength: 1, maxLength: 72 });
+
 function semanticMeaningSchema<C extends TSchema>(citation: C) {
   const field = <T extends TSchema>(
     value: T,
@@ -262,7 +264,7 @@ function semanticMeaningSchema<C extends TSchema>(citation: C) {
     headline: field(Type.String({ minLength: 1, maxLength: 60 })),
     summary: field(Type.String({ minLength: 1, maxLength: 240 })),
     phase: field(PhaseSchema),
-    monologue: Type.Optional(field(Type.String({ minLength: 1, maxLength: 72 }))),
+    monologue: Type.Optional(field(MonologueText)),
     expression_cue: Type.Optional(field(ExpressionCueSchema, { kind: "expression" })),
     purpose: Type.Optional(field(Type.String({ minLength: 1, maxLength: 180 }))),
     recent_result: Type.Optional(field(Type.String({ minLength: 1, maxLength: 180 }))),
@@ -364,6 +366,13 @@ export const SemanticInvalidReadModelV2Schema = StrictObject({
 export const SemanticDeferredReadModelV2Schema = StrictObject({
   ...ReadModelBase,
   reader_outcome: Type.Literal("deferred"),
+  previous_monologue: Type.Optional(
+    StrictObject({
+      generated_at: Timestamp,
+      observed_through_ts: Timestamp,
+      field: SemanticFieldSchema(MonologueText, EventId),
+    }),
+  ),
   reader: ReaderSchema,
   receipt: StrictObject({
     reason_code: Type.Union([Type.Literal("rate_cap"), Type.Literal("priority_reserve")]),

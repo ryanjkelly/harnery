@@ -2097,8 +2097,20 @@ function PanelStatusRail({ panel, parentName }: { panel: CodecPanelScene; parent
 function SemanticRead({ panel, current }: { panel: CodecPanelScene; current?: string }) {
   const semantic = codecSemantic(panel);
   if (!semantic) return null;
+  const monologue = imaginedMonologue(panel);
   if (semantic.state !== "current") {
-    return primaryIncident(panel) ? <small>AI summary · {summaryIssue(semantic)}</small> : null;
+    if (!monologue && !primaryIncident(panel)) return null;
+    return (
+      <small>
+        {monologue && (
+          <>
+            <i>Imagined · {monologue}</i>
+            <br />
+          </>
+        )}
+        AI summary · {summaryIssue(semantic)}
+      </small>
+    );
   }
   const working = isWorking(panel);
   const incident = primaryIncident(panel);
@@ -2111,7 +2123,6 @@ function SemanticRead({ panel, current }: { panel: CodecPanelScene; current?: st
         (working && line.text !== current && line.text !== panel.identity.task?.value)),
   );
   const attention = semantic.attention?.value !== citation ? semantic.attention : undefined;
-  const monologue = imaginedMonologue(panel);
   if (!briefLines.length && !monologue && !(working && (semantic.purpose || attention)))
     return null;
   const readerLabel = semantic.reader.resolved_model_id ?? semantic.reader.configured_model;

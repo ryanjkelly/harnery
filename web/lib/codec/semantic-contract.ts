@@ -17,14 +17,13 @@ export function codecSemantic(panel: CodecPanelScene): CodecSemanticChannel | un
 
 export function imaginedMonologue(panel: CodecPanelScene): string | undefined {
   const { semantic } = panel;
+  if (!semantic?.monologue || !canInferLiveWork(panel)) return undefined;
   if (
-    semantic?.state !== "current" ||
-    semantic.reader_outcome !== "accepted" ||
-    !canInferLiveWork(panel)
-  ) {
-    return undefined;
-  }
-  return semantic.monologue?.value.trim() || undefined;
+    (semantic.state === "current" && semantic.reader_outcome === "accepted") ||
+    (semantic.state === "deferred" && semantic.reader_outcome === "deferred")
+  )
+    return semantic.monologue.value.trim() || undefined;
+  return undefined;
 }
 
 export function setCodecSemantic(panel: CodecPanelScene, semantic: CodecSemanticChannel): void {

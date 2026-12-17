@@ -36,5 +36,10 @@ line. The field has no role in deciding status, expression or recovery.
 
 When a reply fails validation and includes a monologue, the reader removes
 that field and validates the rest again locally. An invalid report still
-fails. The same checks that retire a headline after a new turn, task change,
+fails.
+
+At the hourly call limit, a deferred receipt can replace a successful read
+within seconds. Keep just the previous line and its original event references
+and timestamps alongside that receipt. Repeated deferrals never extend its
+five-minute lifetime. The same checks that retire a headline after a new turn, task change,
 incident or expiry retire the monologue. Idle portraits stay quiet.

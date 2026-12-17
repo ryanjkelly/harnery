@@ -446,7 +446,14 @@ describe("semantic once", () => {
     const nextEvidence = evidence("b");
     const calls = { count: 0 };
     try {
-      const adapters = fakeAdapters(firstEvidence, calls);
+      const original = reply(firstEvidence);
+      const adapters = fakeAdapters(firstEvidence, calls, {
+        ...original,
+        meaning: {
+          ...original.meaning,
+          monologue: { ...original.meaning.headline, value: "Can I catch it in one test?" },
+        },
+      });
       await runSemanticOnce({
         coordRoot: root,
         evidence: [firstEvidence],
@@ -474,6 +481,28 @@ describe("semantic once", () => {
         }),
       );
       expect("meaning" in (inspectSemanticDocument(root, GENERATION) ?? {})).toBe(false);
+      const earlier = {
+        generated_at: NOW,
+        observed_through_ts: NOW,
+        field: { value: "Can I catch it in one test?", evidence_event_ids: [EVENT_TWO] },
+      };
+      expect(inspectSemanticDocument(root, GENERATION)).toMatchObject({
+        previous_monologue: earlier,
+      });
+      for (const [digest, minutes] of [
+        ["c", 2],
+        ["d", 5],
+      ] as const) {
+        await runSemanticOnce({
+          coordRoot: root,
+          evidence: [evidence(digest)],
+          adapters,
+          now: () => new Date(Date.parse(NOW) + minutes * 60_000),
+        });
+        const latest = inspectSemanticDocument(root, GENERATION);
+        if (minutes === 2) expect(latest).toMatchObject({ previous_monologue: earlier });
+        else expect(latest).not.toHaveProperty("previous_monologue");
+      }
       expect(calls.count).toBe(1);
     } finally {
       removeDir(root);

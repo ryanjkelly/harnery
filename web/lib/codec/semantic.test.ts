@@ -189,6 +189,53 @@ function unavailable(): SemanticAgentReadModelV2 {
 }
 
 describe("Codec semantic read model", () => {
+  test("a deferred refresh keeps only dialogue from the same live work until its original expiry", () => {
+    const root = fixtureRoot();
+    const { meaning, ...original } = accepted();
+    writeSemanticAgentDocument(root, {
+      ...original,
+      source: { ...original.source, observed_through_ts: NOW },
+      generated_at: NOW,
+      reader_outcome: "deferred",
+      receipt: { reason_code: "rate_cap", eligible_after: "2026-08-22T20:05:00.000Z" },
+      previous_monologue: {
+        field: meaning.monologue!,
+        observed_through_ts: original.source.observed_through_ts,
+        generated_at: original.generated_at,
+      },
+    });
+    const live = panel();
+    applySemanticReadModel(scene(live), source(), root, new Date(NOW));
+    expect(live.semantic).toMatchObject({
+      state: "deferred",
+      monologue: {
+        value: meaning.monologue!.value,
+        observed_at: original.generated_at,
+        expires_at: "2026-08-22T20:04:00.000Z",
+      },
+    });
+    expect(live.semantic?.headline).toBeUndefined();
+    expect(live.focus_bubble).toBeUndefined();
+    expect(codecEvidenceReceiptRows(live)).toContainEqual(
+      expect.objectContaining({ channel: "imagined monologue", evidence_event_ids: [EVENT] }),
+    );
+    const expired = panel();
+    applySemanticReadModel(scene(expired), source(), root, new Date("2026-08-22T20:04:00.000Z"));
+    expect(expired.semantic?.monologue).toBeUndefined();
+    const changed = panel();
+    applySemanticReadModel(
+      scene(changed),
+      [...source(), { ...source()[0]!, event_type: "coord.task_changed", ts: NOW }],
+      root,
+      new Date(NOW),
+    );
+    expect(changed.semantic?.monologue).toBeUndefined();
+    const failed = panel();
+    failed.last_failure = { ...failed.activity, value: { reason: "Tool failed", action: "Check" } };
+    applySemanticReadModel(scene(failed), source(), root, new Date(NOW));
+    expect(failed.semantic?.monologue).toBeUndefined();
+  });
+
   test("a newer failure invalidates earlier prose until a summary covers the failure", () => {
     const root = fixtureRoot();
     const p = panel({

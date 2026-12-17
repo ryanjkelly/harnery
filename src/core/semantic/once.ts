@@ -6,6 +6,7 @@ import {
 } from "./adapters.ts";
 import {
   SEMANTIC_EVIDENCE_CONTRACT_VERSION,
+  SEMANTIC_LIVE_WINDOW_MS,
   SEMANTIC_PROMPT_CONTRACT_VERSION,
   type SemanticAgentReadModelV2,
   type SemanticConfiguredModel,
@@ -326,6 +327,7 @@ export async function runSemanticOnce(input: RunSemanticOnceInput): Promise<Sema
           eligibleAfter,
           nowIso,
           allowance.shared.available > 0 && !lane.available ? "priority_reserve" : "rate_cap",
+          documents.get(item.generation_id),
         );
         save(deferred);
         outcomes.push({
@@ -616,9 +618,29 @@ function deferredDocument(
   eligibleAfter: string,
   generatedAt: string,
   reason: "rate_cap" | "priority_reserve",
+  previous: SemanticAgentReadModelV2 | undefined,
 ): SemanticAgentReadModelV2 {
+  // Keep the fictional line separate from the deferred read. It does not
+  // revive any factual claims or inherit the later observation time.
+  const line =
+    previous?.reader_outcome === "accepted" && previous.meaning.monologue
+      ? {
+          generated_at: previous.generated_at,
+          observed_through_ts: previous.source.observed_through_ts,
+          field: previous.meaning.monologue,
+        }
+      : previous?.reader_outcome === "deferred"
+        ? previous.previous_monologue
+        : undefined;
   return {
     ...documentBase(evidence, generatedAt),
+    ...(line &&
+    previous?.instance_id === evidence.instance_id &&
+    previous.generation_id === evidence.generation_id &&
+    previous.source.ledger_genesis_id === evidence.source.ledger_genesis_id &&
+    Date.parse(generatedAt) < Date.parse(line.observed_through_ts) + SEMANTIC_LIVE_WINDOW_MS
+      ? { previous_monologue: line }
+      : {}),
     reader_outcome: "deferred",
     reader: {
       harness: resolution.harness,

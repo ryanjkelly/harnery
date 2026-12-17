@@ -100,11 +100,13 @@ function addSemanticRows(rows: CodecEvidenceReceiptRow[], semantic: CodecSemanti
     evidence_event_ids: [semantic.observed_through_event_id],
     expires_at: semantic.expires_at,
   });
+  if (semantic.state === "current" || semantic.state === "deferred") {
+    addSemantic(rows, "imagined monologue", semantic.monologue);
+  }
   if (semantic.state !== "current") return;
   addSemantic(rows, "headline", semantic.headline);
   addSemantic(rows, "summary", semantic.summary);
   addSemantic(rows, "phase", semantic.phase);
-  addSemantic(rows, "imagined monologue", semantic.monologue);
   addSemantic(rows, "expression cue", semantic.expression_cue);
   addSemantic(rows, "purpose", semantic.purpose);
   addSemantic(rows, "recent result", semantic.recent_result);
