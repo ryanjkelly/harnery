@@ -97,15 +97,17 @@ export interface RepairNeed {
 export type ScriptRunner = (
   absScript: string,
   cwd: string,
-) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+) => Promise<{ exitCode: number; stdout: string; stderr: string; timedOut?: boolean }>;
 
 export interface CredsEngineDeps {
   /** The password store: Harnery's 1Password client or a host-supplied one. */
   op: CredentialStoreClient;
   /** Mirrors validated structurally when a registered file is one of them. */
   local?: LocalCredentials;
-  /** Runs a pull script. Defaults to spawning it directly with a 60-second limit. */
+  /** Runs a pull script. Defaults to spawning it directly with the `pullTimeoutMs` limit. */
   runScript?: ScriptRunner;
+  /** Limit for one pull script, in milliseconds. Defaults to five minutes. */
+  pullTimeoutMs?: number;
   now?: () => number;
 }
 
@@ -126,8 +128,9 @@ export class OpMissingError extends Error {
   }
 }
 
-const defaultRunScript: ScriptRunner = (absScript, cwd) =>
-  runProcess([absScript], { cwd, timeoutMs: 60_000 });
+// A script that reads many password-store items one at a time can pass a
+// minute, and the wait for a person to approve the store's prompt counts too.
+const DEFAULT_PULL_TIMEOUT_MS = 300_000;
 
 function usableCredentialValue(value: unknown): boolean {
   if (typeof value !== "string") return value !== null && value !== undefined;
@@ -142,7 +145,10 @@ function usableCredentialValue(value: unknown): boolean {
 
 /** Bind the credential engine to one host's registry and 1Password client. */
 export function createCredsEngine(config: CredsHostConfig, deps: CredsEngineDeps) {
-  const runScript = deps.runScript ?? defaultRunScript;
+  const pullTimeoutMs = deps.pullTimeoutMs ?? DEFAULT_PULL_TIMEOUT_MS;
+  const runScript: ScriptRunner =
+    deps.runScript ??
+    ((absScript, cwd) => runProcess([absScript], { cwd, timeoutMs: pullTimeoutMs }));
   const now = deps.now ?? Date.now;
   const store = config.store ?? ONE_PASSWORD_STORE;
 
@@ -321,7 +327,7 @@ export function createCredsEngine(config: CredsHostConfig, deps: CredsEngineDeps
       const file = filePath(spec);
       return [{ file, bytes: readFileSync(file), mode: statSync(file).mode & 0o777 }];
     });
-    let r: { exitCode: number; stdout: string; stderr: string };
+    let r: Awaited<ReturnType<ScriptRunner>>;
     try {
       if (abs) r = await runScript(abs, repoRoot(source.repo));
       else {
@@ -348,14 +354,12 @@ export function createCredsEngine(config: CredsHostConfig, deps: CredsEngineDeps
       }
     }
     const output = `${r.stderr}\n${r.stdout}`;
-    const detail =
-      r.exitCode === 0
+    const lastLines = (r.stderr || r.stdout).trim().split("\n").slice(-3).join("\n");
+    const detail = r.timedOut
+      ? `pull script timed out after ${Math.round(pullTimeoutMs / 1000)} seconds and was stopped${lastLines ? `\n${lastLines}` : ""}`
+      : r.exitCode === 0
         ? "pull exited successfully but local credentials remain unusable"
-        : (r.stderr || r.stdout || `pull exited ${r.exitCode}`)
-            .trim()
-            .split("\n")
-            .slice(-3)
-            .join("\n");
+        : lastLines || `pull exited ${r.exitCode}`;
     return { ok: false, detail, transport: isTransportFailure(output) };
   }
 

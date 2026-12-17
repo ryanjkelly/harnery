@@ -90,6 +90,45 @@ function engine(sources: CredentialSource[], extra: Partial<CredsHostConfig> = {
   );
 }
 
+describe("pull script limit", () => {
+  test.if(posix)("names a timeout and keeps the previous file", async () => {
+    const abs = join(root, "scripts", "pull-slow.sh");
+    writeFileSync(
+      abs,
+      '#!/usr/bin/env bash\necho "reading items" >&2\nprintf broken > slow.env\nexec sleep 20\n',
+    );
+    chmodSync(abs, 0o700);
+    writeFile(join(root, "slow.env"), "TOKEN=abc\n");
+    const e = createCredsEngine(
+      {
+        binName: "harn",
+        repoRoot: root,
+        repoName: "host",
+        sources: [
+          {
+            key: "slow",
+            repo: null,
+            script: "scripts/pull-slow.sh",
+            description: "slow",
+            files: [{ repo: null, path: "slow.env", requiredKeys: ["TOKEN"] }],
+          },
+        ],
+        manifest: [],
+        revisionStatePath: join(root, ".cache/creds/revisions.json"),
+        backoffStatePath: join(root, ".cache/creds/heal-failures.json"),
+        backoffHoursEnv: "HARN_TEST_BACKOFF_HOURS",
+      } as CredsHostConfig,
+      { op: op(), pullTimeoutMs: 1_000 },
+    );
+    const result = await e.pull("slow", { refresh: true });
+    expect(result.results[0]?.status).toBe("fail");
+    expect(result.results[0]?.stderr).toBe(
+      "pull script timed out after 1 seconds and was stopped\nreading items",
+    );
+    expect(readFileSync(join(root, "slow.env"), "utf8")).toBe("TOKEN=abc\n");
+  });
+});
+
 describe("fileReady", () => {
   test("requires usable effective values for required keys", () => {
     const e = engine([]);

@@ -16,6 +16,8 @@ export interface OpRunResult {
   exitCode: number;
   /** Spawn-level failure code, such as `"ENOENT"` when the binary is absent. */
   spawnErrno?: string;
+  /** Set when the child was killed for running past `timeoutMs`. */
+  timedOut?: boolean;
 }
 
 export interface OpRunOptions {
@@ -44,8 +46,14 @@ export function runProcess(argv: string[], opts: OpRunOptions = {}): Promise<OpR
     child.stderr?.on("data", (d: Buffer) => err.push(d));
 
     let settled = false;
+    let timedOut = false;
     const timer =
-      opts.timeoutMs === undefined ? undefined : setTimeout(() => child.kill(), opts.timeoutMs);
+      opts.timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true;
+            child.kill();
+          }, opts.timeoutMs);
     const finish = (exitCode: number, stderrOverride?: string, spawnErrno?: string): void => {
       if (settled) return;
       settled = true;
@@ -55,6 +63,7 @@ export function runProcess(argv: string[], opts: OpRunOptions = {}): Promise<OpR
         stderr: stderrOverride ?? Buffer.concat(err).toString("utf-8"),
         exitCode,
         ...(spawnErrno ? { spawnErrno } : {}),
+        ...(timedOut ? { timedOut } : {}),
       });
     };
     child.on("error", (e: NodeJS.ErrnoException) => finish(127, e.message, e.code));
