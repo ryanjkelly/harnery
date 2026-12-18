@@ -363,7 +363,6 @@ describe("semantic read-model contract", () => {
 
   test("binds fictional dialogue to the same evidence and drops only an invalid aside", () => {
     const source = evidence();
-    expect(buildSemanticPrompt(source).prompt).toContain("first-person self-talk");
     const wire = readerReply(source);
     const monologue = {
       ...wire.meaning.headline,
@@ -400,11 +399,14 @@ describe("semantic read-model contract", () => {
     );
   }
 
-  test("grounds status in the task and the latest declared work without style examples", () => {
+  test("asks for a thought about the work without dictating a first-person report", () => {
     const source = evidence();
     source.work_steps = [{ value: "Check missing columns in the export", event_id: EVENT_TWO }];
     const prompt = buildSemanticPrompt(source).prompt;
-    expect(prompt).toContain("status update");
+    expect(prompt).toContain("one imagined thought");
+    expect(prompt).toContain("recognizable without the task title");
+    expect(prompt).toContain("Do not open with I'm or I am");
+    expect(prompt).not.toMatch(/first-person self-talk|standalone status update/i);
     expect(prompt).not.toMatch(/examples of tone|stubborn comma|monologue_style/i);
     expect(dialogueCue(source)).toMatchObject({
       task: { value: source.task!.value, event_id: 1 },
@@ -421,7 +423,7 @@ describe("semantic read-model contract", () => {
     const wire = readerReply(source);
     wire.meaning.monologue = {
       ...wire.meaning.headline,
-      value: "I’m checking the export columns.",
+      value: "That last export column needs another look.",
       evidence_event_ids: [2],
     };
     expect(validateSemanticReaderReply(wire, source)).toEqual({ ok: true, value: reply() });
