@@ -2688,7 +2688,7 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  padding: 0.28rem 0.4rem 0.32rem 0.45rem;
+  padding: 0.28rem 0.55rem 0.32rem 0.45rem;
   border-top: 1px solid rgb(var(--codec-accent) / 0.55);
   border-left: 1px solid rgb(var(--codec-accent) / 0.55);
   border-radius: 0.55rem 0 0 0;
@@ -2698,6 +2698,8 @@
     700 0.66rem / 1.2 var(--font-geist-mono),
     monospace;
   letter-spacing: 0.05em;
+  /* Close the monospace space after "@" to a little more than a letter gap. */
+  word-spacing: -0.4em;
   text-transform: uppercase;
 }
 .posterName {
