@@ -405,7 +405,8 @@ describe("semantic read-model contract", () => {
     const prompt = buildSemanticPrompt(source).prompt;
     expect(prompt).toContain("one imagined thought");
     expect(prompt).toContain("recognizable without the task title");
-    expect(prompt).toContain("Do not open with I'm or I am");
+    expect(prompt).toContain("Use five to ten words that sound natural aloud.");
+    expect(prompt).not.toMatch(/Do not open with|Avoid need, needs|Skip progress reports/);
     expect(prompt).not.toMatch(/first-person self-talk|standalone status update/i);
     expect(prompt).not.toMatch(/examples of tone|stubborn comma|monologue_style/i);
     expect(dialogueCue(source)).toMatchObject({
