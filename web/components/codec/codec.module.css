@@ -2688,7 +2688,7 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  padding: 0.28rem 0.7rem 0.32rem 0.45rem;
+  padding: 0.28rem 0.4rem 0.32rem 0.45rem;
   border-top: 1px solid rgb(var(--codec-accent) / 0.55);
   border-left: 1px solid rgb(var(--codec-accent) / 0.55);
   border-radius: 0.55rem 0 0 0;
