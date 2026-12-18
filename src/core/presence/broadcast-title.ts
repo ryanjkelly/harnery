@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { stateDirMode, stateFileMode, stateModeTooOpen } from "../storage/modes.ts";
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const directory = (root: string) => join(root, ".harnery", "private", "codec-captions");
@@ -32,9 +33,12 @@ export function writeBroadcastTitle(
     return;
   }
   if (!validBroadcastTitle(title)) throw new Error("Invalid broadcast title");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  mkdirSync(dir, { recursive: true, mode: stateDirMode() });
   const tmp = join(dir, randomUUID());
-  writeFileSync(tmp, JSON.stringify({ taskHash: hash(task), title }), { mode: 0o600, flag: "wx" });
+  writeFileSync(tmp, JSON.stringify({ taskHash: hash(task), title }), {
+    mode: stateFileMode(),
+    flag: "wx",
+  });
   renameSync(tmp, path);
 }
 
@@ -47,8 +51,7 @@ export function readBroadcastTitle(
   try {
     const path = join(directory(root), hash(id) + ".json");
     const stat = lstatSync(path);
-    if (!stat.isFile() || stat.size > 1024 || (process.platform !== "win32" && stat.mode & 0o077))
-      return;
+    if (!stat.isFile() || stat.size > 1024 || stateModeTooOpen(stat.mode)) return;
     const value = JSON.parse(readFileSync(path, "utf8"));
     if (value.taskHash === hash(task) && validBroadcastTitle(value.title)) return value.title;
   } catch {

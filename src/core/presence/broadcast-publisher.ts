@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import { personalModeTooOpen } from "../storage/modes.ts";
 import {
   BROADCAST_LABEL,
   type BroadcastConfig,
@@ -30,7 +31,7 @@ export function readBroadcastConfig(root: string): BroadcastConfig | undefined {
       if (!file.isFile() || file.nlink !== 1 || file.size > 4096) return;
       if (
         process.platform !== "win32" &&
-        ((file.mode & 0o077) !== 0 || file.uid !== process.getuid?.())
+        (personalModeTooOpen(file.mode) || file.uid !== process.getuid?.())
       )
         return;
       const { url, token, machine } = JSON.parse(readFileSync(fd, "utf8"));

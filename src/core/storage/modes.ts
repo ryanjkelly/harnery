@@ -32,6 +32,14 @@ export const PERSONAL_DIR_MODE = 0o700;
 /** File mode for personal state in the user's home, such as a per-install secret key. */
 export const PERSONAL_FILE_MODE = 0o600;
 
+/** Machine credentials must stay private even when the project shares other files. */
+export function personalModeTooOpen(
+  mode: number,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform !== "win32" && (mode & 0o077) !== 0;
+}
+
 export function resetStorageSharing(): void {
   resolved = undefined;
 }
