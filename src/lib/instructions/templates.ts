@@ -666,7 +666,7 @@ browser), and never in your agent app's own browser. After a bot check or an
 unusual-sign-in warning, stop and tell the person; never retry it
 automatically.
 
-## One desktop, one holder
+## How to check who controls the desktop
 
 Every agent on this machine shares one desktop. \`call\` takes a lease for you
 and refreshes it on every call; it lapses after a short idle period.
