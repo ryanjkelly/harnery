@@ -48,6 +48,7 @@ export interface BroadcastAgent {
 }
 
 export interface BroadcastConfig {
+  gateway?: { endpoint: string; name: string; value: string };
   url: string;
   machine: string;
   token: string;

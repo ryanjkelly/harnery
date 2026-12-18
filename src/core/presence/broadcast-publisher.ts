@@ -34,7 +34,7 @@ export function readBroadcastConfig(root: string): BroadcastConfig | undefined {
         (personalModeTooOpen(file.mode) || file.uid !== process.getuid?.())
       )
         return;
-      const { url, token, machine } = JSON.parse(readFileSync(fd, "utf8"));
+      const { url, token, machine, gateway } = JSON.parse(readFileSync(fd, "utf8"));
       if (
         typeof token !== "string" ||
         !/^[A-Za-z0-9_-]{43,128}$/.test(token) ||
@@ -50,6 +50,26 @@ export function readBroadcastConfig(root: string): BroadcastConfig | undefined {
         !(target.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(target.hostname))
       )
         return;
+      // A front door may have its own credential. Pin that credential to
+      // one exact destination even if an operator edits the receiver URL.
+      if (gateway !== undefined) {
+        if (
+          target.protocol !== "https:" ||
+          gateway?.endpoint !== target.href ||
+          typeof gateway.name !== "string" ||
+          !/^X-[A-Za-z0-9-]{1,60}$/i.test(gateway.name) ||
+          /^x-(?:forwarded|original|rewrite|real-ip|http-method)/i.test(gateway.name) ||
+          typeof gateway.value !== "string" ||
+          !/^[!-~]{1,1024}$/.test(gateway.value)
+        )
+          return;
+        return {
+          url: target.href,
+          token,
+          machine,
+          gateway: { endpoint: target.href, name: gateway.name, value: gateway.value },
+        };
+      }
       return { url: target.href, token, machine };
     } finally {
       closeSync(fd);
@@ -69,6 +89,9 @@ async function postFrame(
     method: "POST",
     redirect: "error",
     headers: {
+      ...(config.gateway && config.url === config.gateway.endpoint
+        ? { [config.gateway.name]: config.gateway.value }
+        : {}),
       origin: new URL(config.url).origin,
       "content-type": "application/json",
       authorization: `Bearer ${config.token}`,

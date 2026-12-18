@@ -28,6 +28,9 @@ The existing presence daemon reads a machine-local file at
 Set `url` to a trusted HTTPS endpoint, `machine` to a display label, and
 `token` to an independent random bearer credential per machine. Keep the
 relay enabled so hooks start the daemon. The publisher refuses redirects so the token stays on the configured host.
+If an access gateway needs its own credential, the optional `gateway`
+object names the exact HTTPS `endpoint`, an `X-` header `name` and its
+`value`. A different destination disables publication.
 Removing the file stops publication. The receiver should revoke the token
 to remove that machine immediately.
 

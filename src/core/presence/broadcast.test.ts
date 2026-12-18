@@ -234,3 +234,24 @@ test("host guard can block every broadcast without revealing a reason", async ()
   await publisher.tick();
   expect(reports).toEqual(["blocked"]);
 });
+
+test("a private gateway header is pinned to one exact secure target", () => {
+  const url = "https://example.invalid/ingest";
+  const gateway = { endpoint: url, name: "X-Viewer-Key", value: "private" };
+  for (const override of [
+    { endpoint: "https://example.invalid/other" },
+    { name: "Authorization" },
+    { name: "X-Forwarded-Host" },
+    { value: "a\nb" },
+    null,
+  ]) {
+    writeFileSync(
+      path,
+      JSON.stringify({ ...config, url, gateway: override && { ...gateway, ...override } }),
+      { mode: 0o600 },
+    );
+    expect(readBroadcastConfig(root)).toBeUndefined();
+  }
+  writeFileSync(path, JSON.stringify({ ...config, url, gateway }), { mode: 0o600 });
+  expect(readBroadcastConfig(root)?.gateway).toEqual(gateway);
+});
