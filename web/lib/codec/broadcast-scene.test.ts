@@ -41,6 +41,18 @@ const scene = (time: number, overrides: Partial<BroadcastFrame> = {}) =>
   broadcastScene({ now: time, frames: [{ ...frame, ...overrides }] }, packs);
 
 describe("standalone broadcast scene", () => {
+  test("shares the available imagined lines across machines without repeating one", () => {
+    const frames = ["one", "two", "three", "four"].map((machine) => ({ ...frame, machine }));
+    const panels = broadcastScene({ now, frames }, packs).panels;
+    const lines = panels.map(imaginedMonologue).filter(Boolean);
+    expect(lines).toHaveLength(3);
+    expect(new Set(lines).size).toBe(lines.length);
+    expect(theaterCaptions(panels.at(-1)!)).toEqual({
+      primary: child.title,
+      detail: "Running tests",
+    });
+  });
+
   test("renders canonical portraits, approved assignments, and bounded action captions", () => {
     const [anna, bob] = scene(now).panels;
     expect(anna!.character).toMatchObject({ pack_id: "f01-a", neutral_motion: true });

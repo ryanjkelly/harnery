@@ -92,6 +92,10 @@ try {
   await page.goto(new URL("/wall", server.url).href);
   await page.locator('[data-theater="true"]').waitFor();
   assert.equal(
+    await page.locator('link[rel="stylesheet"]').evaluate((link: HTMLLinkElement) => link.href),
+    new URL(`${mount}viewer.css`, server.url).href,
+  );
+  assert.equal(
     await page.locator("[data-codec-director-toggle]").getAttribute("aria-pressed"),
     "true",
   );

@@ -28,7 +28,9 @@ const feed: CodecViewerFeed = {
 };
 
 // Keep fragment references in the animated SVGs local to this document.
-// Static assets remember their original base in viewer.ts.
+// Pin the stylesheet first so the browser never resolves it at the site root.
+const stylesheet = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"]');
+if (stylesheet) stylesheet.setAttribute("href", stylesheet.href);
 document.querySelector("base")?.remove();
 const root = createRoot(document.getElementById("root")!);
 const params = new URLSearchParams(location.search);

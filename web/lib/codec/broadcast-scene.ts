@@ -92,6 +92,7 @@ function panelFor(
   frame: BroadcastFrame,
   now: number,
   packs: readonly Portrait[],
+  spoken: Set<string>,
 ): CodecPanelScene {
   const online = now - frame.at < 30_000;
   const presence = online ? "online" : "unknown";
@@ -195,12 +196,17 @@ function panelFor(
   }
   if (latest && activity === "working" && lifecycle === "active") {
     const label = captions[latest.category];
-    const lines = asides[latest.category];
+    const lines =
+      latest.outcome === "error" ? ["Which part should I check first?"] : asides[latest.category];
     if (now - Date.parse(latest.ts) < 45_000 && lines.length) {
-      panel.broadcastAside =
-        latest.outcome === "error"
-          ? "Which part should I check first?"
-          : lines[Number.parseInt(latest.event_id.slice(-6), 16) % lines.length];
+      const start = Number.parseInt(latest.event_id.slice(-6), 16) % lines.length;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[(start + i) % lines.length];
+        if (!line || spoken.has(line)) continue;
+        spoken.add(line);
+        panel.broadcastAside = line;
+        break;
+      }
     }
     if (latest.outcome === "started") {
       panel.operation = projection(
@@ -237,6 +243,7 @@ export function broadcastScene({ frames, now }: BroadcastSnapshot, packs = built
     remote_machines: [],
     transients: [],
   };
+  const spoken = new Set<string>();
   for (const frame of frames) {
     if (frame.v !== 1 || now - frame.at >= 45_000) continue;
     const age = Math.max(0, now - frame.at);
@@ -248,7 +255,7 @@ export function broadcastScene({ frames, now }: BroadcastSnapshot, packs = built
       visible_agent_count: frame.agents.length,
     });
     for (const agent of frame.agents) {
-      scene.panels.push(panelFor(agent, frame, now, packs));
+      scene.panels.push(panelFor(agent, frame, now, packs, spoken));
     }
     const ids = new Set(frame.agents.map((a) => a.id));
     for (const cue of frame.cues) {
