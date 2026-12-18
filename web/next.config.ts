@@ -15,6 +15,9 @@ const browserPackages = [
 );
 
 const nextConfig: NextConfig = {
+  // Next 16.5 `next dev` otherwise writes its own "upgrade reminders" block
+  // into this folder's AGENTS.md. Keep instruction files hand-edited.
+  experimental: { agentUpgrade: false },
   // A supervising host can build into a staging directory while the previous
   // bundle keeps serving, then swap directories. Default stays Next's `.next`.
   ...(process.env.HARNERY_WEB_DIST_DIR ? { distDir: process.env.HARNERY_WEB_DIST_DIR } : {}),
