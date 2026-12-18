@@ -105,6 +105,7 @@ import {
 } from "@/lib/codec/semantic-usage";
 import { summarizeCodecTeam } from "@/lib/codec/team-summary";
 import { theaterCaption, theaterGrid } from "@/lib/codec/theater";
+import { type CodecViewerFeed, standaloneViewer } from "@/lib/codec/viewer";
 import { wallGroups } from "@/lib/codec/wall-groups";
 import { useLiveSignal } from "@/lib/useLiveSignal";
 import { CodecCardAudit } from "./CodecCardAudit";
@@ -166,6 +167,7 @@ export type CodecDisplayLayout =
 
 interface CodecViewProps {
   initialScene: CodecScene;
+  feed?: CodecViewerFeed;
   initialTheater?: boolean;
   initialDirector?: boolean;
   mode?: CodecViewMode;
@@ -185,6 +187,7 @@ function SessionDurations({ panel }: { panel: CodecPanelScene }) {
 
 export function CodecView({
   initialScene,
+  feed,
   mode = "live",
   initialTheater = mode === "live",
   initialDirector = false,
@@ -203,7 +206,8 @@ export function CodecView({
     broadcastRef.current?.clear();
     if (mode === "live") {
       const url = new URL(window.location.href);
-      if (director) url.searchParams.delete("director");
+      if (director && standaloneViewer) url.searchParams.set("director", "0");
+      else if (director) url.searchParams.delete("director");
       else url.searchParams.set("director", "1");
       window.history.replaceState(null, "", url);
     }
@@ -378,7 +382,8 @@ export function CodecView({
 
   const parseScene = (ev: MessageEvent): CodecScene | null => {
     try {
-      return parseCodecScene(JSON.parse(ev.data as string));
+      const value: unknown = JSON.parse(ev.data as string);
+      return feed ? feed.decode(value) : parseCodecScene(value);
     } catch {
       return null;
     }
@@ -394,8 +399,9 @@ export function CodecView({
           setLastSignalAt(new Date().toISOString());
           setFeedFault(false);
         },
+        feed,
       ),
-    [ingestScene],
+    [ingestScene, feed],
   );
 
   useEffect(() => {
@@ -413,7 +419,7 @@ export function CodecView({
   };
 
   useLiveSignal({
-    streamUrl: "/api/codec-stream",
+    streamUrl: feed?.streamUrl ?? "/api/codec-stream",
     staleMs: CODEC_FEED_STALE_AFTER_MS,
     events: {
       snapshot: (ev) => receiveScene(ev, false),
@@ -685,7 +691,7 @@ export function CodecView({
             <h1 className={styles.codecTitle}>
               {mode === "replay" ? "Codec replay" : mode === "debug" ? "Codec debug" : "Codec"}
             </h1>
-            {mode !== "live" ? (
+            {standaloneViewer ? null : mode !== "live" ? (
               <Link className={styles.rosterLink} href="/codec" prefetch={false}>
                 Live Codec
               </Link>
@@ -781,7 +787,7 @@ export function CodecView({
               <SemanticServiceUsage status={scene.semantic_service} />
             )}
           </div>
-          {!theater && mode === "live" && <CodecCardAudit scene={scene} />}
+          {!standaloneViewer && !theater && mode === "live" && <CodecCardAudit scene={scene} />}
           <SceneControls
             theater={theater}
             remoteAvailable={scene.remote_machines.length > 0}
@@ -809,7 +815,7 @@ export function CodecView({
                 key={inspectedPanel.instance_id}
                 panel={inspectedPanel}
                 scene={scene}
-                live={mode === "live"}
+                live={!standaloneViewer && mode === "live"}
                 stale={feedHealth.stale}
                 onClose={() => setInspected(null)}
               >
@@ -1117,7 +1123,7 @@ function MobileCodecPanel({
           <InspectName panel={panel} className={styles.mobileCardName} />
         </div>
         <div className={styles.cardUtilities}>
-          {panel.has_artifact_workspace && (
+          {!standaloneViewer && panel.has_artifact_workspace && (
             <a
               data-codec-artifacts-link
               href={`/browse?agent=${encodeURIComponent(panel.instance_id)}`}
@@ -1332,6 +1338,7 @@ export function createCodecSnapshotLoader(
     options: { cache: "no-store"; signal: AbortSignal; headers?: Record<string, string> },
   ) => Promise<SnapshotResponse> = fetch,
   onUnchanged?: () => void,
+  feed?: CodecViewerFeed,
 ) {
   let active: AbortController | null = null;
   let etag: string | null = null;
@@ -1351,7 +1358,7 @@ export function createCodecSnapshotLoader(
       : controller.signal;
     active = controller;
     try {
-      const response = await fetchSnapshot("/api/codec-scene", {
+      const response = await fetchSnapshot(feed?.snapshotUrl ?? "/api/codec-scene", {
         cache: "no-store",
         signal,
         ...(etag ? { headers: { "If-None-Match": etag } } : {}),
@@ -1361,11 +1368,15 @@ export function createCodecSnapshotLoader(
         onUnchanged?.();
         return;
       }
+      if (feed && (response.status === 401 || response.status === 403)) {
+        feed.onAccessDenied();
+        return;
+      }
       if (!response.ok) throw new Error("Codec snapshot request failed");
       const next: unknown = await response.json();
       // Aborting fetch is best effort; a response may already be decoding.
       if (active !== controller || signal.aborted) return;
-      const scene = parseCodecScene(next);
+      const scene = feed ? feed.decode(next) : parseCodecScene(next);
       if (!scene) throw new Error("Codec snapshot returned an unsupported scene");
       onScene(scene);
       etag = response.headers?.get("etag") ?? null;
@@ -1882,7 +1893,7 @@ const CodecPanel = memo(function CodecPanel({
                 </Tooltip>
               </div>
               <div className={styles.cardUtilities}>
-                {panel.has_artifact_workspace && (
+                {!standaloneViewer && panel.has_artifact_workspace && (
                   <Tooltip
                     side="bottom"
                     align="end"
@@ -2408,7 +2419,7 @@ function ArtifactCue({ cue }: { cue: NonNullable<CodecPanelScene["artifact_cue"]
 function ArtifactCueDetails({ cue }: { cue: NonNullable<CodecPanelScene["artifact_cue"]> }) {
   const [previewFailed, setPreviewFailed] = useState(false);
   const imageHash = cue.value.kind === "image" ? cue.value.image_hash : undefined;
-  const imageUrl = imageHash ? `/api/image/${imageHash}` : undefined;
+  const imageUrl = !standaloneViewer && imageHash ? `/api/image/${imageHash}` : undefined;
   return (
     <div className="space-y-2">
       <div>

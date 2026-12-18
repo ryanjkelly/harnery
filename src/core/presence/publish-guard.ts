@@ -1,7 +1,7 @@
 /**
  * Host-supplied pre-publish content guard (ADR 0286).
  *
- * Presence, mail, docket and feed payloads leave the machine: the git-refs
+ * Presence, broadcast, mail, docket and feed payloads leave the machine: the git-refs
  * transport pushes them to `refs/harnery/<kind>/<machine>` on origin, and the
  * relay transport sends presence frames to every peer in the room. A host
  * repository that keeps sensitive or regulated content out of shared Git refs
@@ -31,7 +31,7 @@ import { windowsLaunch } from "../../lib/windows-launch.ts";
 import { PublishCheckConfigError, readPublishCheckConfig } from "../config.ts";
 
 /** The outbound payload families the guard inspects. */
-export type PublishKind = "presence" | "mail" | "docket" | "feed";
+export type PublishKind = "broadcast" | "presence" | "mail" | "docket" | "feed";
 
 /** Schema tag of the stdin envelope a publish check receives. */
 export const PUBLISH_CHECK_SCHEMA = "harnery.publish-check/v1";

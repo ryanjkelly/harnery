@@ -16,6 +16,7 @@ export function codecSemantic(panel: CodecPanelScene): CodecSemanticChannel | un
 }
 
 export function imaginedMonologue(panel: CodecPanelScene): string | undefined {
+  if (panel.broadcastAside && canInferLiveWork(panel)) return panel.broadcastAside;
   const { semantic } = panel;
   if (!semantic?.monologue || !canInferLiveWork(panel)) return undefined;
   if (

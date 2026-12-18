@@ -187,6 +187,7 @@ import {
   peerInbox,
   sendPeerMessage,
 } from "../core/inbox/peer-messages.ts";
+import { validBroadcastTitle, writeBroadcastTitle } from "../core/presence/broadcast-title.ts";
 import { type RemoteMachine, readRemoteMachines } from "../core/presence/index.ts";
 import { formatResourceSummary, readResourceStatus } from "../core/resources/status.ts";
 import { parseDurationMs } from "../lib/duration.ts";
@@ -495,7 +496,11 @@ export function registerAgentsCommand(
       "--session-id <id>",
       `Set the task on the heartbeat with this session_id directly, bypassing the ppid walk. Mirror of \`status --session-id\`: use it when the ppid walk can't resolve self (e.g. Cursor, whose shell tool calls don't descend from a pid-map-registered anchor). Discover the id via \`${binName} agents list --json\`.`,
     )
-    .action((text: string[], opts: { sessionId?: string }) => {
+    .option(
+      "--broadcast-title <title>",
+      "Optional caption for viewers of this assignment. Share only non-sensitive text. Pass an empty string to remove it.",
+    )
+    .action((text: string[], opts: { sessionId?: string; broadcastTitle?: string }) => {
       runSetTask(text.join(" "), opts);
     });
 
@@ -2234,7 +2239,14 @@ function runHandoffAccept(paths: string[]): void {
   });
 }
 
-function runSetTask(task: string, opts?: { sessionId?: string }): void {
+function runSetTask(task: string, opts?: { sessionId?: string; broadcastTitle?: string }): void {
+  if (opts?.broadcastTitle && !validBroadcastTitle(opts.broadcastTitle)) {
+    emit.error({
+      code: "invalid_broadcast_title",
+      message: "Use 1–96 visible characters on one line.",
+    });
+    process.exit(1);
+  }
   task = sanitizeStatusLabel(task);
   const root = monorepoRoot();
   if (!root) {
@@ -2301,6 +2313,18 @@ function runSetTask(task: string, opts?: { sessionId?: string }): void {
   }
 
   const hb = readCurrentCoordinationRow(myOwner);
+
+  if (hb && (opts?.broadcastTitle !== undefined || priorHb?.task !== hb.task)) {
+    try {
+      writeBroadcastTitle(root, hb.v3_instance_id, hb.task, opts?.broadcastTitle ?? "");
+    } catch {
+      emit.error({
+        code: "broadcast_title_failed",
+        message: "Task saved, but the local broadcast caption could not be updated.",
+      });
+      process.exit(1);
+    }
+  }
 
   // The naming call: the mutation just stamped `suggested_session_name` for
   // the first time. `first_of_session: true` means exactly "this call produced

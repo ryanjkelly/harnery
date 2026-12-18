@@ -15,6 +15,7 @@
  */
 
 import type { CodecPanelScene } from "./contracts";
+import { standaloneViewer, viewerAssets } from "./viewer";
 
 /** Backoff between retries of one failed source. Length bounds the attempts. */
 export const PORTRAIT_RETRY_DELAYS_MS: readonly number[] = [2_000, 6_000, 18_000];
@@ -31,7 +32,9 @@ export interface PortraitFailure {
 /** The portrait URL for a bound pack, or null when the panel has no usable pack. */
 export function portraitSource(panel: CodecPanelScene): string | null {
   if (panel.character.pack_id === "fallback-neutral") return null;
-  return `/api/codec-pack/${encodeURIComponent(panel.character.pack_id)}/${encodeURIComponent(panel.expression.value)}?v=${encodeURIComponent(panel.character.pack_version)}`;
+  const path = `${encodeURIComponent(panel.character.pack_id)}/${encodeURIComponent(panel.expression.value)}`;
+  const base = standaloneViewer ? `${viewerAssets}assets/${path}.webp` : `/api/codec-pack/${path}`;
+  return `${base}?v=${encodeURIComponent(panel.character.pack_version)}`;
 }
 
 /** Record one more failed request for `source`; unrelated history is dropped. */

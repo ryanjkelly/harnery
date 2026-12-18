@@ -466,6 +466,8 @@ export interface CodecPanelScene {
   telemetry?: Presented<CodecTelemetry>;
   /** Bounded explanation for a degraded observer cue. */
   telemetry_reason?: Presented<CodecTelemetryReason>;
+  /** Viewer-only fiction selected from public action categories. */
+  broadcastAside?: string;
   /** Local-only bounded interpretation of this generation's current evidence. */
   semantic?: CodecSemanticChannel;
   /** Present only on panels read from another machine's presence relay. */

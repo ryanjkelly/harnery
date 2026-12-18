@@ -5,6 +5,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { adapterLabel } from "@/lib/adapter";
 import type { CodecPanelScene } from "@/lib/codec/contracts";
 import { badgeModel, EFFORT_LEVELS, reportedRuntime } from "@/lib/codec/runtime-labels";
+import { standaloneViewer, viewerAssets } from "@/lib/codec/viewer";
 import styles from "./codecRuntime.module.css";
 
 // Keep asset URLs local and independent of arbitrary runtime identifiers.
@@ -20,7 +21,8 @@ const providers = new Set(["openai", "anthropic", "google", "gemini"]);
 
 function logoUrl(name?: string | null) {
   const id = name?.trim().toLowerCase();
-  return id && (harnessColors.has(id) || providers.has(id)) ? `/codec-logos/${id}.svg` : null;
+  const base = standaloneViewer ? `${viewerAssets}codec-logos` : "/codec-logos";
+  return id && (harnessColors.has(id) || providers.has(id)) ? `${base}/${id}.svg` : null;
 }
 
 function HarnessMark({ name }: { name: string | null }) {

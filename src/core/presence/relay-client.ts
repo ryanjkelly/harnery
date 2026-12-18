@@ -65,6 +65,7 @@ import {
 import { closeProcessLoggers, legacyLogFields, processLogger } from "../storage/logger.ts";
 import { RotatingTextSink } from "../storage/process-log.ts";
 import { buildPresenceBlob, type PresenceBlob } from "./blob.ts";
+import { BroadcastPublisher } from "./broadcast-publisher.ts";
 import { originUrl, rootCommitSha, sanitizeRefComponent } from "./git.ts";
 import { checkPublishContent, PUBLISH_GUARD_RECHECK_SECS } from "./publish-guard.ts";
 import {
@@ -855,6 +856,13 @@ export async function runRelayDaemon(
     }
   };
 
+  // An optional viewer endpoint stays live even during a WebSocket outage.
+  // A timer, independent of the debounce below, bounds latency under load.
+  const broadcast = new BroadcastPublisher(coordRoot, (status) =>
+    log(`viewer broadcast ${status}`, `broadcast_${status}`),
+  );
+  const broadcastTick = setInterval(() => void broadcast.tick(), 1000);
+  void broadcast.tick();
   connect();
 
   // Publish on canonical V3 ledger change (debounced).
@@ -862,6 +870,7 @@ export async function runRelayDaemon(
   const activeLedger = eventV3ActiveWatchPath(coordRoot);
   try {
     watch(activeLedger, () => {
+      broadcast.changed();
       if (debounce) clearTimeout(debounce);
       debounce = setTimeout(() => void publishNow(), WATCH_DEBOUNCE_MS);
     });
@@ -873,10 +882,12 @@ export async function runRelayDaemon(
   // event before the process exits. The instance lock is never released by
   // hand: process exit releases it, so it is held until the socket is gone.
   const shutdown = (closeReason: string, beforeExit?: () => void): void => {
+    if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(broadcastTick);
     clearInterval(interval);
     clearInterval(supersedeCheck);
-    void closeRelaySocket(ws, closeReason)
+    void Promise.all([closeRelaySocket(ws, closeReason), broadcast.stop()])
       .then(() => beforeExit?.())
       .then(() => closeProcessLoggers())
       .finally(() => process.exit(0));
@@ -935,6 +946,9 @@ export async function runRelayDaemon(
       });
     }
   }, KEEPALIVE_MS);
+
+  process.once("SIGTERM", () => shutdown("terminated"));
+  process.once("SIGINT", () => shutdown("interrupted"));
 
   // Never resolves in normal operation; exits happen above.
   return await new Promise<number>(() => {});

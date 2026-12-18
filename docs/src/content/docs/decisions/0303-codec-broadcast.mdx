@@ -1,0 +1,55 @@
+---
+title: "ADR 0303: Broadcast a read-only Codec wall"
+description: How a host can show live work without giving viewers access to a workspace.
+sidebar:
+  order: 303
+---
+
+**Date:** 2026-12-18
+
+**Status:** Accepted
+
+## Context
+
+A team wants to watch Theater across machines with all dashboards closed.
+A dashboard scene can include private intents. A relay member can read file
+paths and session IDs, and a complete scene can exceed the 16 KiB frame limit.
+
+## Alternatives considered
+
+Forwarding the dashboard would also expose developer routes. Reusing a
+presence room gives a viewer the same key as a publisher. A second dashboard
+implementation would drift from Theater whenever the animation rules change.
+
+## Decision
+
+The existing presence daemon reads a machine-local file at
+`.harnery/private/codec-broadcast.json` with owner-only permissions (0600).
+Set `url` to a trusted HTTPS endpoint, `machine` to a display label, and
+`token` to an independent random bearer credential per machine. Keep the
+relay enabled so hooks start the daemon. The publisher refuses redirects so the token stays on the configured host.
+Removing the file stops publication. The receiver should revoke the token
+to remove that machine immediately.
+
+The publisher sends a complete version 1 JSON frame by POST on change and
+at least every 15 seconds while connected. It aliases IDs per machine,
+retains event times and parent links, and exposes action categories.
+The optional `agents set-task --broadcast-title "Review draft" "private task"`
+caption is visible to the entire audience. Keep personal and confidential
+details out of it. An assignment change clears the caption. A host publish
+check can refuse the frame before transmission.
+
+From the dashboard package run `bun scripts/build-codec-viewer.ts OUTPUT /api/wall`
+to export the viewer and artwork. Serve it behind the host's own sign-in
+gate. That host supplies `/api/wall/snapshot` and `/api/wall/stream`.
+Both send the current list of frames and server time in milliseconds as
+`{ frames, now }`. Start each stream with a named snapshot, then send scene
+events on changes and heartbeats while quiet. Expire silent machines after
+45 seconds and recheck the viewer's access on reconnect.
+
+## Result
+
+When a viewer reconnects, Theater draws the latest
+portraits without replaying old messages or celebrations. Imagined lines
+come from a small collection indexed by public actions. The viewer never
+needs a local summary, private command, raw error or transcript.
