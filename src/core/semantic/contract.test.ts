@@ -397,17 +397,43 @@ describe("semantic read-model contract", () => {
     );
   }
 
-  test("varies the style across requests without changing it on retry", () => {
-    const styles = new Set<string>();
-    for (let index = 0; index < 64; index++) {
-      const source = evidence();
-      source.evidence_digest = `sha256:${index.toString(16).padStart(64, "0")}`;
-      const cue = dialogueCue(source);
-      expect(dialogueCue(source).monologue_style).toBe(cue.monologue_style);
-      expect(cue.question_event_ids).toEqual([]);
-      styles.add(cue.monologue_style);
+  test("grounds status in the task and the latest declared work without style examples", () => {
+    const source = evidence();
+    source.work_steps = [{ value: "Check missing columns in the export", event_id: EVENT_TWO }];
+    const prompt = buildSemanticPrompt(source).prompt;
+    expect(prompt).toContain("status update");
+    expect(prompt).not.toMatch(/examples of tone|stubborn comma|monologue_style/i);
+    expect(dialogueCue(source)).toMatchObject({
+      task: { value: source.task!.value, event_id: 1 },
+      work_steps: [{ value: source.work_steps[0].value, event_id: 2 }],
+      question_event_ids: [],
+    });
+    source.work_steps[0].value = "Email a@example.com";
+    expect(() => buildSemanticPrompt(source)).toThrow(/privacy/);
+  });
+
+  test("a generic action cannot support dialogue on its own", () => {
+    const source = evidence();
+    source.recent[0].kind = "action";
+    const wire = readerReply(source);
+    wire.meaning.monologue = {
+      ...wire.meaning.headline,
+      value: "I’m checking the export columns.",
+      evidence_event_ids: [2],
+    };
+    expect(validateSemanticReaderReply(wire, source)).toEqual({ ok: true, value: reply() });
+    source.work_steps = [{ value: "Check export columns", event_id: EVENT_TWO }];
+    expect(validateSemanticReaderReply(wire, source)).toMatchObject({
+      ok: true,
+      value: { meaning: { monologue: { value: wire.meaning.monologue.value } } },
+    });
+    for (const line of [
+      "Just me and this command line.",
+      "Checking the export. A command just succeeded.",
+    ]) {
+      wire.meaning.monologue.value = line;
+      expect(validateSemanticReaderReply(wire, source)).toEqual({ ok: true, value: reply() });
     }
-    expect(styles.size).toBe(5);
   });
 
   test("questions need a cited puzzle or active obstacle, while statements work anywhere", () => {

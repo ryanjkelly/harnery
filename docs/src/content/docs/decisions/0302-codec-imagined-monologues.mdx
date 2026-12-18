@@ -23,9 +23,21 @@ could answer for a different moment in the session.
 
 ## Decision
 
-Prompt contract 6 asks the existing semantic reader to invent one line of up
-to 72 characters from the same bounded evidence. The optional `monologue`
-field cites the events that inspired it. The citations support the details
+Prompt contract 8 asks the semantic reader to express the current work in
+the first person. A viewer should be able to tell what the agent is doing
+from that line alone. Examples and style prompts made unrelated tasks sound
+alike. The reader now chooses the wording from the work itself. A question
+needs evidence of a puzzle or an obstacle.
+
+For live sessions, the reader can use up to two distinct descriptions that
+the agent supplied with tool requests in the last five minutes. Each must
+match an event in the current session, task and turn and pass the privacy
+checks. A description tells us what the agent meant to do. The ledger still
+has to establish the outcome. Replay uses the task and recorded actions.
+Review snapshots omit the descriptions and the imagined line.
+
+The optional `monologue` field holds up to 72 characters and
+cites the events that inspired it. The citations support the details
 in the line, never its wording as a quotation. The reader can abstain.
 
 Theater labels the line “Imagined” and keeps the task, operation and incident

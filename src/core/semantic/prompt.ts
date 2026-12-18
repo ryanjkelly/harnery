@@ -22,16 +22,6 @@ export interface SemanticPromptEnvelope {
   token_upper_bound: number;
 }
 
-// Readers see one request at a time. Vary the cue across requests while keeping
-// retries of identical evidence stable and the shared prompt prefix cacheable.
-const MONOLOGUE_STYLES = [
-  "a short observation",
-  "a fragment with a concrete detail",
-  "a quiet reminder to myself",
-  "a dry aside",
-  "a small reaction to the latest action",
-];
-
 // Both the native schema and every byte before the evidence stay shared across sessions.
 const PROMPT_PREFIX = [
   `Semantic reader contract version ${SEMANTIC_PROMPT_CONTRACT_VERSION}.`,
@@ -48,11 +38,23 @@ const PROMPT_PREFIX = [
   "Only retry_succeeded proves a successful retry. Other activity does not prove a fix.",
   "Do not put recovered errors in attention. Omit unsupported optional fields.",
   "Use basis=model-synthesis for every field except next_step.",
-  "For Codec theater, write monologue when the current work has a concrete detail.",
-  "Invent one short line of first-person self-talk. Use monologue_style and a specific",
-  "noun from the action or task. Make it sound natural under your breath. Skip status reports.",
-  "Default to statements or fragments. Examples of tone only, never copy them:",
-  "Easy on that last column. / Ah, the midnight row. / Just me and this stubborn comma.",
+  "Include monologue whenever the active task or current step is specific enough to name.",
+  "Write one line of first-person self-talk that works on its own as a status update.",
+  "Lead with what changed, what needs checking or what I am trying to get right.",
+  "Make the subject clear without seeing the task title.",
+  "Use the newest relevant work_steps entry to say what I am checking, changing or",
+  "trying to find out. These are declared purposes, oldest first, never proof of results.",
+  "Use them only for monologue. Cite the step and the task when drawing on both.",
+  "If the latest evidence shows a specific result or obstacle, say how it affects the work.",
+  "When the only detail is a concrete active task, write what I am trying to accomplish",
+  "in my own words and cite the task. That alone is enough. Do not invent a subtask.",
+  "When recent only reports generic tool or command activity, ignore it for monologue.",
+  "A successful tool call alone says nothing about whether the task worked.",
+  "Let the work determine the wording. Leave out jokes, filler, command lines, generic",
+  "tool actions, exit codes and implementation details unrelated to the task.",
+  "Use the rhythm of a thought. A fragment can leave the speaker implied. Vary the",
+  "opening with the subject, goal or snag. Avoid a stock first-person progress report.",
+  "End the line before any aside about a tool or command.",
   "Questions are rare. Only ask one about a genuine puzzle or obstacle that still has",
   "the character stuck, and cite its event from question_event_ids. If that list is empty,",
   "use no question. Routine checks, empty searches and successful retries need no question.",
@@ -87,12 +89,11 @@ export function buildSemanticPrompt(evidence: SemanticEvidenceV1): SemanticPromp
   const suffix = JSON.stringify(
     {
       request_id: requestId,
-      monologue_style:
-        MONOLOGUE_STYLES[Number.parseInt(requestId.slice(0, 8), 16) % MONOLOGUE_STYLES.length],
       question_event_ids: monologueQuestionSources(evidence).map((id) => positions.get(id)),
       source_harness: evidence.source_harness,
       observed_through_ts: evidence.source.observed_through_ts,
       task: evidence.task,
+      work_steps: evidence.work_steps,
       lifecycle: evidence.lifecycle,
       intent: evidence.intent,
       operation: evidence.operation,

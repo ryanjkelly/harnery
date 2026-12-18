@@ -1,5 +1,6 @@
 import { Value } from "@sinclair/typebox/value";
 import { sha256V3 } from "../events/v3/canonical.ts";
+import { safeIntentDisplayV3 } from "../events/v3/live-feed.ts";
 import { COMMAND_ERROR_LABELS } from "../events/v3/live-observation.ts";
 import {
   SEMANTIC_INVALID_REASON_CODES,
@@ -117,6 +118,15 @@ export function isSemanticPrivacySafe(value: string): boolean {
   return semanticPrivacyIssue(value) === undefined;
 }
 
+export function isSafeWorkStep(value: string): boolean {
+  return (
+    value.length <= 200 &&
+    safeIntentDisplayV3(value) === value &&
+    isSemanticPrivacySafe(value) &&
+    !/[\\/]|\b[\w-]+\.[a-z]{1,10}\b/i.test(value)
+  );
+}
+
 export function validateSemanticEvidencePrivacy(
   evidence: SemanticEvidenceV1,
 ): SemanticValidationResult<SemanticEvidenceV1> {
@@ -133,6 +143,9 @@ export function validateSemanticEvidencePrivacy(
     const issue = semanticPrivacyIssue(value);
     return issue ? [`${field}:${issue}`] : [];
   });
+  for (const step of evidence.work_steps ?? []) {
+    if (!isSafeWorkStep(step.value)) issues.push("work_steps:private_description");
+  }
   return issues.length ? { ok: false, issues } : { ok: true, value: evidence };
 }
 
@@ -309,6 +322,22 @@ export function validateSemanticModelReply(
       if (name === "monologue") {
         if (!field.value.trim() || /[\r\n]/.test(field.value))
           issues.push("monologue:unsupported_line");
+        if (
+          !cites(evidence.task?.event_id) &&
+          !evidence.work_steps?.some((step) => cites(step.event_id)) &&
+          !field.evidence_event_ids.some((id) => attention.has(id)) &&
+          !evidence.recent.some(
+            (item) =>
+              (item.kind === "progress" || item.kind === "artifact") && cites(item.event_id),
+          )
+        )
+          issues.push("monologue:missing_work_context");
+        if (
+          /\b(?:tool (?:actions?|calls?)|(?:tools?|commands?) (?:just )?(?:succeeded|ended)|diagnostic command|command line|exit code)\b/i.test(
+            field.value,
+          )
+        )
+          issues.push("monologue:generic_tool_narration");
         const question =
           /[?？]/.test(field.value) ||
           /^\s*(?:(?:why|where|when|how|what) (?:is|are|did|does|do|can|would)|(?:can|could|should|will|did|do|would) (?:I|we))\b/i.test(

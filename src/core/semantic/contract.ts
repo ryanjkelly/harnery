@@ -3,7 +3,7 @@ import { type Static, type TProperties, type TSchema, Type } from "@sinclair/typ
 export const SEMANTIC_EVIDENCE_SCHEMA_VERSION = 1 as const;
 export const SEMANTIC_READ_MODEL_SCHEMA_VERSION = 2 as const;
 export const SEMANTIC_EVIDENCE_CONTRACT_VERSION = 1 as const;
-export const SEMANTIC_PROMPT_CONTRACT_VERSION = 7 as const;
+export const SEMANTIC_PROMPT_CONTRACT_VERSION = 8 as const;
 export const SEMANTIC_LIVE_WINDOW_MS = 5 * 60_000;
 export const SEMANTIC_TERMINAL_WINDOW_MS = 30 * 60_000;
 export const SEMANTIC_USAGE_SCHEMA_VERSION = 1 as const;
@@ -228,6 +228,12 @@ export const SemanticEvidenceV1Schema = StrictObject({
   }),
   task: Type.Optional(
     StrictObject({ value: Type.String({ minLength: 1, maxLength: 200 }), event_id: EventId }),
+  ),
+  work_steps: Type.Optional(
+    Type.Array(
+      StrictObject({ value: Type.String({ minLength: 1, maxLength: 200 }), event_id: EventId }),
+      { minItems: 1, maxItems: 2 },
+    ),
   ),
   lifecycle: Type.Optional(StrictObject({ state: SafeToken, event_id: EventId })),
   intent: Type.Optional(StrictObject({ kind: SafeToken, event_id: EventId })),

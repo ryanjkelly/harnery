@@ -7,18 +7,24 @@ import {
   projectCoordinationViewV3,
 } from "../events/v3/coordination-view.ts";
 import { canonicalJsonV3, sha256V3 } from "../events/v3/index.ts";
+import { type LiveDisplayRowV3, readLiveDisplayV3 } from "../events/v3/live-feed.ts";
 import { type ReadLedgerV3Result, readLedgerV3 } from "../events/v3/reader.ts";
 import { type PresenceCodecDigest, projectPresenceCodecDigests } from "../presence/codec-digest.ts";
 import {
   SEMANTIC_EVIDENCE_CONTRACT_VERSION,
   SEMANTIC_EVIDENCE_SCHEMA_VERSION,
+  SEMANTIC_LIVE_WINDOW_MS,
   SEMANTIC_TERMINAL_WINDOW_MS,
   type SemanticEvidenceObservationV1,
   type SemanticEvidenceV1,
   type SemanticHarness,
 } from "./contract.ts";
 import { projectIncidents } from "./incidents.ts";
-import { isSemanticPrivacySafe, validateSemanticEvidencePrivacy } from "./validate.ts";
+import {
+  isSafeWorkStep,
+  isSemanticPrivacySafe,
+  validateSemanticEvidencePrivacy,
+} from "./validate.ts";
 
 const MAX_RECENT = 8;
 export const SEMANTIC_RECENTLY_ENDED_WINDOW_MS = SEMANTIC_TERMINAL_WINDOW_MS;
@@ -30,7 +36,20 @@ export function buildSemanticEvidenceV1(
 ): SemanticEvidenceV1[] {
   const read = readLedgerV3(coordRoot, { authority: "active" });
   if (!read.complete || !read.genesis_id) return [];
-  return projectSemanticEvidenceV1(read, readLiveCoordinationRows(coordRoot), nowMs);
+  return projectFromView(
+    read,
+    projectCoordinationViewV3(read),
+    readLiveCoordinationRows(coordRoot),
+    nowMs,
+    (id) => {
+      try {
+        return readLiveDisplayV3(coordRoot, id, () => new Date(nowMs));
+      } catch {
+        // An unavailable display feed must not suppress ledger status.
+        return [];
+      }
+    },
+  );
 }
 
 /** Pure projection seam used by replay and contract tests. */
@@ -51,6 +70,16 @@ export function projectSemanticEvidenceFromViewV1(
   liveRows: readonly V3HeartbeatMaterialization[] = [],
   nowMs = Date.now(),
 ): SemanticEvidenceV1[] {
+  return projectFromView(read, view, liveRows, nowMs);
+}
+
+function projectFromView(
+  read: ReadLedgerV3Result,
+  view: CoordinationViewV3,
+  liveRows: readonly V3HeartbeatMaterialization[],
+  nowMs: number,
+  display?: (generationId: string) => LiveDisplayRowV3[],
+): SemanticEvidenceV1[] {
   if (!read.complete || !read.genesis_id || !view.authority_safe) return [];
   const events = read.events.map(({ event }) => event);
   const codec = projectPresenceCodecDigests(events);
@@ -68,10 +97,18 @@ export function projectSemanticEvidenceFromViewV1(
     .filter((generation) => generation.authority_eligible || generation.phase === "terminal")
     .sort((left, right) => left.generation_id.localeCompare(right.generation_id))
     .flatMap((generation) => {
+      const sessionEvents = events.filter(
+        (event) => eventGenerationId(event) === generation.generation_id,
+      );
+      const steps =
+        display && generation.phase !== "terminal"
+          ? currentWorkSteps(sessionEvents, display(generation.generation_id), nowMs)
+          : [];
       const evidence = projectGeneration(
         read.genesis_id!,
         generation,
-        events.filter((event) => eventGenerationId(event) === generation.generation_id),
+        sessionEvents,
+        steps,
         rows.get(generation.generation_id as `gen_${string}`),
         codec.get(generation.instance_id),
       );
@@ -79,10 +116,51 @@ export function projectSemanticEvidenceFromViewV1(
     });
 }
 
+// Only hook-authored tool purposes can describe the work. Command display
+// rows may contain a command preview, even when they have an intent label.
+export function currentWorkSteps(
+  events: readonly EventV3[],
+  display: readonly LiveDisplayRowV3[],
+  nowMs: number,
+): NonNullable<SemanticEvidenceV1["work_steps"]> {
+  const steps: NonNullable<SemanticEvidenceV1["work_steps"]> = [];
+  if (!display.length) return steps;
+  const rows = new Map(display.map((row) => [row.event_id, row]));
+  for (let i = events.length - 1; i >= 0 && steps.length < 2; i--) {
+    const event = events[i];
+    switch (event.event_type) {
+      case "turn.started":
+      case "turn.completed":
+      case "session.resumed":
+      case "session.ended":
+      case "lifecycle.recovered":
+      case "coord.task_changed":
+      case "coord.lifecycle_changed":
+        return steps;
+      case "tool.requested": {
+        const row = rows.get(event.event_id);
+        const age = nowMs - Date.parse(event.time.observed_at);
+        if (
+          !row ||
+          row.generation_id !== eventGenerationId(event) ||
+          !(age >= 0 && age <= SEMANTIC_LIVE_WINDOW_MS) ||
+          !(Date.parse(row.written_at) <= nowMs && nowMs < Date.parse(row.expires_at))
+        )
+          continue;
+        const value = row.intent_display;
+        if (value && isSafeWorkStep(value) && !steps.some((step) => step.value === value))
+          steps.unshift({ value, event_id: event.event_id });
+      }
+    }
+  }
+  return steps;
+}
+
 function projectGeneration(
   genesisId: string,
   generation: CoordinationGenerationViewV3,
   events: readonly EventV3[],
+  steps: NonNullable<SemanticEvidenceV1["work_steps"]>,
   row: V3HeartbeatMaterialization | undefined,
   codec: PresenceCodecDigest | undefined,
 ): SemanticEvidenceV1 | undefined {
@@ -136,6 +214,7 @@ function projectGeneration(
   const evidenceEventIds = unique([
     start.event_id,
     task?.event_id,
+    ...steps.map((step) => step.event_id),
     lifecycle?.event_id,
     intent?.event_id,
     operation?.event_id,
@@ -156,6 +235,7 @@ function projectGeneration(
       observed_through_ts: observedThrough.time.observed_at,
     },
     ...(task ? { task } : {}),
+    ...(steps.length ? { work_steps: steps } : {}),
     ...(lifecycle ? { lifecycle } : {}),
     ...(intent ? { intent } : {}),
     ...(operation ? { operation } : {}),

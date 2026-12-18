@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { Value } from "@sinclair/typebox/value";
 import { eventV3Fixture, fixtureObject } from "../../../tests/helpers/event-v3.ts";
 import type { EventV3 } from "../events/v3/contract.ts";
+import type { LiveDisplayRowV3 } from "../events/v3/live-feed.ts";
 import type { ReadLedgerV3Result } from "../events/v3/reader.ts";
 import { SemanticEvidenceV1Schema } from "./contract.ts";
-import { projectSemanticEvidenceV1 } from "./evidence.ts";
+import { currentWorkSteps, projectSemanticEvidenceV1 } from "./evidence.ts";
 import { buildSemanticPrompt } from "./prompt.ts";
 import { hasSpecificIncidentReason, semanticIncident } from "./validate.ts";
 
@@ -83,6 +84,72 @@ describe("semantic evidence projection", () => {
       source_harness: "codex",
       operation: { category: "build", label: "Building" },
     });
+  });
+
+  test("takes only two distinct, recent tool purposes from the current task and turn", () => {
+    const read = semanticRead(
+      [3, 4, 5].map((i) => eventV3Fixture("tool.requested", i) as unknown as EventV3),
+    );
+    const events = read.events.map((row) => row.event);
+    const now = Date.parse(events.at(-1)!.time.observed_at);
+    const generation = projectSemanticEvidenceV1(read)[0];
+    const rows = events.slice(1).map(
+      (event, i): LiveDisplayRowV3 => ({
+        format: "harnery-event-v3-live-display",
+        format_version: 1,
+        row_id: "live_fixture",
+        generation_id: generation.generation_id,
+        event_id: event.event_id,
+        written_at: event.time.observed_at,
+        expires_at: new Date(now + 600_000).toISOString(),
+        intent_display: [
+          "Check export",
+          "Compare column counts",
+          "Review missing rows",
+          "Review missing rows",
+        ][i],
+      }),
+    );
+    expect(generation.work_steps).toBeUndefined();
+    expect(currentWorkSteps(events, rows, now)).toEqual([
+      { value: "Compare column counts", event_id: events[2].event_id },
+      { value: "Review missing rows", event_id: events[4].event_id },
+    ]);
+    expect(currentWorkSteps(events, rows, now + 301_000)).toEqual([]);
+    for (const type of [
+      "turn.started",
+      "turn.completed",
+      "coord.task_changed",
+      "session.ended",
+    ] as const) {
+      const boundary = eventV3Fixture(type, 6) as unknown as EventV3;
+      expect(currentWorkSteps([...events, boundary], rows, now)).toEqual([]);
+    }
+    for (const override of [
+      { generation_id: "gen_other" },
+      { event_id: "evt_other" },
+      { expires_at: new Date(now).toISOString() },
+      { written_at: new Date(now + 1).toISOString() },
+      ...[
+        "Inspect src/private.ts",
+        "Open secrets.json",
+        "Contact me@example.com",
+        "Visit https://example.org",
+        "password=abc",
+        "x".repeat(201),
+      ].map((intent_display) => ({ intent_display })),
+    ]) {
+      expect(currentWorkSteps(events, [{ ...rows[0], ...override }], now)).toEqual([]);
+    }
+    const command = commandAttempt(7, "git")[0];
+    setGeneration(command, generation.generation_id, events[0].attestation_id);
+    expect(
+      currentWorkSteps(
+        [command],
+        [{ ...rows[0], event_id: command.event_id }],
+        Date.parse(command.time.observed_at),
+      ),
+    ).toEqual([]);
   });
 
   test("ignores output-only traffic in the stable evidence digest", () => {

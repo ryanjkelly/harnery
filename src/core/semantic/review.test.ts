@@ -104,7 +104,13 @@ describe("semantic inference review", () => {
     const root = fixtureRoot();
     try {
       const source = evidence();
-      const first = captureSemanticReviewCandidate(root, source, accepted(source));
+      source.work_steps = [{ value: "Check export columns", event_id: EVENT_TWO }];
+      const document = accepted(source);
+      document.meaning.monologue = {
+        ...document.meaning.headline,
+        value: "Looking for missing columns.",
+      };
+      const first = captureSemanticReviewCandidate(root, source, document);
       const second = captureSemanticReviewCandidate(root, source, accepted(source));
       expect(second.candidate_id).toBe(first.candidate_id);
       expect(first).toMatchObject({
@@ -114,6 +120,8 @@ describe("semantic inference review", () => {
       });
       const target = join(semanticReviewPaths(root).candidates, `${first.candidate_id}.json`);
       const body = readFileSync(target, "utf8");
+      expect(body).not.toContain("Check export columns");
+      expect(body).not.toContain("Looking for missing columns.");
       expect(body).not.toContain(source.instance_id);
       expect(body).not.toContain(source.generation_id);
       expect(body).not.toContain(EVENT_ONE);
