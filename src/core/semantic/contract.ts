@@ -3,7 +3,7 @@ import { type Static, type TProperties, type TSchema, Type } from "@sinclair/typ
 export const SEMANTIC_EVIDENCE_SCHEMA_VERSION = 1 as const;
 export const SEMANTIC_READ_MODEL_SCHEMA_VERSION = 2 as const;
 export const SEMANTIC_EVIDENCE_CONTRACT_VERSION = 1 as const;
-export const SEMANTIC_PROMPT_CONTRACT_VERSION = 11 as const;
+export const SEMANTIC_PROMPT_CONTRACT_VERSION = 12 as const;
 export const SEMANTIC_LIVE_WINDOW_MS = 5 * 60_000;
 export const SEMANTIC_TERMINAL_WINDOW_MS = 30 * 60_000;
 export const SEMANTIC_USAGE_SCHEMA_VERSION = 1 as const;

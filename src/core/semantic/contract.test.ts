@@ -361,7 +361,7 @@ describe("semantic read-model contract", () => {
       expect(classifySemanticValidationIssues(unsupported.issues)).toEqual(["unsupported_claim"]);
   });
 
-  test("binds fictional dialogue to the same evidence and drops only an invalid aside", () => {
+  test("binds an imagined thought to the same evidence and drops only an invalid line", () => {
     const source = evidence();
     const wire = readerReply(source);
     const monologue = {
@@ -404,6 +404,8 @@ describe("semantic read-model contract", () => {
     source.work_steps = [{ value: "Check missing columns in the export", event_id: EVENT_TWO }];
     const prompt = buildSemanticPrompt(source).prompt;
     expect(prompt).toContain("one imagined thought");
+    expect(prompt).toContain("When something is puzzling or the character is stuck");
+    expect(prompt).not.toMatch(/questions are rare|fictional\s+dialogue/i);
     expect(prompt).toContain("recognizable without the task title");
     expect(prompt).toContain("Use five to ten words that sound natural aloud.");
     expect(prompt).not.toMatch(/Do not open with|Avoid need, needs|Skip progress reports/);
@@ -472,6 +474,27 @@ describe("semantic read-model contract", () => {
     puzzle.task!.value = "Investigate why the last column vanished";
     expect(dialogueCue(puzzle).question_event_ids).toEqual([1]);
     expect(read(puzzle, 1)).toBeDefined();
+    const step = evidence();
+    step.work_steps = [{ value: "Find why the export lost a column", event_id: EVENT_TWO }];
+    expect(dialogueCue(step).question_event_ids).toEqual([2]);
+    expect(read(step, 2)).toBeDefined();
+    expect(read(step, 1)).toBeUndefined();
+    step.work_steps.push({ value: "Review the column order", event_id: EVENT_ONE });
+    expect(dialogueCue(step).question_event_ids).toEqual([]);
+    expect(read(step, 2)).toBeUndefined();
+    for (const [errorClass, question] of [
+      ["file_not_found", "Where did the export file go?"],
+      ["request_timeout", "Why did the export time out?"],
+    ]) {
+      const obstacle = incidentSource();
+      obstacle.attention!.error_class = errorClass;
+      expect(dialogueCue(obstacle).question_event_ids).toEqual([3]);
+      expect(read(obstacle, 3, question)).toBe(question);
+      expect(read(obstacle, 1, question)).toBeUndefined();
+      const recovered = incidentSource(true);
+      recovered.recent.find((item) => item.kind === "error")!.error_class = errorClass;
+      expect(read(recovered, 3, question)).toBeUndefined();
+    }
     const mismatch = incidentSource();
     expect(dialogueCue(mismatch).question_event_ids).toEqual([3]);
     expect(read(mismatch, 1)).toBeUndefined();

@@ -167,18 +167,21 @@ export function monologueQuestionSources(evidence: SemanticEvidenceV1): string[]
     (failure.error_class?.endsWith("_mismatch") ||
       failure.error_class === "assertion_failed" ||
       failure.error_class === "expected_item_missing" ||
+      failure.error_class === "file_not_found" ||
+      failure.error_class === "request_timeout" ||
       evidence.recent.some((event) => event.outcome === "repeated_failure"))
   )
     ids.add(failure.event_id);
-  // A task can name a puzzle before any tool fails.
-  const task = evidence.task;
-  if (
-    task &&
-    /\b(?:why|unexplained|unexpected|discrepanc(?:y|ies)|mismatch(?:es)?|intermittent|flaky|stuck|root cause)\b/i.test(
-      task.value,
-    )
-  ) {
-    ids.add(task.event_id);
+  // The current step can name a puzzle even when the task title is broad.
+  for (const source of [evidence.task, evidence.work_steps?.at(-1)]) {
+    if (
+      source &&
+      /\b(?:why|unexplained|unexpected|discrepanc(?:y|ies)|mismatch(?:es)?|intermittent|flaky|stuck|root cause)\b/i.test(
+        source.value,
+      )
+    ) {
+      ids.add(source.event_id);
+    }
   }
   return [...ids];
 }
