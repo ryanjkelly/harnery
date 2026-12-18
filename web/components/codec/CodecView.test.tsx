@@ -353,6 +353,7 @@ test("Theater posters and Cards name the machine each agent runs on, local or re
     const html = render(1600, theater);
     expect(html).toContain('data-codec-machine="ryan-desktop"');
     expect(html).toContain("data-codec-machine-local");
+    if (theater) expect(html).toContain("data-codec-machine-tab");
     if (theater) expect(html).toContain("Running on this machine (ryan-desktop)");
   }
   panel.machine = "cheryl-mac";

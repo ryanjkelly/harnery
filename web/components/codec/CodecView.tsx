@@ -1738,21 +1738,11 @@ function Poster({
         aria-label={`Inspect ${panel.identity.display_name} on ${machine?.name ?? "this machine"}${parentName ? `, delegated by ${parentName}` : childCount ? `, ${childCount} delegated` : ""}${issue ? `. ${issue}` : ""}${monologue ? `. Imagined monologue. ${monologue}` : ""}`}
         onClick={() => inspect(panel.instance_id)}
       >
-        <span className={styles.posterText}>
+        <span className={styles.posterText} data-codec-machine-tab={machine ? true : undefined}>
           <span className={styles.posterState}>
             <i className={styles.portraitReadoutBeacon} />
             {state}
             {active && panel.operation && <span> / {panel.operation.value.category}</span>}
-            {machine && (
-              <small
-                className={styles.posterMachine}
-                data-codec-machine={machine.name}
-                data-codec-machine-local={machine.local || undefined}
-                title={machineTitle(machine)}
-              >
-                @ {machine.name}
-              </small>
-            )}
           </span>
           <strong className={styles.posterName}>{panel.identity.display_name}</strong>
           <PosterCaption panel={panel} explanation={citation?.text} compact={Boolean(issue)} />
@@ -1766,6 +1756,16 @@ function Poster({
               {issue}
               {citation?.explanation && ` · AI · ${citation.explanation}`}
             </span>
+          )}
+          {machine && (
+            <small
+              className={styles.posterMachine}
+              data-codec-machine={machine.name}
+              data-codec-machine-local={machine.local || undefined}
+              title={machineTitle(machine)}
+            >
+              @ {machine.name}
+            </small>
           )}
         </span>
       </button>

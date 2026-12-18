@@ -2674,21 +2674,31 @@
   font-size: 0.88em;
   letter-spacing: 0.02em;
 }
-/* A remote agent's machine, as the Cards view's "@ machine" badge shows it.
-   It stays visible on narrow posters, which hide the operation category. */
+/* The machine an agent runs on, as a tab tucked into the poster's bottom-right
+   corner. It mirrors the seat badge at top left and sits below the caption,
+   which the extra bottom padding keeps clear of it at every poster width. */
+.posterText[data-codec-machine-tab] {
+  padding-bottom: 1.9rem;
+}
 .posterMachine {
-  min-width: 0;
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  max-width: 60%;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  margin-left: 0.2rem;
-  padding: 0.08rem 0.45rem;
-  border: 1px solid rgb(255 255 255 / 0.24);
-  border-radius: 999px;
-  background: rgb(0 0 0 / 0.35);
-  color: #d4deee;
-  font-size: 0.82em;
-  letter-spacing: 0.02em;
+  padding: 0.28rem 0.7rem 0.32rem 0.75rem;
+  border-top: 1px solid rgb(var(--codec-accent) / 0.55);
+  border-left: 1px solid rgb(var(--codec-accent) / 0.55);
+  border-radius: 0.55rem 0 0 0;
+  background: rgb(3 7 17 / 0.9);
+  color: color-mix(in srgb, rgb(var(--codec-accent)) 55%, white);
+  font:
+    700 0.66rem / 1.2 var(--font-geist-mono),
+    monospace;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
 .posterName {
   overflow: hidden;
