@@ -32,7 +32,7 @@ export interface CodecTeamSummary {
  * so the map never describes an invisible or expired agent.
  */
 export function summarizeCodecTeam(
-  scene: Pick<CodecScene, "panels" | "relationships">,
+  scene: Pick<CodecScene, "panels" | "relationships" | "local_machine">,
 ): CodecTeamSummary {
   const panelIds = new Set(scene.panels.map((panel) => panel.instance_id));
   const relationships = scene.relationships.filter(
@@ -52,7 +52,7 @@ export function summarizeCodecTeam(
     }
     machines.set(key, {
       key,
-      label: panel.machine ?? "this machine",
+      label: panel.machine ?? scene.local_machine ?? "this machine",
       remote,
       panels: [panel],
     });

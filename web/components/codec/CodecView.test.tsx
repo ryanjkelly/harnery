@@ -345,10 +345,18 @@ test("Theater is the default and renders all live anchors, inspectors and a way 
   }
 });
 
-test("Theater posters name a remote agent's machine, as Cards do, and local posters stay unlabelled", () => {
-  const { panel, render } = sampleCard();
+test("Theater posters and Cards name the machine each agent runs on, local or relayed", () => {
+  const { panel, render, scene } = sampleCard();
   expect(render(1600, true)).not.toContain("data-codec-machine=");
+  scene.local_machine = "ryan-desktop";
+  for (const theater of [true, false]) {
+    const html = render(1600, theater);
+    expect(html).toContain('data-codec-machine="ryan-desktop"');
+    expect(html).toContain("data-codec-machine-local");
+    if (theater) expect(html).toContain("Running on this machine (ryan-desktop)");
+  }
   panel.machine = "cheryl-mac";
+  expect(render(1600, true)).not.toContain("ryan-desktop");
   for (const width of [390, 1600]) {
     const theater = render(width, true);
     expect(theater).toContain('data-codec-machine="cheryl-mac"');

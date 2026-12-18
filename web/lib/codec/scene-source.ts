@@ -28,6 +28,7 @@ import {
 } from "../../../src/core/events/v3/live-route-observer";
 import { eventV3Paths } from "../../../src/core/events/v3/reader";
 import { readSemanticServiceStatus } from "../../../src/core/semantic/service-status";
+import { resolveMachineLabel } from "../../../src/lib/machine";
 
 import { artifactOwnerInstanceIds } from "../artifact-browser";
 import type { CodecScene, CodecSourceEvidence } from "./contracts";
@@ -509,6 +510,12 @@ export async function buildScene(now?: string, source?: CodecSceneSource): Promi
   } catch {
     // local scene stands
   }
+  try {
+    const localMachine = resolveMachineLabel().trim();
+    if (localMachine) scene = { ...scene, local_machine: localMachine };
+  } catch {
+    // Local panels fall back to "this machine".
+  }
   // Artifact ownership is a local presentation capability. One bounded index
   // scan serves every card; no recursive inventory work and no per-card scan.
   try {
@@ -660,10 +667,16 @@ export function applyLiveFeedOverlay(
   });
 }
 
-/** Drop local #intent history, artifact ownership, exact context counts, image
- * blob references, and every feed-derived focus value before relay publication. */
+/** Drop local #intent history, the local machine label, artifact ownership,
+ * exact context counts, image blob references, and every feed-derived focus
+ * value before relay publication. */
 export function stripLiveFeedOverlay(scene: CodecScene): CodecScene {
-  const { semantic_service: _semanticService, departures: _localExits, ...relaySafeScene } = scene;
+  const {
+    semantic_service: _semanticService,
+    departures: _localExits,
+    local_machine: _localMachine,
+    ...relaySafeScene
+  } = scene;
   return {
     ...relaySafeScene,
     panels: scene.panels.map((panel) => {

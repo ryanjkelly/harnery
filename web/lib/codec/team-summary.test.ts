@@ -90,6 +90,11 @@ describe("summarizeCodecTeam", () => {
     );
     expect(summary.delegated).toBe(1);
     expect(summary.dependencies).toEqual({ active: 0, waiting: 1, blocked: 0 });
+    expect(
+      summarizeCodecTeam({ panels, relationships, local_machine: "ryan-desktop" }).machines.map(
+        (machine) => machine.label,
+      ),
+    ).toEqual(["ryan-desktop", "studio-mac"]);
   });
 
   test("drops relationships whose endpoint is not visible", () => {

@@ -289,55 +289,56 @@ describe("Codec V3 ledger tail", () => {
     expect(rows.map((row) => row.event_id)).toEqual([started.eventId, progress.eventId]);
   });
 
-  test.each(["é", "界", "🧭"])(
-    "preserves split %s UTF-8 bytes and the exact tail byte budget",
-    async (character) => {
-      const root = mkdtempSync(join(tmpdir(), "codec-v3-utf8-tail-"));
-      roots.push(root);
-      const first = fixtureLine("progress.observed", 2);
-      const last = fixtureLine("progress.observed", 4);
-      const event = eventV3Fixture("coord.claim_changed", 3);
-      const payload = fixtureObject(event.payload);
-      fixtureObject(payload.target).display = character;
-      fixtureObject(payload.authority).transaction_id = "txn_00000000-0000-7000-8000-000000000003";
-      assertEventV3(JSON.parse(first.line));
-      assertEventV3(event);
-      assertEventV3(JSON.parse(last.line));
-      const middle = Buffer.from(`${JSON.stringify(event)}\n`, "utf8");
-      const marker = Buffer.from(character, "utf8");
-      const characterAt = middle.indexOf(marker);
-      expect(characterAt).toBeGreaterThan(0);
-      const byteLimit = Buffer.byteLength(first.line + last.line, "utf8") + middle.length;
+  test.each([
+    "é",
+    "界",
+    "🧭",
+  ])("preserves split %s UTF-8 bytes and the exact tail byte budget", async (character) => {
+    const root = mkdtempSync(join(tmpdir(), "codec-v3-utf8-tail-"));
+    roots.push(root);
+    const first = fixtureLine("progress.observed", 2);
+    const last = fixtureLine("progress.observed", 4);
+    const event = eventV3Fixture("coord.claim_changed", 3);
+    const payload = fixtureObject(event.payload);
+    fixtureObject(payload.target).display = character;
+    fixtureObject(payload.authority).transaction_id = "txn_00000000-0000-7000-8000-000000000003";
+    assertEventV3(JSON.parse(first.line));
+    assertEventV3(event);
+    assertEventV3(JSON.parse(last.line));
+    const middle = Buffer.from(`${JSON.stringify(event)}\n`, "utf8");
+    const marker = Buffer.from(character, "utf8");
+    const characterAt = middle.indexOf(marker);
+    expect(characterAt).toBeGreaterThan(0);
+    const byteLimit = Buffer.byteLength(first.line + last.line, "utf8") + middle.length;
 
-      for (const cachedBeforeSplit of [false, true]) {
-        const v3Path = join(root, `${cachedBeforeSplit ? "cached" : "initial"}.ndjson`);
-        writeFileSync(v3Path, first.line);
-        if (cachedBeforeSplit) await readIncrementalSanitizedTail(v3Path, byteLimit);
-        appendFileSync(v3Path, middle.subarray(0, characterAt + 1));
+    for (const cachedBeforeSplit of [false, true]) {
+      const v3Path = join(root, `${cachedBeforeSplit ? "cached" : "initial"}.ndjson`);
+      writeFileSync(v3Path, first.line);
+      if (cachedBeforeSplit) await readIncrementalSanitizedTail(v3Path, byteLimit);
+      appendFileSync(v3Path, middle.subarray(0, characterAt + 1));
+      expect(
+        (await readIncrementalSanitizedTail(v3Path, byteLimit)).map((row) => row.event_id),
+      ).toEqual([first.eventId]);
+
+      // Observe every remaining character byte separately, before the row
+      // has its newline. Neither initial reads nor appends may decode it.
+      for (let byte = 1; byte < marker.length; byte += 1) {
+        appendFileSync(v3Path, middle.subarray(characterAt + byte, characterAt + byte + 1));
         expect(
           (await readIncrementalSanitizedTail(v3Path, byteLimit)).map((row) => row.event_id),
         ).toEqual([first.eventId]);
-
-        // Observe every remaining character byte separately, before the row
-        // has its newline. Neither initial reads nor appends may decode it.
-        for (let byte = 1; byte < marker.length; byte += 1) {
-          appendFileSync(v3Path, middle.subarray(characterAt + byte, characterAt + byte + 1));
-          expect(
-            (await readIncrementalSanitizedTail(v3Path, byteLimit)).map((row) => row.event_id),
-          ).toEqual([first.eventId]);
-        }
-        appendFileSync(v3Path, middle.subarray(characterAt + marker.length));
-        appendFileSync(v3Path, last.line);
-
-        const rows = await readIncrementalSanitizedTail(v3Path, byteLimit);
-        expect(rows.map((row) => row.event_id)).toEqual([
-          first.eventId,
-          String(event.event_id),
-          last.eventId,
-        ]);
       }
-    },
-  );
+      appendFileSync(v3Path, middle.subarray(characterAt + marker.length));
+      appendFileSync(v3Path, last.line);
+
+      const rows = await readIncrementalSanitizedTail(v3Path, byteLimit);
+      expect(rows.map((row) => row.event_id)).toEqual([
+        first.eventId,
+        String(event.event_id),
+        last.eventId,
+      ]);
+    }
+  });
 
   test("drops oversized unfinished rows until a newline across initial and cached reads", async () => {
     const root = mkdtempSync(join(tmpdir(), "codec-v3-oversized-partial-"));
@@ -686,9 +687,11 @@ describe("Codec live-display overlay", () => {
         failed_at: overlay.written_at,
       },
     };
+    scene.local_machine = "ryan-desktop";
     const relayScene = stripLiveFeedOverlay(scene);
     const stripped = relayScene.panels[0];
     expect(relayScene.semantic_service).toBeUndefined();
+    expect(relayScene.local_machine).toBeUndefined();
     expect(stripped?.focus_bubble).toBeUndefined();
     expect(stripped?.intent_history).toBeUndefined();
     expect(stripped?.last_failure).toBeUndefined();

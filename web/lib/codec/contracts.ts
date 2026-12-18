@@ -507,6 +507,9 @@ export interface CodecScene {
   /** Brief proof for local sessions that exited between two live frames. */
   departures?: Array<{ instance_id: string; event_id: string; observed_at: string }>;
   remote_machines: CodecRemoteMachine[];
+  /** This machine's label, so local panels can name where they run. Local
+   * presentation only: never published through the presence relay. */
+  local_machine?: string;
   relationships: CodecRelationship[];
   transients: CodecTransient[];
   team_ambience: Presented<"calm" | "busy" | "alert" | "unknown">;

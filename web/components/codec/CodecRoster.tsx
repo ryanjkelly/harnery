@@ -303,7 +303,7 @@ export function SessionInspector({
         <header>
           <div>
             <small>
-              {live ? (panel.machine ?? "This machine") : "Simulation"} ·{" "}
+              {live ? (panel.machine ?? scene.local_machine ?? "This machine") : "Simulation"} ·{" "}
               {stale ? "Last known · " : ""}
               {activityLabel(panel)}
             </small>
