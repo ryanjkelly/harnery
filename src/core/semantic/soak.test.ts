@@ -8,6 +8,7 @@ import { encodeLogRecord, type HarneryLogRecordV1 } from "../storage/jsonl.ts";
 import { legacyLogFields } from "../storage/logger.ts";
 import { FileSegmentSink } from "../storage/segments.ts";
 import type { SemanticAgentReadModelV2 } from "./contract.ts";
+import { SEMANTIC_PROMPT_CONTRACT_VERSION } from "./contract.ts";
 import { readSemanticSoakReport, semanticSoakReadings } from "./soak.ts";
 import { semanticPaths, writeSemanticAgentDocument } from "./storage.ts";
 
@@ -525,7 +526,7 @@ function acceptedDocument(): SemanticAgentReadModelV2 {
       configured_model: "gpt-5.6-luna",
       resolved_model_id: "gpt-5.6-luna",
       model_attestation: "requested-only",
-      prompt_contract_version: 6,
+      prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
     },
     meaning: {
       headline: field("Verifying", "high"),

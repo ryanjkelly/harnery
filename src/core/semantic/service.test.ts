@@ -7,6 +7,7 @@ import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import type { CodeChangeWatch, CodeIdentityRecord } from "../code-identity.ts";
 import type { readLedgerV3Since } from "../events/v3/index.ts";
 import { closeProcessLoggers } from "../storage/logger.ts";
+import { SEMANTIC_PROMPT_CONTRACT_VERSION } from "./contract.ts";
 import {
   acquireSemanticServiceLease,
   appendSemanticServiceDiagnostic,
@@ -354,7 +355,7 @@ describe("semantic service", () => {
       ledger_genesis_id: "gex_fixture",
       configuration_digest: `sha256:${"a".repeat(64)}`,
       evidence_contract_version: 1,
-      prompt_contract_version: 6,
+      prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
       adapter_resolutions: {},
       pending: [],
       incidents: [
@@ -464,7 +465,7 @@ describe("semantic service", () => {
       cursor: oldCursor,
       configuration_digest: `sha256:${"b".repeat(64)}`,
       evidence_contract_version: 1,
-      prompt_contract_version: 6,
+      prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
       adapter_resolutions: {},
       pending: [],
       call_history: [],
@@ -554,7 +555,7 @@ describe("semantic service", () => {
         configured_model: "gpt-5.6-luna",
         resolved_model_id: "gpt-5.6-luna",
         model_attestation: "requested-only",
-        prompt_contract_version: 6,
+        prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
       },
       receipt: {
         reason_code: "rate_cap",
@@ -567,7 +568,7 @@ describe("semantic service", () => {
       cursor,
       configuration_digest: `sha256:${"b".repeat(64)}`,
       evidence_contract_version: 1,
-      prompt_contract_version: 6,
+      prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
       adapter_resolutions: {},
       pending: [],
       call_history: [],

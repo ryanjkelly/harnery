@@ -367,7 +367,7 @@ describe("semantic read-model contract", () => {
     const wire = readerReply(source);
     const monologue = {
       ...wire.meaning.headline,
-      value: "Can I catch that edge case with one test?",
+      value: "One test for that edge case.",
       evidence_event_ids: [1],
     };
     wire.meaning.monologue = monologue;
@@ -389,6 +389,72 @@ describe("semantic read-model contract", () => {
     }
     wire.meaning.summary.evidence_event_ids = [];
     expect(validateSemanticReaderReply(wire, source).ok).toBe(false);
+  });
+
+  function dialogueCue(source: SemanticEvidenceV1) {
+    return JSON.parse(
+      buildSemanticPrompt(source).prompt.split("Evidence JSON begins after this line:\n")[1],
+    );
+  }
+
+  test("varies the style across requests without changing it on retry", () => {
+    const styles = new Set<string>();
+    for (let index = 0; index < 64; index++) {
+      const source = evidence();
+      source.evidence_digest = `sha256:${index.toString(16).padStart(64, "0")}`;
+      const cue = dialogueCue(source);
+      expect(dialogueCue(source).monologue_style).toBe(cue.monologue_style);
+      expect(cue.question_event_ids).toEqual([]);
+      styles.add(cue.monologue_style);
+    }
+    expect(styles.size).toBe(5);
+  });
+
+  test("questions need a cited puzzle or active obstacle, while statements work anywhere", () => {
+    function read(
+      source: SemanticEvidenceV1,
+      position: number,
+      value = "Where did that column go?",
+    ) {
+      const wire = readerReply(source);
+      wire.meaning.monologue = { ...wire.meaning.headline, value, evidence_event_ids: [position] };
+      const result = validateSemanticReaderReply(wire, source);
+      if (!result.ok) throw new Error(result.issues.join(","));
+      expect(result.value.meaning.summary).toEqual(reply().meaning.summary);
+      return result.value.meaning.monologue?.value;
+    }
+    const ordinary = evidence();
+    expect(read(ordinary, 1)).toBeUndefined();
+    expect(read(ordinary, 1, "Can I fit this？")).toBeUndefined();
+    expect(read(ordinary, 1, "Where did that column go")).toBeUndefined();
+    expect(read(ordinary, 1, "Can I fit this.")).toBeUndefined();
+    ordinary.waits.push({
+      kind: "scheduled",
+      event_id: EVENT_TWO,
+      started_at: ordinary.source.observed_through_ts,
+    });
+    expect(read(ordinary, 2)).toBeUndefined();
+    ordinary.waits[0].kind = "needs_input";
+    expect(read(ordinary, 2)).toBeDefined();
+    const puzzle = evidence();
+    puzzle.task!.value = "Investigate why the last column vanished";
+    expect(dialogueCue(puzzle).question_event_ids).toEqual([1]);
+    expect(read(puzzle, 1)).toBeDefined();
+    const mismatch = incidentSource();
+    expect(dialogueCue(mismatch).question_event_ids).toEqual([3]);
+    expect(read(mismatch, 1)).toBeUndefined();
+    expect(read(mismatch, 3)).toBeDefined();
+    expect(read(mismatch, 3, "Oh, that last column.")).toBeDefined();
+    expect(read(incidentSource(true), 3)).toBeUndefined();
+    mismatch.attention!.error_class = "unknown_option";
+    expect(read(mismatch, 3)).toBeUndefined();
+    mismatch.recent.push({
+      kind: "action",
+      event_id: EVENT_TWO,
+      observed_at: mismatch.source.observed_through_ts,
+      outcome: "repeated_failure",
+    });
+    expect(read(mismatch, 3)).toBeDefined();
   });
 
   test("rejects unsupported or overconfident expression cues", () => {

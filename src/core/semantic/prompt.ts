@@ -7,7 +7,11 @@ import {
   type SemanticEvidenceV1,
   SemanticReaderReplySchema,
 } from "./contract.ts";
-import { semanticReaderRequestId, validateSemanticEvidencePrivacy } from "./validate.ts";
+import {
+  monologueQuestionSources,
+  semanticReaderRequestId,
+  validateSemanticEvidencePrivacy,
+} from "./validate.ts";
 
 export const SEMANTIC_MAX_REQUEST_BYTES = 48 * 1024;
 
@@ -17,6 +21,16 @@ export interface SemanticPromptEnvelope {
   bytes: number;
   token_upper_bound: number;
 }
+
+// Readers see one request at a time. Vary the cue across requests while keeping
+// retries of identical evidence stable and the shared prompt prefix cacheable.
+const MONOLOGUE_STYLES = [
+  "a short observation",
+  "a fragment with a concrete detail",
+  "a quiet reminder to myself",
+  "a dry aside",
+  "a small reaction to the latest action",
+];
 
 // Both the native schema and every byte before the evidence stay shared across sessions.
 const PROMPT_PREFIX = [
@@ -35,9 +49,13 @@ const PROMPT_PREFIX = [
   "Do not put recovered errors in attention. Omit unsupported optional fields.",
   "Use basis=model-synthesis for every field except next_step.",
   "For Codec theater, write monologue when the current work has a concrete detail.",
-  "Invent one short line of first-person self-talk, like a character in a film. Use a",
-  "specific noun from the task or action. Try a tiny question or a wry aside, not a status report.",
-  "For example, for a layout check: Can I fit that last column on a phone?",
+  "Invent one short line of first-person self-talk. Use monologue_style and a specific",
+  "noun from the action or task. Make it sound natural under your breath. Skip status reports.",
+  "Default to statements or fragments. Examples of tone only, never copy them:",
+  "Easy on that last column. / Ah, the midnight row. / Just me and this stubborn comma.",
+  "Questions are rare. Only ask one about a genuine puzzle or obstacle that still has",
+  "the character stuck, and cite its event from question_event_ids. If that list is empty,",
+  "use no question. Routine checks, empty searches and successful retries need no question.",
   "Use at most 72 characters, no quotation marks. Cite the detail. This is fictional",
   "dialogue, never actual thoughts or a transcript. No invented facts, plans or outcomes.",
   "Omit monologue for vague or ended work. Keep the other fields factual.",
@@ -65,9 +83,13 @@ export function buildSemanticPrompt(evidence: SemanticEvidenceV1): SemanticPromp
     throw new Error(`semantic evidence failed privacy validation: ${privacy.issues.join(",")}`);
   }
   const positions = new Map(evidence.evidence_event_ids.map((id, index) => [id, index + 1]));
+  const requestId = semanticReaderRequestId(evidence);
   const suffix = JSON.stringify(
     {
-      request_id: semanticReaderRequestId(evidence),
+      request_id: requestId,
+      monologue_style:
+        MONOLOGUE_STYLES[Number.parseInt(requestId.slice(0, 8), 16) % MONOLOGUE_STYLES.length],
+      question_event_ids: monologueQuestionSources(evidence).map((id) => positions.get(id)),
       source_harness: evidence.source_harness,
       observed_through_ts: evidence.source.observed_through_ts,
       task: evidence.task,

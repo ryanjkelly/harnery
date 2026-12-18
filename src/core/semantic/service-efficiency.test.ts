@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import type { readLedgerV3Since } from "../events/v3/index.ts";
+import { SEMANTIC_PROMPT_CONTRACT_VERSION } from "./contract.ts";
 import { runSemanticServiceDaemon } from "./service.ts";
 import { writeSemanticManifest } from "./storage.ts";
 
@@ -34,7 +35,7 @@ describe("semantic service efficiency", () => {
       cursor,
       configuration_digest: `sha256:${"b".repeat(64)}`,
       evidence_contract_version: 1,
-      prompt_contract_version: 6,
+      prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
       adapter_resolutions: {},
       pending: [
         {

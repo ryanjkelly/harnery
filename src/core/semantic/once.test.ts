@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import { type SemanticAdapter, semanticFallbackReaders } from "./adapters.ts";
 import type { SemanticConfiguredModel, SemanticEvidenceV1, SemanticHarness } from "./contract.ts";
+import { SEMANTIC_PROMPT_CONTRACT_VERSION } from "./contract.ts";
 import { runSemanticOnce } from "./once.ts";
 import { listSemanticReviewCandidates } from "./review.ts";
 import {
@@ -451,7 +452,7 @@ describe("semantic once", () => {
         ...original,
         meaning: {
           ...original.meaning,
-          monologue: { ...original.meaning.headline, value: "Can I catch it in one test?" },
+          monologue: { ...original.meaning.headline, value: "One test for that edge case." },
         },
       });
       await runSemanticOnce({
@@ -484,7 +485,7 @@ describe("semantic once", () => {
       const earlier = {
         generated_at: NOW,
         observed_through_ts: NOW,
-        field: { value: "Can I catch it in one test?", evidence_event_ids: [EVENT_TWO] },
+        field: { value: "One test for that edge case.", evidence_event_ids: [EVENT_TWO] },
       };
       expect(inspectSemanticDocument(root, GENERATION)).toMatchObject({
         previous_monologue: earlier,
@@ -580,7 +581,7 @@ describe("semantic once", () => {
       expect(report.outcomes[0]?.action).toBe("deferred");
       expect(calls.count).toBe(1);
       expect(readSemanticManifest(root)).toMatchObject({
-        prompt_contract_version: 6,
+        prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
         call_history: [
           {
             generation_id: GENERATION,

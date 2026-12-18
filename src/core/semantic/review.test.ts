@@ -9,6 +9,7 @@ import type {
   SemanticExpressionCue,
   SemanticPhase,
 } from "./contract.ts";
+import { SEMANTIC_PROMPT_CONTRACT_VERSION } from "./contract.ts";
 import {
   captureSemanticReviewCandidate,
   listSemanticReviewCandidates,
@@ -87,7 +88,7 @@ function accepted(
       configured_model: "gpt-5.6-luna",
       resolved_model_id: "gpt-5.6-luna",
       model_attestation: "requested-only",
-      prompt_contract_version: 6,
+      prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
     },
     meaning: {
       headline: field("Verifying the review lab"),
