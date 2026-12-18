@@ -345,6 +345,18 @@ test("Theater is the default and renders all live anchors, inspectors and a way 
   }
 });
 
+test("Theater posters name a remote agent's machine, as Cards do, and local posters stay unlabelled", () => {
+  const { panel, render } = sampleCard();
+  expect(render(1600, true)).not.toContain("data-codec-machine=");
+  panel.machine = "cheryl-mac";
+  for (const width of [390, 1600]) {
+    const theater = render(width, true);
+    expect(theater).toContain('data-codec-machine="cheryl-mac"');
+    expect(theater).toMatch(/>@ (<!-- -->)?cheryl-mac</);
+  }
+  expect(render(1600)).toMatch(/@ (<!-- -->)?cheryl-mac/);
+});
+
 test("Theater shows fresh AI context instead of a generic operation, retaining specific intent and errors", () => {
   const { panel, render } = sampleCard();
   const summary = panel.semantic!.summary!.value;

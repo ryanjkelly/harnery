@@ -1735,6 +1735,15 @@ function Poster({
             <i className={styles.portraitReadoutBeacon} />
             {state}
             {active && panel.operation && <span> / {panel.operation.value.category}</span>}
+            {panel.machine && (
+              <small
+                className={styles.posterMachine}
+                data-codec-machine={panel.machine}
+                title={`Running on ${panel.machine} (via the presence relay)`}
+              >
+                @ {panel.machine}
+              </small>
+            )}
           </span>
           <strong className={styles.posterName}>{panel.identity.display_name}</strong>
           <PosterCaption panel={panel} explanation={citation?.text} compact={Boolean(issue)} />
