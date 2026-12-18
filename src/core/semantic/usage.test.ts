@@ -66,8 +66,8 @@ describe("semantic usage receipts", () => {
     const aggregate = aggregateSemanticUsage([
       {
         source_harness: "codex",
-        configured_model: "gpt-5.6-luna",
-        resolved_model_id: "gpt-5.6-luna",
+        configured_model: "gpt-6-luna",
+        resolved_model_id: "gpt-6-luna",
         model_attestation: "requested-only",
         action: "accepted",
         model_call: true,
@@ -85,13 +85,13 @@ describe("semantic usage receipts", () => {
       },
       {
         source_harness: "claude-code",
-        configured_model: "haiku-4.5",
+        configured_model: "haiku-5.5",
         action: "unavailable",
         model_call: true,
       },
       {
         source_harness: "codex",
-        configured_model: "gpt-5.6-luna",
+        configured_model: "gpt-6-luna",
         action: "deferred",
         model_call: false,
       },
@@ -110,7 +110,7 @@ describe("semantic usage receipts", () => {
     expect(
       aggregate.breakdowns.find((row) => row.harness === "codex" && row.call_count === 1),
     ).toMatchObject({
-      configured_model: "gpt-5.6-luna",
+      configured_model: "gpt-6-luna",
       call_count: 1,
       native_tokens: { input_tokens: 100, output_tokens: 20 },
     });

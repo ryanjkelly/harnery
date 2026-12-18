@@ -545,7 +545,7 @@ describe("semantic read-model contract", () => {
       },
       reader: {
         harness: "claude-code",
-        configured_model: "haiku-4.5",
+        configured_model: "haiku-5.5",
         prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
       },
       receipt: { reason_code: "authentication_unavailable" },
@@ -571,7 +571,7 @@ describe("semantic read-model contract", () => {
       },
       reader: {
         harness: "codex",
-        configured_model: "gpt-5.6-luna",
+        configured_model: "gpt-6-luna",
         prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
       },
       meaning: reply().meaning,

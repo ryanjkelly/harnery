@@ -85,8 +85,8 @@ function accepted(
     reader_outcome: "accepted",
     reader: {
       harness: "codex",
-      configured_model: "gpt-5.6-luna",
-      resolved_model_id: "gpt-5.6-luna",
+      configured_model: "gpt-6-luna",
+      resolved_model_id: "gpt-6-luna",
       model_attestation: "requested-only",
       prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
     },
@@ -114,7 +114,7 @@ describe("semantic inference review", () => {
       const second = captureSemanticReviewCandidate(root, source, accepted(source));
       expect(second.candidate_id).toBe(first.candidate_id);
       expect(first).toMatchObject({
-        source: { harness: "codex", configured_model: "gpt-5.6-luna" },
+        source: { harness: "codex", configured_model: "gpt-6-luna" },
         evidence: { task: "Implement the private review fixture" },
         proposal: { phase: { value: "verifying" }, expression_cue: { value: "verifying" } },
       });
@@ -190,13 +190,13 @@ describe("semantic inference review", () => {
         responses: [
           {
             source_harness: "codex",
-            configured_model: "gpt-5.6-luna",
+            configured_model: "gpt-6-luna",
             proposed_phase: "implementing",
             proposed_expression: "building",
           },
           {
             source_harness: "codex",
-            configured_model: "gpt-5.6-luna",
+            configured_model: "gpt-6-luna",
             proposed_phase: "planning",
             proposed_expression: "planning",
           },

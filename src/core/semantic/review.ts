@@ -182,8 +182,8 @@ const STUDY_ID = /^study_[a-f0-9]{16}$/;
 const RECEIPT_ID = /^review_[a-f0-9]{16}$/;
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
 const configuredModels = new Set<SemanticConfiguredModel>([
-  "haiku-4.5",
-  "gpt-5.6-luna",
+  "haiku-5.5",
+  "gpt-6-luna",
   "composer-2.5",
 ]);
 const phases = new Set<SemanticPhase>(SEMANTIC_PHASES);

@@ -12,7 +12,7 @@
   },
   "total_cost_usd": 0.0123,
   "model_usage": {
-    "claude-haiku-4-5-20251001": {
+    "claude-haiku-5-5": {
       "inputTokens": 41,
       "cacheCreationInputTokens": 1200,
       "cacheReadInputTokens": 3400,

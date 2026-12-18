@@ -28,7 +28,7 @@ describe("semantic fair scheduler", () => {
     const now = Date.parse(at);
     const reader = {
       harness: "codex",
-      configured_model: "gpt-5.6-luna",
+      configured_model: "gpt-6-luna",
       available: true,
       discovered_at: at,
     } as const;

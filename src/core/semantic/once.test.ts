@@ -93,14 +93,14 @@ function fakeAdapters(
   output: unknown = reply(source),
 ): Record<SemanticHarness, SemanticAdapter> {
   const configured: Record<SemanticHarness, SemanticConfiguredModel> = {
-    "claude-code": "haiku-4.5",
-    codex: "gpt-5.6-luna",
+    "claude-code": "haiku-5.5",
+    codex: "gpt-6-luna",
     cursor: "composer-2.5",
     antigravity: "gemini-4-hydrogen",
   };
   const model: Record<SemanticHarness, string> = {
-    "claude-code": "claude-haiku-4-5-20251001",
-    codex: "gpt-5.6-luna",
+    "claude-code": "claude-haiku-5-5",
+    codex: "gpt-6-luna",
     cursor: "composer-2.5",
     antigravity: "gemini-4-hydrogen",
   };
@@ -208,7 +208,7 @@ describe("semantic reader fallback", () => {
       ]);
       expect(inspectSemanticDocument(root, GENERATION)).toMatchObject({
         source: { harness: "codex" },
-        reader: { harness: "claude-code", configured_model: "haiku-4.5" },
+        reader: { harness: "claude-code", configured_model: "haiku-5.5" },
       });
       const manifest = readSemanticManifest(root)!;
       expect(manifest.call_history.map((c) => c.reader_harness)).toEqual(["codex", "claude-code"]);
@@ -395,7 +395,7 @@ describe("semantic once", () => {
       });
       expect(listSemanticReviewCandidates(root)).toMatchObject([
         {
-          source: { configured_model: "gpt-5.6-luna" },
+          source: { configured_model: "gpt-6-luna" },
           evidence: { task: "Implement semantic reading" },
           proposal: { phase: { value: "verifying" } },
         },

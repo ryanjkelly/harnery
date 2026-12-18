@@ -421,8 +421,8 @@ test("the summary panel distinguishes protected priority slots, exhausted reader
     routes: [
       {
         harness: "codex",
-        configured_model: "gpt-5.6-luna",
-        invocation_model_id: "gpt-5.6-luna",
+        configured_model: "gpt-6-luna",
+        invocation_model_id: "gpt-6-luna",
         available: false,
         reason_code: "subscription_low",
       },

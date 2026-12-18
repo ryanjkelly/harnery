@@ -56,8 +56,8 @@ test("evidence receipt exposes bounded provenance without raw source content", (
     reader_outcome: "accepted",
     reader: {
       harness: "codex",
-      configured_model: "gpt-5.6-luna",
-      resolved_model_id: "gpt-5.6-luna",
+      configured_model: "gpt-6-luna",
+      resolved_model_id: "gpt-6-luna",
       model_attestation: "requested-only",
     },
     evidence_digest: `sha256:${"a".repeat(64)}`,
@@ -103,7 +103,7 @@ test("evidence receipt exposes bounded provenance without raw source content", (
   expect(rows.find((row) => row.channel === "remote digest")?.detail).toBe("age 3m");
   expect(rows.find((row) => row.channel === "presence")?.group).toBe("state");
   expect(rows.find((row) => row.channel === "semantic reader")).toMatchObject({
-    value: "gpt-5.6-luna · current",
+    value: "gpt-6-luna · current",
     confidence: "medium",
     expires_at: "2026-08-21T15:05:00.000Z",
   });

@@ -61,8 +61,8 @@ function channel(
     reader_outcome: "accepted",
     reader: {
       harness: "codex",
-      configured_model: "gpt-5.6-luna",
-      resolved_model_id: "gpt-5.6-luna",
+      configured_model: "gpt-6-luna",
+      resolved_model_id: "gpt-6-luna",
       model_attestation: "requested-only",
     },
     evidence_digest: `sha256:${"a".repeat(64)}`,

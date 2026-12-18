@@ -129,8 +129,8 @@ function replaySemantic(
 ): CodecPanelScene["semantic"] | undefined {
   const reader = {
     harness: "codex",
-    configured_model: "gpt-5.6-luna",
-    resolved_model_id: "gpt-5.6-luna",
+    configured_model: "gpt-6-luna",
+    resolved_model_id: "gpt-6-luna",
     model_attestation: "requested-only" as const,
   };
   const observedThroughEventId = `evt_replay_semantic_${seed.id.replace("replay-", "")}`;

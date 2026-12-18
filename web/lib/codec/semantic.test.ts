@@ -108,8 +108,8 @@ function accepted(observedThrough = "2026-08-22T19:59:00.000Z"): SemanticAccepte
     },
     reader: {
       harness: "codex",
-      configured_model: "gpt-5.6-luna",
-      resolved_model_id: "gpt-5.6-luna",
+      configured_model: "gpt-6-luna",
+      resolved_model_id: "gpt-6-luna",
       model_attestation: "requested-only",
       prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
     },
@@ -180,7 +180,7 @@ function unavailable(): SemanticAgentReadModelV2 {
     },
     reader: {
       harness: "codex",
-      configured_model: "gpt-5.6-luna",
+      configured_model: "gpt-6-luna",
       prompt_contract_version: SEMANTIC_PROMPT_CONTRACT_VERSION,
     },
     receipt: { reason_code: "authentication_unavailable" },
@@ -389,7 +389,7 @@ describe("Codec semantic read model", () => {
     });
     expect(codecSemantic(projected.panels[0]!)).toMatchObject({
       state: "current",
-      reader: { configured_model: "gpt-5.6-luna", model_attestation: "requested-only" },
+      reader: { configured_model: "gpt-6-luna", model_attestation: "requested-only" },
       summary: { basis: "model-synthesis" },
       expression_cue: { value: "weighing", basis: "model-synthesis" },
       monologue: { value: "Can I fit this whole scene on one card?", evidence_event_ids: [EVENT] },
@@ -570,7 +570,7 @@ describe("Codec semantic read model", () => {
     expect(codecSemantic(projected.panels[0]!)).toMatchObject({
       state: "unavailable",
       reader_outcome: "unavailable",
-      reader: { configured_model: "gpt-5.6-luna" },
+      reader: { configured_model: "gpt-6-luna" },
       receipt: { reason_code: "authentication_unavailable" },
     });
     expect(codecSemantic(projected.panels[0]!)?.summary).toBeUndefined();

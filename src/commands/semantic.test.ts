@@ -48,8 +48,8 @@ describe("semantic command", () => {
       schema_version: 1,
       root,
       readers: {
-        "claude-code": { configured_model: "haiku-4.5" },
-        codex: { configured_model: "gpt-5.6-luna" },
+        "claude-code": { configured_model: "haiku-5.5" },
+        codex: { configured_model: "gpt-6-luna" },
         cursor: { configured_model: "composer-2.5" },
         antigravity: { configured_model: "gemini-4-hydrogen" },
       },
@@ -77,8 +77,8 @@ describe("semantic command", () => {
       rolling_usage: { call_count: 0, unreported_calls: 0 },
       process_usage: { call_count: 0, unreported_calls: 0 },
       routes: [
-        { harness: "claude-code", configured_model: "haiku-4.5" },
-        { harness: "codex", configured_model: "gpt-5.6-luna" },
+        { harness: "claude-code", configured_model: "haiku-5.5" },
+        { harness: "codex", configured_model: "gpt-6-luna" },
         { harness: "cursor", configured_model: "composer-2.5" },
         { harness: "antigravity", configured_model: "gemini-4-hydrogen" },
       ],

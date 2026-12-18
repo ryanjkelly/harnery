@@ -663,8 +663,8 @@ function observationText(
 }
 
 function modelName(model: string): string {
-  if (model === "gpt-5.6-luna") return "GPT-5.6 Luna";
-  if (model === "haiku-4.5") return "Haiku 4.5";
+  if (model === "gpt-6-luna") return "GPT-6 Luna";
+  if (model === "haiku-5.5") return "Haiku 5.5";
   if (model === "composer-2.5") return "Composer 2.5";
   return model;
 }

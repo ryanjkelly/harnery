@@ -22,7 +22,7 @@ describe("semantic harness usage parsing", () => {
     );
 
     expect(JSON.parse(parsed.text)).toEqual({ schema_version: 2, fixture: true });
-    expect(parsed.executedModelId).toBe("claude-haiku-4-5-20251001");
+    expect(parsed.executedModelId).toBe("claude-haiku-5-5");
     expect(parsed.usage).toEqual({
       schema_version: 1,
       source: "native",

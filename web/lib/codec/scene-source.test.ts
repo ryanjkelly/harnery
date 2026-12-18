@@ -666,7 +666,7 @@ describe("Codec live-display overlay", () => {
     setCodecSemantic(localSemanticPanel, {
       state: "current",
       reader_outcome: "accepted",
-      reader: { harness: "codex", configured_model: "gpt-5.6-luna" },
+      reader: { harness: "codex", configured_model: "gpt-6-luna" },
       evidence_digest: `sha256:${"a".repeat(64)}`,
       observed_through_event_id: eventId,
       observed_through_ts: overlay.written_at,
