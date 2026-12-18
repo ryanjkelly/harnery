@@ -338,6 +338,8 @@ export function validateSemanticModelReply(
           )
         )
           issues.push("monologue:generic_tool_narration");
+        if (/\b(?:event|evidence)\s*#?\d+\b|[[(]\s*\d+(?:\s*,\s*\d+)*\s*[\])]/i.test(field.value))
+          issues.push("monologue:inline_citation");
         const question =
           /[?？]/.test(field.value) ||
           /^\s*(?:(?:why|where|when|how|what) (?:is|are|did|does|do|can|would)|(?:can|could|should|will|did|do|would) (?:I|we))\b/i.test(
