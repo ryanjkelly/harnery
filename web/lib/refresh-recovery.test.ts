@@ -108,6 +108,6 @@ describe("refresh recovery", () => {
   // upgrade, run `bun run build && bun run check:refresh-recovery` in web/, then
   // record the version here.
   test("check:refresh-recovery has passed on the installed Next version", () => {
-    expect(dependencies.next).toBe("16.4.5");
+    expect(dependencies.next).toBe("16.5.2");
   });
 });
