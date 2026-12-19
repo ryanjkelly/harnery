@@ -7,11 +7,7 @@ import {
   type SemanticEvidenceV1,
   SemanticReaderReplySchema,
 } from "./contract.ts";
-import {
-  monologueQuestionSources,
-  semanticReaderRequestId,
-  validateSemanticEvidencePrivacy,
-} from "./validate.ts";
+import { semanticReaderRequestId, validateSemanticEvidencePrivacy } from "./validate.ts";
 
 export const SEMANTIC_MAX_REQUEST_BYTES = 48 * 1024;
 
@@ -46,9 +42,6 @@ const PROMPT_PREFIX = [
   "Steps are oldest first and describe purposes, never proof of results. Use them only",
   "for monologue. When only the goal is known, stick to a detail from the goal.",
   "Skip generic tools, commands, labels, filler and jokes. Keep references in evidence_event_ids.",
-  "When something is puzzling or the character is stuck, ask the specific question",
-  "on their mind. Cite the puzzle or obstacle from question_event_ids.",
-  "Otherwise use a statement or fragment.",
   "Use at most 72 characters, no quotation marks. No invented facts, plans or outcomes.",
   "Omit monologue for vague or ended work. Keep the other fields factual.",
   "expression_cue is optional. Omit it when evidence does not support one clear posture.",
@@ -59,7 +52,8 @@ const PROMPT_PREFIX = [
   "cite explicit progress, an artifact, successful action or retry, or a terminal event.",
   "Use attention only for an explicit wait, blocked lifecycle, unresolved error, or claim conflict.",
   "Only describe work as blocked in attention and cite an explicit wait or blocked lifecycle.",
-  "Do not estimate percent complete, time remaining, quality, emotion, confusion, or hidden intent.",
+  "Do not estimate percent complete, time remaining, quality, confusion, or hidden intent.",
+  "In monologue only, let the wording hint at how the moment might feel when it fits. Keep emotion out of factual fields.",
   `Allowed phases: ${SEMANTIC_PHASES.join(", ")}.`,
   `Allowed expression cues: ${SEMANTIC_EXPRESSION_CUES.join(", ")}.`,
   `Allowed tags: ${SEMANTIC_TAGS.join(", ")}. Omit tags when none apply.`,
@@ -79,7 +73,6 @@ export function buildSemanticPrompt(evidence: SemanticEvidenceV1): SemanticPromp
   const suffix = JSON.stringify(
     {
       request_id: requestId,
-      question_event_ids: monologueQuestionSources(evidence).map((id) => positions.get(id)),
       source_harness: evidence.source_harness,
       observed_through_ts: evidence.source.observed_through_ts,
       task: evidence.task,

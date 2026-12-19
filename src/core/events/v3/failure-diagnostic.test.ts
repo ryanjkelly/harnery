@@ -94,6 +94,20 @@ describe("fixed failure diagnoses", () => {
       expect(classifyFailure(input)).toBe(expected);
   });
 
+  test("distinguishes a browser text wait from a request timeout without exposing the text", () => {
+    const header = "### Error\nTimeoutError: Timeout 30000ms exceeded.\nCall log:\n";
+    const wait = "  - waiting for getByText('private').first() to be hidden\n";
+    const label = "\x1b[2m  2 × locator resolved to visible <span>private</span>\x1b[22m\n";
+    const paragraph = '  3 × locator resolved to visible <p class="hint">private</p>\n';
+    expect(classifyFailure(header + wait + label + paragraph)).toBe("browser_text_match_changed");
+    expect(classifyFailure(header + wait + paragraph + label)).toBe("browser_text_wait_timeout");
+    expect(classifyFailure(header + wait + label)).toBe("browser_text_wait_timeout");
+    expect(classifyFailure(header + wait.replace("hidden", "visible") + label)).toBe(
+      "request_timeout",
+    );
+    expect(classifyFailure(wait + label + paragraph)).toBeUndefined();
+  });
+
   test("accepts only distinctive diagnostics after unrelated output", () => {
     const noisy = `Exit code 1\n${"private\n".repeat(10000)}`;
     expect(

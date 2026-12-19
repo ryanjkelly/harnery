@@ -149,43 +149,6 @@ export function validateSemanticEvidencePrivacy(
   return issues.length ? { ok: false, issues } : { ok: true, value: evidence };
 }
 
-/** A routine check, an empty search or a successful retry is no reason to sound stuck. */
-export function monologueQuestionSources(evidence: SemanticEvidenceV1): string[] {
-  const ids = new Set<string>();
-  if (evidence.lifecycle?.state === "blocked") ids.add(evidence.lifecycle.event_id);
-  for (const wait of evidence.waits) {
-    if (
-      ["needs_input", "operator_input", "decision", "permission", "approval"].includes(wait.kind)
-    ) {
-      ids.add(wait.event_id);
-    }
-  }
-  if (evidence.attention?.kind === "claim-conflict") ids.add(evidence.attention.event_id);
-  const failure = semanticIncident(evidence, "unresolved")?.failure;
-  if (
-    failure &&
-    (failure.error_class?.endsWith("_mismatch") ||
-      failure.error_class === "assertion_failed" ||
-      failure.error_class === "expected_item_missing" ||
-      failure.error_class === "file_not_found" ||
-      failure.error_class === "request_timeout" ||
-      evidence.recent.some((event) => event.outcome === "repeated_failure"))
-  )
-    ids.add(failure.event_id);
-  // The current step can name a puzzle even when the task title is broad.
-  for (const source of [evidence.task, evidence.work_steps?.at(-1)]) {
-    if (
-      source &&
-      /\b(?:why|unexplained|unexpected|discrepanc(?:y|ies)|mismatch(?:es)?|intermittent|flaky|stuck|root cause)\b/i.test(
-        source.value,
-      )
-    ) {
-      ids.add(source.event_id);
-    }
-  }
-  return [...ids];
-}
-
 /** Bind the short references to this exact generation, digest and ordered citation list. */
 export function semanticReaderRequestId(evidence: SemanticEvidenceV1): string {
   return sha256V3(
@@ -343,18 +306,11 @@ export function validateSemanticModelReply(
           issues.push("monologue:generic_tool_narration");
         if (/\b(?:event|evidence)\s*#?\d+\b|[[(]\s*\d+(?:\s*,\s*\d+)*\s*[\])]/i.test(field.value))
           issues.push("monologue:inline_citation");
-        const question =
-          /[?？]/.test(field.value) ||
-          /^\s*(?:(?:why|where|when|how|what) (?:is|are|did|does|do|can|would)|(?:can|could|should|will|did|do|would) (?:I|we))\b/i.test(
-            field.value,
-          );
-        if (question && !monologueQuestionSources(evidence).some(cites)) {
-          issues.push("monologue:unsupported_question");
-        }
       }
       const privacyIssue = semanticPrivacyIssue(field.value);
       if (privacyIssue) issues.push(`${name}:privacy_${privacyIssue}`);
       for (const [pattern, issue] of FORBIDDEN_CLAIM_PATTERNS) {
+        if (name === "monologue" && issue === "emotion") continue;
         if (pattern.test(field.value)) issues.push(`${name}:${issue}`);
       }
       const text = field.value.toLowerCase();

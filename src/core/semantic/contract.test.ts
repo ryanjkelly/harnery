@@ -404,7 +404,12 @@ describe("semantic read-model contract", () => {
     source.work_steps = [{ value: "Check missing columns in the export", event_id: EVENT_TWO }];
     const prompt = buildSemanticPrompt(source).prompt;
     expect(prompt).toContain("one imagined thought");
-    expect(prompt).toContain("When something is puzzling or the character is stuck");
+    expect(prompt).toContain(
+      "In monologue only, let the wording hint at how the moment might feel",
+    );
+    expect(prompt).not.toMatch(
+      /ask the specific question|question_event_ids|Otherwise use a statement/,
+    );
     expect(prompt).not.toMatch(/questions are rare|fictional\s+dialogue/i);
     expect(prompt).toContain("recognizable without the task title");
     expect(prompt).toContain("Use five to ten words that sound natural aloud.");
@@ -414,7 +419,6 @@ describe("semantic read-model contract", () => {
     expect(dialogueCue(source)).toMatchObject({
       task: { value: source.task!.value, event_id: 1 },
       work_steps: [{ value: source.work_steps[0].value, event_id: 2 }],
-      question_event_ids: [],
     });
     source.work_steps[0].value = "Email a@example.com";
     expect(() => buildSemanticPrompt(source)).toThrow(/privacy/);
@@ -444,72 +448,43 @@ describe("semantic read-model contract", () => {
     }
   });
 
-  test("questions need a cited puzzle or active obstacle, while statements work anywhere", () => {
-    function read(
-      source: SemanticEvidenceV1,
-      position: number,
-      value = "Where did that column go?",
-    ) {
-      const wire = readerReply(source);
-      wire.meaning.monologue = { ...wire.meaning.headline, value, evidence_event_ids: [position] };
-      const result = validateSemanticReaderReply(wire, source);
-      if (!result.ok) throw new Error(result.issues.join(","));
-      expect(result.value.meaning.summary).toEqual(reply().meaning.summary);
-      return result.value.meaning.monologue?.value;
+  test("questions and statements use the same work citations, even without an obstacle", () => {
+    const source = evidence();
+    source.work_steps = [{ value: "Check the export labels", event_id: EVENT_TWO }];
+    source.recent[0].kind = "action";
+    const wire = readerReply(source);
+    for (const value of ["Which week does that total cover?", "Those dates look clearer now."]) {
+      for (const position of [1, 2]) {
+        wire.meaning.monologue = {
+          ...wire.meaning.headline,
+          value,
+          evidence_event_ids: [position],
+        };
+        expect(validateSemanticReaderReply(wire, source)).toMatchObject({
+          ok: true,
+          value: { meaning: { monologue: { value } } },
+        });
+      }
+      delete source.work_steps;
+      expect(validateSemanticReaderReply(wire, source)).toEqual({ ok: true, value: reply() });
+      source.work_steps = [{ value: "Check the export labels", event_id: EVENT_TWO }];
     }
-    const ordinary = evidence();
-    expect(read(ordinary, 1)).toBeUndefined();
-    expect(read(ordinary, 1, "Can I fit this？")).toBeUndefined();
-    expect(read(ordinary, 1, "Where did that column go")).toBeUndefined();
-    expect(read(ordinary, 1, "Can I fit this.")).toBeUndefined();
-    ordinary.waits.push({
-      kind: "scheduled",
-      event_id: EVENT_TWO,
-      started_at: ordinary.source.observed_through_ts,
+  });
+
+  test("only imagined dialogue may express emotion", () => {
+    const source = evidence();
+    const wire = readerReply(source);
+    const value = "Happy with how those labels look!";
+    wire.meaning.monologue = { ...wire.meaning.headline, value, evidence_event_ids: [1] };
+    expect(validateSemanticReaderReply(wire, source)).toMatchObject({
+      ok: true,
+      value: { meaning: { monologue: { value } } },
     });
-    expect(read(ordinary, 2)).toBeUndefined();
-    ordinary.waits[0].kind = "needs_input";
-    expect(read(ordinary, 2)).toBeDefined();
-    const puzzle = evidence();
-    puzzle.task!.value = "Investigate why the last column vanished";
-    expect(dialogueCue(puzzle).question_event_ids).toEqual([1]);
-    expect(read(puzzle, 1)).toBeDefined();
-    const step = evidence();
-    step.work_steps = [{ value: "Find why the export lost a column", event_id: EVENT_TWO }];
-    expect(dialogueCue(step).question_event_ids).toEqual([2]);
-    expect(read(step, 2)).toBeDefined();
-    expect(read(step, 1)).toBeUndefined();
-    step.work_steps.push({ value: "Review the column order", event_id: EVENT_ONE });
-    expect(dialogueCue(step).question_event_ids).toEqual([]);
-    expect(read(step, 2)).toBeUndefined();
-    for (const [errorClass, question] of [
-      ["file_not_found", "Where did the export file go?"],
-      ["request_timeout", "Why did the export time out?"],
-    ]) {
-      const obstacle = incidentSource();
-      obstacle.attention!.error_class = errorClass;
-      expect(dialogueCue(obstacle).question_event_ids).toEqual([3]);
-      expect(read(obstacle, 3, question)).toBe(question);
-      expect(read(obstacle, 1, question)).toBeUndefined();
-      const recovered = incidentSource(true);
-      recovered.recent.find((item) => item.kind === "error")!.error_class = errorClass;
-      expect(read(recovered, 3, question)).toBeUndefined();
-    }
-    const mismatch = incidentSource();
-    expect(dialogueCue(mismatch).question_event_ids).toEqual([3]);
-    expect(read(mismatch, 1)).toBeUndefined();
-    expect(read(mismatch, 3)).toBeDefined();
-    expect(read(mismatch, 3, "Oh, that last column.")).toBeDefined();
-    expect(read(incidentSource(true), 3)).toBeUndefined();
-    mismatch.attention!.error_class = "unknown_option";
-    expect(read(mismatch, 3)).toBeUndefined();
-    mismatch.recent.push({
-      kind: "action",
-      event_id: EVENT_TWO,
-      observed_at: mismatch.source.observed_through_ts,
-      outcome: "repeated_failure",
+    wire.meaning.summary.value = "The agent is happy with the labels.";
+    expect(validateSemanticReaderReply(wire, source)).toMatchObject({
+      ok: false,
+      issues: ["summary:emotion"],
     });
-    expect(read(mismatch, 3)).toBeDefined();
   });
 
   test("rejects unsupported or overconfident expression cues", () => {

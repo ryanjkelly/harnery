@@ -58,6 +58,8 @@ export const COMMAND_ERROR_LABELS = Object.freeze({
   authentication_required: "Authentication required",
   rate_limited: "Request rate limit reached",
   request_timeout: "Request timed out",
+  browser_text_wait_timeout: "Browser timed out waiting for matching text to disappear",
+  browser_text_match_changed: "Browser wait timed out after the same text also matched a paragraph",
   connection_refused: "Connection refused",
   connection_lost: "Network connection interrupted",
   broken_pipe: "Output pipe closed unexpectedly",

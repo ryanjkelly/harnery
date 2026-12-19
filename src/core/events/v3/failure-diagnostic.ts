@@ -144,7 +144,27 @@ function textClass(input: string): Diagnosis | undefined {
     )
   )
     return "invalid_argument";
-  if (/\bTimeout \d+ms exceeded\.\r?\nCall log:/i.test(tail)) return "request_timeout";
+  const callLog = /\bTimeout \d+ms exceeded\.\r?\nCall log:/i.exec(tail);
+  if (callLog) {
+    // Keep the operation and the change in matched element, never the selector or page text.
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip terminal color codes from the browser log
+    const log = tail.slice(callLog.index + callLog[0].length).replace(/\x1b\[[0-9;]*m/g, "");
+    if (
+      /^[ \t]*- waiting for getByText\([^\r\n]+\)(?:\.first\(\))? to be hidden[ \t]*\r?$/m.test(log)
+    ) {
+      const matches = Array.from(
+        log.matchAll(/^[ \t]*(?:\d+ × )?locator resolved to visible <([a-z0-9]+)\b/gim),
+        (match) => match[1]!.toLowerCase(),
+      );
+      if (
+        matches.at(-1) === "p" &&
+        matches.some((tag) => ["button", "label", "span"].includes(tag))
+      )
+        return "browser_text_match_changed";
+      return "browser_text_wait_timeout";
+    }
+    return "request_timeout";
+  }
   const head = input
     .slice(0, 1024)
     .trimStart()
