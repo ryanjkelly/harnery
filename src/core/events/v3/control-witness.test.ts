@@ -30,6 +30,7 @@ import {
   candidateControlWitnessMatchesV3,
   EVENT_V3_CONTROL_WITNESS_RELATIVE_PATH,
   publishActiveControlWitnessV3,
+  readAdvanceableControlWitnessV3,
 } from "./control-witness.ts";
 import { EVENT_V3_SCHEMA_DIGEST } from "./generated.ts";
 import { attestationIdV3, clockIdV3, eventIdV3 } from "./ids.ts";
@@ -52,6 +53,19 @@ afterEach(() => {
 const UNKNOWN_DIGEST = `sha256:${"e".repeat(64)}`;
 
 describe("event ledger V3 witness and checkpoint schema lists", () => {
+  test("the checkpoint must match both its canonical bytes and the witness digest", () => {
+    const root = activeRoot();
+    const path = eventV3ControlCheckpointPathV3(root);
+    const raw = readFileSync(path, "utf8");
+    const checkpoint = JSON.parse(raw);
+    expect(readAdvanceableControlWitnessV3(root)?.checkpoint).toEqual(checkpoint);
+    writeFileSync(path, ` ${raw}`);
+    expect(readAdvanceableControlWitnessV3(root)).toBeUndefined();
+    checkpoint.event_count++;
+    writeFileSync(path, `${canonicalJsonV3(checkpoint)}\n`);
+    expect(readAdvanceableControlWitnessV3(root)).toBeUndefined();
+  });
+
   test("both files list the schema digests present in the epoch", () => {
     const root = activeRoot();
     const witness = JSON.parse(readFileSync(witnessPath(root), "utf8"));

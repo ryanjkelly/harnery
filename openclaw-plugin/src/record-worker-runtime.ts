@@ -4,6 +4,7 @@ import {
   type RecordHookSignalV3Result,
   recordHookSignalV3,
 } from "../../src/core/events/v3/producers/recorder.ts";
+import { drainReadyEventsV3 } from "../../src/core/events/v3/writer.ts";
 import { appendJsonLine, writeBootRow } from "./log.ts";
 import { rejectionReason } from "./rejection-reason.ts";
 import type { OpenClawHookName, OpenClawTranslation } from "./types.ts";
@@ -68,6 +69,25 @@ export function createRecordWorkerProcessor(
     appendDebug({ observed_at: new Date().toISOString(), event, ...detail });
   };
 
+  // Persist each end to the ready queue immediately. Share one append and
+  // checkpoint across the worker messages delivered in this event loop turn.
+  let pendingDrain: ReturnType<typeof setImmediate> | undefined;
+  let needsDrain = false;
+  const drain = (): RecordWorkerOutcome => {
+    if (!needsDrain) return { ok: true };
+    if (pendingDrain) clearImmediate(pendingDrain);
+    pendingDrain = undefined;
+    try {
+      drainReadyEventsV3(data.config.ledgerRoot);
+      needsDrain = false;
+      return { ok: true };
+    } catch (error) {
+      // The ready files remain durable. A later append can retry the drain.
+      log("session_end_drain_failed", { reason: rejectionReason(error) });
+      return { ok: false, reason: rejectionReason(error) };
+    }
+  };
+
   const record = (
     hook: OpenClawHookName,
     translation: OpenClawTranslation,
@@ -78,6 +98,8 @@ export function createRecordWorkerProcessor(
         ensureLedger(data.config.ledgerRoot, "openclaw-plugin-v3");
         initialized = true;
       }
+      const ending = translation.signal === "session-end";
+      if (!ending) drain();
       const result = recordSignal({
         coordRoot: data.config.ledgerRoot,
         mode: "active",
@@ -92,7 +114,12 @@ export function createRecordWorkerProcessor(
         harnessVersion: data.packageVersion,
         hook_name: hook,
         intake: "memory_only",
+        ...(ending ? { deferSessionEndDrain: true } : {}),
       });
+      if (ending && result.state === "recorded" && result.durability.state === "ready") {
+        needsDrain = true;
+        pendingDrain ??= setImmediate(drain);
+      }
       if (result.state === "busy") {
         throw new RecorderBusyError();
       }
@@ -130,7 +157,7 @@ export function createRecordWorkerProcessor(
         return { ok: true };
       case "flush":
       case "shutdown":
-        return { ok: true };
+        return drain();
     }
   };
 

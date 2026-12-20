@@ -112,6 +112,20 @@ describe("event ledger leases left held inside a living process", () => {
     expect(existsSync(currentAppendOwner(root))).toBe(false);
   });
 
+  test("empty producer folders are skipped but malformed owners still fail recovery", () => {
+    const root = temporaryRoot();
+    const dir = join(dirname(eventV3Paths(root).active), "private-producers", "openclaw");
+    for (let i = 0; i < 64; i++) mkdirSync(join(dir, `${i}.json.lease`), { recursive: true });
+    expect(releaseEventV3LeasesHeldByExitedThreadV3(root, threadId + 1_000)).toEqual({
+      released: [],
+      failed: [],
+    });
+    mkdirSync(join(dir, "7.json.lease", "current"));
+    expect(releaseEventV3LeasesHeldByExitedThreadV3(root, threadId + 1_000).failed).toContain(
+      "event-v3-hook-producer",
+    );
+  });
+
   test("F5: a lease folder that exists but cannot be read is reported as failed, not clean", () => {
     if (process.platform === "win32" || process.getuid?.() === 0) return;
     const root = temporaryRoot();

@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readLedgerV3 } from "../../src/core/events/v3/reader.ts";
+import { eventV3Paths, withEventV3LedgerLease } from "../../src/core/events/v3/writer.ts";
 import { removeDir } from "../../tests/helpers/remove-dir.ts";
 import { createRecordQueue, type WorkerHandle } from "../src/record.ts";
 import {
@@ -34,6 +36,54 @@ afterEach(() => {
 });
 
 describe("OpenClaw recorder worker runtime", () => {
+  for (const barrier of ["flush", "shutdown", "next record", "idle"] as const) {
+    test(`session endings are durable before one shared drain at ${barrier}`, async () => {
+      const root = mkdtempSync(join(tmpdir(), "recorder-batch-"));
+      roots.push(root);
+      const processor = createRecordWorkerProcessor(
+        workerData({ ledgerRoot: root, logRoot: root }),
+      );
+      const ready = () =>
+        readdirSync(eventV3Paths(root).spool).filter((name) => name.endsWith(".ready"));
+      const sessions = ["a", "b", "c"];
+      let id = 0;
+      for (const session of sessions) expect(processor.process(message(++id, session))).toBe(true);
+      for (const session of sessions) {
+        expect(
+          processor.process({
+            id: ++id,
+            kind: "record",
+            hook: "session_end",
+            translation: translation("session-end", session),
+          }),
+        ).toBe(true);
+        processor.process({ id: ++id, kind: "log", event: "agent_skipped", detail: {} });
+      }
+      expect(ready()).toHaveLength(3);
+      if (barrier === "idle") await new Promise<void>((resolve) => setImmediate(resolve));
+      else if (barrier === "next record") expect(processor.process(message(++id, "d"))).toBe(true);
+      else {
+        if (barrier === "flush") {
+          withEventV3LedgerLease(root, {}, () => {
+            expect(processor.process({ id: ++id, kind: "flush" })).toBe(false);
+            expect(ready()).toHaveLength(3);
+          });
+        }
+        expect(processor.process({ id: ++id, kind: barrier })).toBe(true);
+      }
+      expect(ready()).toHaveLength(0);
+      const ledger = readLedgerV3(root);
+      expect(ledger.complete).toBe(true);
+      const ends = ledger.events.filter(({ event }) => event.event_type === "session.ended");
+      expect(ends).toHaveLength(3);
+      expect(
+        new Set(
+          ends.map(({ event }) => "generation_id" in event.scope && event.scope.generation_id),
+        ).size,
+      ).toBe(3);
+    });
+  }
+
   test("maps the host platform without assuming the deployment operating system", () => {
     expect(eventPlatform("linux")).toBe("linux");
     expect(eventPlatform("darwin")).toBe("macos");

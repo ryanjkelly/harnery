@@ -81,7 +81,9 @@ handlers.get("after_tool_call")({
 await delay(25);
 handlers.get("agent_end")({}, context);
 await delay(25);
-handlers.get("session_end")({}, context);
+const more = Array.from({length: 4}, (_, i) => ({...context, sessionKey: "session-" + i}));
+for (const item of more) handlers.get("session_start")({}, item);
+for (const item of [context, ...more]) handlers.get("session_end")({}, item);
 if (!service) throw new Error("recorder service was not registered");
 await service.stop();
 writeFileSync("record-result.json", JSON.stringify({ id: plugin.id, node: process.version }));
@@ -122,6 +124,7 @@ writeFileSync("record-result.json", JSON.stringify({ id: plugin.id, node: proces
             payload: Record<string, unknown>;
           },
       );
+    expect(events.filter((e) => e.event_type === "session.ended")).toHaveLength(5);
     const session = events.find((event) => event.event_type === "session.started");
     expect(session?.payload.runtime_attestation).toMatchObject({
       model: { state: "unsupported", capability: "model_identity" },

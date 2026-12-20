@@ -297,6 +297,8 @@ export interface RecordHookSignalV3Input {
   };
   /** Optional roots and read budgets for runtime telemetry adapters. */
   runtimeTelemetryOptions?: RuntimeTelemetryOptions;
+  /** Batch only the terminal row. The caller must drain ready rows before shutdown. */
+  deferSessionEndDrain?: boolean;
   writerOptions?: WriteEventV3Options;
   /**
    * Skip the crash-recovery intake file when the caller already owns a
@@ -1574,7 +1576,15 @@ function processHookSignalLocked(
     // A turn terminal clears current_native_turn_id when it commits. Retain the
     // native identity long enough to seed a delayed context retry afterward.
     const nativeTurnIdForContext = input.payload.turn_id ?? state.current_native_turn_id;
-    const durability = commitEventLocked(input, state, path, event, sourceId);
+    // Keep any recovered turns and tool completions visible to the drift check.
+    const deferEnd = input.deferSessionEndDrain && event.event_type === "session.ended";
+    const durability = commitEventLocked(
+      deferEnd ? { ...input, writerOptions: { ...input.writerOptions, deferDrain: true } } : input,
+      state,
+      path,
+      event,
+      sourceId,
+    );
     if (event.event_type === "context.compaction_started" && input.signal === "pre-compact") {
       maybeCommitNativeHookContextObservation(
         input,
@@ -1628,7 +1638,13 @@ function processHookSignalLocked(
       );
     }
     if (event.event_type === "session.ended") {
-      commitCapabilityDriftEvents(input, state, path, rootId);
+      commitCapabilityDriftEvents(
+        input,
+        state,
+        path,
+        rootId,
+        deferEnd && durability.state === "ready" ? event : undefined,
+      );
     }
     return { state: "recorded", event, durability, recovered: false };
   } finally {
@@ -3206,6 +3222,7 @@ function commitCapabilityDriftEvents(
   state: HookProducerStateV3,
   path: string,
   rootId: `root_${string}`,
+  queuedEnd?: EventV3,
 ): void {
   const read = readLedgerV3(input.coordRoot);
   if (!read.complete) return;
@@ -3215,6 +3232,11 @@ function commitCapabilityDriftEvents(
       (event) =>
         "generation_id" in event.scope && event.scope.generation_id === state.generation_id,
     );
+  // The durable terminal row may still be waiting for the batch drain.
+  // A concurrent writer can already have appended it.
+  if (queuedEnd && !generationEvents.some((event) => event.event_id === queuedEnd.event_id)) {
+    generationEvents.push(queuedEnd);
+  }
   const emittedSignals = new Set(
     generationEvents
       .filter((event) => event.event_type === "health.capability_drift")

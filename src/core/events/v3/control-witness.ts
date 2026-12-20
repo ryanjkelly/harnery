@@ -246,15 +246,16 @@ export function advanceControlWitnessV3(
     ) {
       return false;
     }
+    const encoded = canonicalJsonV3(checkpoint);
     return publishWitnessV3(
       coordRoot,
       {
         ...prior.payload,
         storage,
-        checkpoint_digest: checkpointDigestV3(checkpoint),
+        checkpoint_digest: sha256V3(encoded),
         schema_digests: [...checkpoint.schema_digests],
       },
-      checkpoint,
+      encoded,
     );
   } catch {
     return false;
@@ -312,13 +313,14 @@ function publishControlWitnessV3(
   try {
     const current = eventV3AuthorityStorageVersionV3(coordRoot);
     if (!sameStorageVersion(validatedStorage, current)) return false;
+    const encoded = canonicalJsonV3(checkpoint);
     return publishWitnessV3(
       coordRoot,
       build(current, {
-        checkpoint_digest: checkpointDigestV3(checkpoint),
+        checkpoint_digest: sha256V3(encoded),
         schema_digests: checkpoint.schema_digests,
       }),
-      checkpoint,
+      encoded,
     );
   } catch {
     return false;
@@ -387,22 +389,22 @@ function readAuthenticatedWitnessV3(coordRoot: string): EventV3ControlWitness | 
 function publishWitnessV3(
   coordRoot: string,
   payload: EventV3ControlWitnessPayload,
-  checkpoint: EventV3AppendValidationCheckpointV3,
+  encoded: string,
 ): boolean {
-  if (!publishCanonicalFileV3(eventV3ControlCheckpointPathV3(coordRoot), checkpoint)) return false;
+  if (!publishCanonicalFileV3(eventV3ControlCheckpointPathV3(coordRoot), encoded)) return false;
   const witness: EventV3ControlWitness = {
     payload,
     authentication: authenticatePayloadV3(coordRoot, payload),
   };
-  return publishCanonicalFileV3(eventV3ControlWitnessPathV3(coordRoot), witness);
+  return publishCanonicalFileV3(eventV3ControlWitnessPathV3(coordRoot), canonicalJsonV3(witness));
 }
 
-function publishCanonicalFileV3(path: string, value: unknown): boolean {
+function publishCanonicalFileV3(path: string, encoded: string): boolean {
   const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
   let fd: number | undefined;
   try {
     fd = openSync(temporary, "wx", stateFileMode());
-    writeFileSync(fd, `${canonicalJsonV3(value)}\n`, "utf8");
+    writeFileSync(fd, `${encoded}\n`, "utf8");
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
@@ -423,20 +425,14 @@ function readAuthenticatedCheckpointV3(
   try {
     const raw = readFileSync(eventV3ControlCheckpointPathV3(coordRoot), "utf8");
     const value: unknown = JSON.parse(raw);
-    if (
-      `${canonicalJsonV3(value)}\n` !== raw ||
-      sha256V3(canonicalJsonV3(value)) !== expectedDigest
-    ) {
+    const encoded = canonicalJsonV3(value);
+    if (`${encoded}\n` !== raw || sha256V3(encoded) !== expectedDigest) {
       return undefined;
     }
     return parseEventV3AppendValidationCheckpointV3(value);
   } catch {
     return undefined;
   }
-}
-
-function checkpointDigestV3(checkpoint: EventV3AppendValidationCheckpointV3): `sha256:${string}` {
-  return sha256V3(canonicalJsonV3(checkpoint));
 }
 
 function authenticatePayloadV3(

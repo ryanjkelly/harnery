@@ -124,7 +124,15 @@ function ledgerLeaseCandidates(coordRoot: string): LeaseScanV3 {
   for (const adapterDir of directories(join(ledger, "private-producers"))) {
     for (const name of entries(adapterDir)) {
       if (!name.endsWith(".lease")) continue;
-      for (const scope of PRODUCER_SCOPES) candidates.push({ path: join(adapterDir, name), scope });
+      const path = join(adapterDir, name);
+      // Released producers leave their directories behind. An exited thread
+      // cannot acquire a new lease, so only a confirmed empty directory is safe to skip.
+      try {
+        if (readdirSync(path).length === 0) continue;
+      } catch {
+        // A failed listing proves nothing. Run the normal ownership checks below.
+      }
+      for (const scope of PRODUCER_SCOPES) candidates.push({ path, scope });
     }
   }
   for (const leaseDir of directories(join(ledger, "diagnostic-summaries", "leases"))) {
