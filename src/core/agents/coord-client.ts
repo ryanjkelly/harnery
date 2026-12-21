@@ -324,8 +324,8 @@ export function pidStartToken(pid: number): string | null {
   }
   const useProcfs =
     forcedProbe === "procfs" || (forcedProbe !== "ps" && existsSync("/proc/self/stat"));
-  // One machine, one probe. Falling back to the other on a read failure would
-  // answer in the wrong dialect and read as a recycled pid.
+  // Use one probe method per machine. Switching methods after a read failure
+  // would change the format and make the PID appear to have been recycled.
   if (useProcfs) {
     try {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");

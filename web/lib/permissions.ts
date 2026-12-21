@@ -217,7 +217,7 @@ export function parseSignInChangeRequest(
   return { ok: false, message: `The choice must be one of ${SIGN_IN_CHOICES.join(", ")}.` };
 }
 
-/** The CLI arguments for one validated sign-in choice. Always this project, never every project. */
+/** CLI arguments for one validated sign-in choice, scoped to this project only. */
 export function signInChangeArgs(choice: SignInChoice): string[] {
   return choice === PROJECT_DEFAULT_CHOICE
     ? ["computer", "sign-in", "--clear", "--json"]
@@ -254,7 +254,7 @@ export function parseBrowserAttachChangeRequest(
   };
 }
 
-/** The CLI arguments for one validated browser-attach choice. Always this project, never every project. */
+/** CLI arguments for one validated browser-attach choice, scoped to this project only. */
 export function browserAttachChangeArgs(choice: BrowserAttachChoice): string[] {
   return choice === PROJECT_DEFAULT_CHOICE
     ? ["computer", "browser-attach", "--clear", "--json"]
@@ -280,7 +280,7 @@ export function parseModeChangeRequest(
   };
 }
 
-/** The CLI arguments for one validated choice. Always this project, never every project. */
+/** CLI arguments for one validated choice, scoped to this project only. */
 export function modeChangeArgs(choice: ComputerModeChoice): string[] {
   return choice === PROJECT_DEFAULT_CHOICE
     ? ["computer", "mode", "--clear", "--json"]

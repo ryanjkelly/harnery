@@ -2979,8 +2979,7 @@ function runStatus(opts: {
   const qaSignal = qaSignalStatusRow({ coordRoot: root, instanceId: hb.instance_id });
   // Duration of the turn this box closes. `session` is cumulative, so without
   // this row an operator cannot tell a twelve-second turn from an eight-minute
-  // one inside the same session. Best-effort by contract — no turn evidence,
-  // no row.
+  // one inside the same session. The row appears only when turn evidence is available.
   const turnElapsed = turnElapsedStatusRow({ coordRoot: root, instanceId: hb.instance_id });
   const turnChanges = turnChangesStatusRow({ coordRoot: root, instanceId: hb.instance_id });
   const resources = readResourceStatus(root);
