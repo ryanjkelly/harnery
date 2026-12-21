@@ -1,0 +1,38 @@
+---
+title: "ADR 0305: Count OpenClaw deliveries as events commit"
+description: Avoid reading every generation at shutdown when the recorder observed a complete session.
+sidebar:
+  order: 305
+---
+
+**Date:** 2026-12-21
+
+**Status:** Accepted
+
+## Context
+
+On the first session end in a worker, checking for missing events loaded and
+validated the entire ledger. Later checks could reuse that snapshot. A worker
+with a short session still paid for every older generation.
+
+## Decision
+
+One OpenClaw worker counts turn starts, turn completions, tool requests and
+tool results for each generation. These pairs cover the adapter's measurable
+promises once the session end itself is durable. Revisit this optimization
+when adding a promised signal.
+
+Only a generation tracked continuously from its first committed event can
+skip the read. Verify the producer, boot, sequence and previous event ID.
+Consume the counts once, after the terminal row reaches the durable queue.
+Keep at most 1,024 generations in memory. Restarting the worker, losing a
+receipt, evicting a generation or encountering any imbalance sends the check
+through the existing reader. It still decides whether to emit a warning and
+suppresses duplicates. Recovery and the final queue drain remain unchanged.
+
+## Alternatives
+
+Persisting counts would require proving their consistency after crashes and
+writes by other processes. Preloading the ledger would move the work to
+startup and keep the entire snapshot in memory. Dropping the check would
+hide missing events.

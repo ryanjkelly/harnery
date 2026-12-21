@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { recordHookSignalV3 } from "../../src/core/events/v3/producers/recorder.ts";
 import { readLedgerV3 } from "../../src/core/events/v3/reader.ts";
 import { eventV3Paths, withEventV3LedgerLease } from "../../src/core/events/v3/writer.ts";
 import { removeDir } from "../../tests/helpers/remove-dir.ts";
@@ -36,6 +37,58 @@ afterEach(() => {
 });
 
 describe("OpenClaw recorder worker runtime", () => {
+  test("a full turn uses the delivery proof, but a replacement worker needs the ledger", () => {
+    const root = mkdtempSync(join(tmpdir(), "recorder-counts-"));
+    roots.push(root);
+    const proofs: boolean[] = [];
+    const create = () =>
+      createRecordWorkerProcessor(workerData({ ledgerRoot: root, logRoot: root }), {
+        recordSignal(input) {
+          if (input.signal === "session-end") {
+            const tracker = input.openClawDeliveries!;
+            const finish = tracker.finish.bind(tracker);
+            tracker.finish = (...args) => {
+              const ok = finish(...args);
+              proofs.push(ok);
+              return ok;
+            };
+          }
+          return recordHookSignalV3(input);
+        },
+      });
+    const worker = create();
+    expect(worker.process(message(1, "a"))).toBe(true);
+    expect(worker.process(message(2, "b"))).toBe(true);
+    for (const [id, signal, hook] of [
+      [3, "user-prompt-submit", "before_prompt_build"],
+      [4, "stop", "agent_end"],
+    ] as const) {
+      const item = translation(signal, "a");
+      item.payload.turn_id = "turn-a";
+      expect(worker.process({ kind: "record", id, hook, translation: item })).toBe(true);
+    }
+    for (const [processor, session] of [
+      [worker, "a"],
+      [create(), "b"],
+    ] as const) {
+      expect(
+        processor.process({
+          id: 5,
+          kind: "record",
+          hook: "session_end",
+          translation: translation("session-end", session),
+        }),
+      ).toBe(true);
+      expect(processor.process({ id: 6, kind: "shutdown" })).toBe(true);
+    }
+    expect(proofs).toEqual([true, false]);
+    const ledger = readLedgerV3(root);
+    expect(ledger.complete).toBe(true);
+    expect(ledger.events.filter(({ event }) => event.event_type === "session.ended")).toHaveLength(
+      2,
+    );
+  });
+
   for (const barrier of ["flush", "shutdown", "next record", "idle"] as const) {
     test(`session endings are durable before one shared drain at ${barrier}`, async () => {
       const root = mkdtempSync(join(tmpdir(), "recorder-batch-"));

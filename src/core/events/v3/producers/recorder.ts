@@ -41,7 +41,7 @@ import {
   type CursorExecutionModeV3,
   cursorToolChannelSupportV3,
 } from "../capabilities.ts";
-import { capabilityDriftPayloadsV3 } from "../capability-drift.ts";
+import { capabilityDriftPayloadsV3, type OpenClawDeliveryTracker } from "../capability-drift.ts";
 import { markObservedClockRegressionV3 } from "../clock-order.ts";
 import type { EventV3 } from "../contract.ts";
 import { type EventV3WriteMode, readEventV3ControlState } from "../control.ts";
@@ -299,6 +299,8 @@ export interface RecordHookSignalV3Input {
   runtimeTelemetryOptions?: RuntimeTelemetryOptions;
   /** Batch only the terminal row. The caller must drain ready rows before shutdown. */
   deferSessionEndDrain?: boolean;
+  /** Private to one dedicated OpenClaw worker. Never serialized into intake. */
+  openClawDeliveries?: OpenClawDeliveryTracker;
   writerOptions?: WriteEventV3Options;
   /**
    * Skip the crash-recovery intake file when the caller already owns a
@@ -1577,6 +1579,7 @@ function processHookSignalLocked(
     // native identity long enough to seed a delayed context retry afterward.
     const nativeTurnIdForContext = input.payload.turn_id ?? state.current_native_turn_id;
     // Keep any recovered turns and tool completions visible to the drift check.
+    const previousEvent = state.last_event_id;
     const deferEnd = input.deferSessionEndDrain && event.event_type === "session.ended";
     const durability = commitEventLocked(
       deferEnd ? { ...input, writerOptions: { ...input.writerOptions, deferDrain: true } } : input,
@@ -1638,6 +1641,13 @@ function processHookSignalLocked(
       );
     }
     if (event.event_type === "session.ended") {
+      const clean =
+        input.adapter === "openclaw" &&
+        input.intake === "memory_only" &&
+        input.openClawDeliveries?.finish(event, previousEvent);
+      if (clean && deferEnd && durability.state === "ready" && !durability.diagnostic_code) {
+        return { state: "recorded", event, durability, recovered: false };
+      }
       commitCapabilityDriftEvents(
         input,
         state,
@@ -2190,10 +2200,18 @@ function commitEventLocked(
   assertEventV3(event);
   state.pending = { ...(sourceId ? { source_id: sourceId } : {}), event };
   publishProducerState(input.coordRoot, path, state);
+  const previous = state.last_event_id;
   const durability = writeEventV3(input.coordRoot, event, input.writerOptions);
   applyCommittedEvent(state, event);
   state.pending = undefined;
   publishProducerState(input.coordRoot, path, state);
+  if (
+    input.adapter === "openclaw" &&
+    input.intake === "memory_only" &&
+    event.event_type !== "session.ended"
+  ) {
+    input.openClawDeliveries?.observe(event, previous, durability.state === "committed");
+  }
   return durability;
 }
 

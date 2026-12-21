@@ -179,3 +179,97 @@ function record(value: unknown): Record<string, unknown> {
     ? (value as Record<string, unknown>)
     : {};
 }
+
+interface OpenClawCounts {
+  boot: string;
+  last: string;
+  sequence: number;
+  starts: number;
+  completions: number;
+  requests: number;
+  results: number;
+}
+
+/**
+ * Only certify a clean generation observed from the first committed row.
+ * A gap, restart, eviction or uncertain write leaves the ledger authoritative.
+ * The normal reader still owns all warnings and duplicate suppression.
+ */
+export class OpenClawDeliveryTracker {
+  private readonly sessions = new Map<string, OpenClawCounts>();
+
+  observe(event: EventV3, previous: string | undefined, committed: boolean): void {
+    if (!("generation_id" in event.scope) || !event.scope.generation_id) return;
+    const id = event.scope.generation_id;
+    const { boot_id: boot, sequence } = event.producer;
+    const counts = this.sessions.get(id);
+    this.sessions.delete(id);
+    if (
+      !committed ||
+      event.producer.producer_id !== "prd_openclaw-plugin" ||
+      isDelegationLinkEventV3(event)
+    )
+      return;
+
+    if (event.event_type === "session.started" && sequence === 1) {
+      if (this.sessions.size >= 1024) {
+        const oldest = this.sessions.keys().next().value;
+        if (oldest !== undefined) this.sessions.delete(oldest);
+      }
+      this.sessions.set(id, {
+        boot,
+        last: event.event_id,
+        sequence,
+        starts: 0,
+        completions: 0,
+        requests: 0,
+        results: 0,
+      });
+      return;
+    }
+    if (
+      !counts ||
+      counts.boot !== boot ||
+      counts.sequence + 1 !== sequence ||
+      counts.last !== previous
+    )
+      return;
+    switch (event.event_type) {
+      case "turn.started":
+        counts.starts++;
+        break;
+      case "turn.completed":
+        counts.completions++;
+        break;
+      case "tool.requested":
+        counts.requests++;
+        break;
+      case "tool.completed":
+        counts.results++;
+        break;
+      case "health.capability_drift":
+      case "session.ended":
+        return;
+    }
+    counts.sequence = sequence;
+    counts.last = event.event_id;
+    this.sessions.set(id, counts);
+  }
+
+  finish(event: EventV3, previous: string | undefined): boolean {
+    if (!("generation_id" in event.scope) || !event.scope.generation_id) return false;
+    const counts = this.sessions.get(event.scope.generation_id);
+    this.sessions.delete(event.scope.generation_id);
+    return (
+      !!counts &&
+      event.event_type === "session.ended" &&
+      !isDelegationLinkEventV3(event) &&
+      event.producer.producer_id === "prd_openclaw-plugin" &&
+      counts.boot === event.producer.boot_id &&
+      counts.sequence + 1 === event.producer.sequence &&
+      counts.last === previous &&
+      counts.starts === counts.completions &&
+      counts.requests === counts.results
+    );
+  }
+}

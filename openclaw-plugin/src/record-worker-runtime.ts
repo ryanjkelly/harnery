@@ -1,4 +1,5 @@
 import { ensureEventLedgerV3 } from "../../src/core/events/v3/bootstrap.ts";
+import { OpenClawDeliveryTracker } from "../../src/core/events/v3/capability-drift.ts";
 import {
   type RecordHookSignalV3Input,
   type RecordHookSignalV3Result,
@@ -63,6 +64,7 @@ export function createRecordWorkerProcessor(
   const appendBoot =
     dependencies.appendBoot ?? ((row: Record<string, unknown>) => writeBootRow(row, bootPath));
   let initialized = false;
+  const openClawDeliveries = new OpenClawDeliveryTracker();
 
   const log = (event: string, detail: Record<string, unknown> = {}): void => {
     if (!data.config.debug) return;
@@ -114,6 +116,7 @@ export function createRecordWorkerProcessor(
         harnessVersion: data.packageVersion,
         hook_name: hook,
         intake: "memory_only",
+        openClawDeliveries,
         ...(ending ? { deferSessionEndDrain: true } : {}),
       });
       if (ending && result.state === "recorded" && result.durability.state === "ready") {
