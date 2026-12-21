@@ -50,7 +50,7 @@ This is enforced in CI, not just documented: [`scripts/check-layering.ts`](https
 
 Utilities are born in a host CLI, not in Harnery. A module is promoted into the toolkit tier when at least one of these holds:
 
-1. **A second host needs the same helper.**
+1. **A second consumer needs it.**
 2. **Harnery's own commands need it.** The toolkit is, first of all, what the `harn` CLI is built from.
 
 This keeps the toolkit from becoming a grab-bag: it grows by demonstrated reuse, never by "this might be useful someday."

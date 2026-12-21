@@ -23,7 +23,7 @@ April 30, 2027, so move existing Node 22 installations to Node 24 before then.
 Removing Node 22 from the npm engine range will ship as a breaking minor release
 with migration notes.
 
-The npm package includes a prebuilt `dist/`, so you can run Harnery on Node. For *development*, we recommend Bun because it runs the TypeScript source directly. You can try edits without rebuilding. The package’s `exports` resolve to TypeScript source under Bun and to the built `dist/` everywhere else.
+The published npm package ships a prebuilt `dist/`, so it runs on plain Node out of the box, no Bun required. Installing Bun is optional but recommended for *developing* Harnery: Bun runs the TypeScript source directly (zero build step), so edits are live. The package's `exports` resolve to TS source under Bun and to the built `dist/` everywhere else, so the two stay in lockstep.
 
 :::note[One Bun-only command]
 `harn tunnel` is the single exception: its reverse-proxy gate worker is a `Bun.serve` process, so that one command requires Bun installed. It fails with a clear message on a Bun-free host. Everything else runs on Node.

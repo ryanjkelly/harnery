@@ -352,10 +352,10 @@ session's latest recorded state.
 transcript: an `agent()` call whose identity (stage, adapter, model, effort, maxTurns,
 schema, and the ORIGINAL prompt) matches a transcripted `agent.end` returns the
 recorded result instantly without spawning (transcripted as `agent.cached`).
-Changed calls and calls that previously failed run live. If you rerun the same
+Changed or previously-failed calls re-run live. If you rerun the same
 script with the same inputs and every call matches a completed result, the cache
-covers 100% of the calls and the run costs $0. An invalid run ID produces an
-error so you don’t accidentally rerun everything.
+covers 100% of the calls and the run costs $0. A typo'd run id fails loud rather than silently re-running
+everything.
 
 ### Durable approval parking
 

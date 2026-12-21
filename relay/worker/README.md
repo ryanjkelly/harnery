@@ -8,8 +8,8 @@ connections effectively free. Works on the Workers **free plan**
 
 The relay is deliberately blind: room ids are opaque capability strings
 derived client-side from the repo identity, sender ids are HMAC-derived, and
-every payload is AES-GCM ciphertext end-to-end. Using the relay requires
-neither an account nor configuration.
+every payload is AES-GCM ciphertext end-to-end. No accounts, no configuration,
+no plaintext.
 
 The shared wire protocol lives in
 [`src/core/presence/relay-protocol.ts`](../../src/core/presence/relay-protocol.ts);

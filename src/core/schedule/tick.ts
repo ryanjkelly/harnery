@@ -142,7 +142,7 @@ export interface ScheduleTickJobOutcome {
   abandoned: { scheduled_for: string; reason: "retried-once" | "superseded" | "daily-limit" }[];
   /** The range written to the cursor in this tick, if any. */
   skipped_range?: ScheduleSkippedRange;
-  /** The scheduler never reruns claims that started but did not finish. */
+  /** Claims that started and never finished; never rerun. */
   uncertain: string[];
 }
 
