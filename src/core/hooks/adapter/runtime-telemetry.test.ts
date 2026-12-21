@@ -468,6 +468,10 @@ describe("runtime context telemetry", () => {
 
   test("joins Claude used tokens to a published canonical-model context limit", () => {
     for (const [index, model] of [
+      "claude-fable-5-2",
+      "claude-haiku-5-5",
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
       "claude-opus-5-5",
       "claude-opus-5",
       "claude-opus-4-8",
