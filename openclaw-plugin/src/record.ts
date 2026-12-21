@@ -51,6 +51,7 @@ interface UnfinishedRelease {
 const unfinishedReleases = new Map<string, Map<number, UnfinishedRelease>>();
 
 interface PendingMessage {
+  kind: RecordWorkerMessage["kind"];
   resolve(): void;
 }
 
@@ -87,6 +88,7 @@ export function createRecordQueue(
   let failures = 0;
   let available = true;
   let closed = false;
+  let leasesReleased = false;
   let overloadReported = false;
 
   const settleAll = (reason: string): void => {
@@ -103,6 +105,14 @@ export function createRecordQueue(
     const waiter = pending.get(reply.id);
     if (!waiter) return;
     pending.delete(reply.id);
+    if (waiter.kind === "shutdown") {
+      leasesReleased =
+        reply.kind === "shutdown" &&
+        reply.ok === true &&
+        reply.leasesReleased === true &&
+        pending.size === 0 &&
+        failures === 0;
+    }
     if (!reply.ok) {
       failures += 1;
       // The worker already masks paths; mask again so a reply can never
@@ -113,12 +123,17 @@ export function createRecordQueue(
     }
     waiter.resolve();
   });
-  worker.on("error", () => settleAll("worker_error"));
+  worker.on("error", () => {
+    leasesReleased = false;
+    settleAll("worker_error");
+  });
   worker.on("exit", (code) => {
     // A terminated or crashed worker runs no `finally` block, so a ledger
     // lease it held stays held by this still-running process. Release it
     // before anything else in this process writes to the ledger.
-    releaseLeasesOfExitedWorker();
+    // terminate() can report a nonzero exit even after a successful drain.
+    // The matching terminal reply is the evidence, never the exit code.
+    if (!leasesReleased) releaseLeasesOfExitedWorker();
     if (!closed && code !== 0) settleAll("worker_exit");
     else {
       available = false;
@@ -156,7 +171,7 @@ export function createRecordQueue(
     }
 
     const id = nextId++;
-    const settled = new Promise<void>((resolve) => pending.set(id, { resolve }));
+    const settled = new Promise<void>((resolve) => pending.set(id, { kind: body.kind, resolve }));
     try {
       worker.postMessage({ ...body, id } as RecordWorkerMessage);
       if (!options.control) accepted += 1;

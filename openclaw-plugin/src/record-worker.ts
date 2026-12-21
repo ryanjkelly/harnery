@@ -1,4 +1,5 @@
 import { parentPort, workerData } from "node:worker_threads";
+import { allLeaseAcquisitionsReleased } from "../../src/core/storage/no-clobber-lease.ts";
 import {
   createRecordWorkerProcessor,
   type RecordWorkerOutcome,
@@ -15,7 +16,7 @@ const port = parentPort;
 
 const processor = createRecordWorkerProcessor(workerData as RecordWorkerData);
 
-port.on("message", (message: RecordWorkerMessage) => {
+function receive(message: RecordWorkerMessage): void {
   let outcome: RecordWorkerOutcome;
   try {
     outcome = processor.processDetailed(message);
@@ -25,6 +26,14 @@ port.on("message", (message: RecordWorkerMessage) => {
   const reply: RecordWorkerReply = outcome.ok
     ? { id: message.id, kind: message.kind, ok: true }
     : { id: message.id, kind: message.kind, ok: false, reason: outcome.reason };
+  if (message.kind === "shutdown") {
+    // The final synchronous drain has returned. No later message may take
+    // a lease after this worker has certified that it left none behind.
+    port.off("message", receive);
+    if (outcome.ok && allLeaseAcquisitionsReleased()) reply.leasesReleased = true;
+  }
   port.postMessage(reply);
   if (message.kind === "shutdown") port.close();
-});
+}
+
+port.on("message", receive);

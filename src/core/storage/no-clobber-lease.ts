@@ -94,6 +94,17 @@ const heldByThisThread = new Map<string, { ownerId: string; token: WeakRef<objec
 /** Owner ids of acquisitions this thread is running (reentrant hooks only). */
 const acquisitionsInProgress = new Set<string>();
 
+// This is a lifetime count for one module in one thread. The weak registry
+// above deliberately forgets failed releases, so it cannot prove a clean exit.
+// An interrupted acquisition (even ordinary contention) leaves the count
+// positive. That costs a recovery scan but can never certify a lost lease.
+let unconfirmedReleases = 0;
+
+/** Only a dedicated writer using this single module instance can attest on exit. */
+export function allLeaseAcquisitionsReleased(): boolean {
+  return unconfirmedReleases === 0;
+}
+
 interface OwnerProofContext {
   /** Identity of the lease directory; the key of `heldByThisThread`. */
   leaseKey: string;
@@ -154,6 +165,7 @@ export function acquireNoClobberLease(input: AcquireNoClobberLeaseInput): NoClob
   };
   const ownerPath = join(leaseDir, ownerFile);
   const ownerBytes = `${JSON.stringify(owner)}\n`;
+  unconfirmedReleases += 1;
   writeExclusive(ownerPath, ownerBytes);
   fsyncDirectory(leaseDir);
 
@@ -865,6 +877,7 @@ function leaseHandle(
         unlinkSync(ownerPath);
         fsyncDirectory(leaseDir);
         released = true;
+        unconfirmedReleases -= 1;
       } finally {
         const entry = heldByThisThread.get(leaseKey);
         if (entry?.ownerId === owner.owner_id && entry.token.deref() === token) {

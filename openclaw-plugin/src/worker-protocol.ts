@@ -24,6 +24,8 @@ export interface RecordWorkerReply {
   id: number;
   kind: RecordWorkerMessage["kind"];
   ok: boolean;
+  /** Set only on a successful terminal reply after all lease releases finished. */
+  leasesReleased?: true;
   /** Why a message was rejected: an error code or a short, path-masked message line. */
   reason?: string;
 }

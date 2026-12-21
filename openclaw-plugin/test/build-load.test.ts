@@ -45,7 +45,17 @@ describe("OpenClaw plugin distribution", () => {
       join(pluginRoot, "record-mode.mjs"),
       `
 import plugin from "./index.js";
-import { writeFileSync } from "node:fs";
+import fs, { writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { basename } from "node:path";
+// Only instrument the parent. The worker still reads and writes a real ledger.
+let producerScans = 0;
+const list = fs.readdirSync;
+fs.readdirSync = (path, ...args) => {
+  if (basename(String(path)) === "private-producers") producerScans++;
+  return list(path, ...args);
+};
+syncBuiltinESMExports();
 const handlers = new Map();
 let service;
 plugin.register({
@@ -86,7 +96,7 @@ for (const item of more) handlers.get("session_start")({}, item);
 for (const item of [context, ...more]) handlers.get("session_end")({}, item);
 if (!service) throw new Error("recorder service was not registered");
 await service.stop();
-writeFileSync("record-result.json", JSON.stringify({ id: plugin.id, node: process.version }));
+writeFileSync("record-result.json", JSON.stringify({ id: plugin.id, node: process.version, producerScans }));
 `,
     );
 
@@ -97,6 +107,7 @@ writeFileSync("record-result.json", JSON.stringify({ id: plugin.id, node: proces
     });
     expect(JSON.parse(readFileSync(join(pluginRoot, "record-result.json"), "utf8"))).toEqual({
       id: "harnery",
+      producerScans: 0,
       node: expect.stringMatching(/^v24\./),
     });
     const boot = JSON.parse(

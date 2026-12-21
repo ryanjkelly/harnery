@@ -33,6 +33,40 @@ function tempRoot(label: string): string {
 
 const DEAD_PID = 2_000_000_000;
 
+test("a worker can certify only completed lease releases, including repeated releases", () => {
+  // The proof spans a whole thread. Use a new runtime for each failure case.
+  const moduleUrl = pathToFileURL(resolve(import.meta.dir, "no-clobber-lease.ts")).href;
+  for (const failure of ["acquire", "release"]) {
+    const code = `
+      import { strict as assert } from "node:assert";
+      const { acquireNoClobberLease: acquire, allLeaseAcquisitionsReleased: clean } =
+        await import(${JSON.stringify(moduleUrl)});
+      const input = {path: ${JSON.stringify(join(tempRoot("clean-worker"), "lease"))},
+        scope: "repository", authoritySha256: ${JSON.stringify(DIGEST)}, staleAfterMs: 10000};
+      assert(clean());
+      const first = acquire(input);
+      assert(!clean());
+      first.release();
+      first.release();
+      assert(clean());
+      if (${JSON.stringify(failure)} === "acquire") {
+        const held = acquire(input);
+        assert.throws(() => acquire(input));
+        held.release();
+      } else {
+        const held = acquire({...input, onRelease: () => { throw new Error("release failed"); }});
+        assert.throws(() => held.release());
+      }
+      assert(!clean());
+      acquire({...input, path: input.path + "-second"}).release();
+      assert(!clean());
+    `;
+    const result = Bun.spawnSync([process.execPath, "-e", code]);
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+  }
+});
+
 describe("no-clobber leases", () => {
   test("an expired foreign owner cannot be recovered from elapsed time alone", () => {
     const path = join(tempRoot("workspace-lease-foreign"), "operation.lease");

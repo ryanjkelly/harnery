@@ -1,0 +1,53 @@
+---
+title: "ADR 0304: Verify lease releases before the OpenClaw recorder exits"
+description: Skip historical directories after an orderly shutdown and preserve recovery for an interrupted writer.
+sidebar:
+  order: 304
+---
+
+**Date:** 2026-12-21
+
+**Status:** Accepted
+
+## Context
+
+The [OpenClaw recorder](../0164-openclaw-event-adapter/) runs in a dedicated
+worker. Terminating that worker can strand a ledger lease while the process
+continues to run. The parent recovers such leases by checking the exited
+thread's identity against the ledger. This search opens a directory for every
+past producer, including thousands of empty directories on long-lived hosts.
+
+## Decision
+
+The worker bundle uses one instance of the lease module. It counts acquisition
+attempts before the first owner write and subtracts one only after a successful
+release, including the directory sync. A failed attempt can leave the count
+positive for the rest of the worker's life. Even ordinary contention can
+therefore cost a scan.
+
+After the synchronous shutdown drain, the worker stops accepting messages.
+Only a successful shutdown with a zero count can confirm release. The parent
+checks that the reply matches the pending shutdown, all other replies arrived,
+and no failure occurred. Without that confirmation the parent still scans on
+exit, verifies ownership and retries unfinished recovery.
+
+This proof applies only to the dedicated recorder. A second copy of the lease
+module, a new way to write leases, or work that can acquire leases after the
+shutdown reply would invalidate the assumption. Keep the full recovery path
+for any such change until the writer accounts for those acquisitions.
+
+## Alternatives considered
+
+An exit code alone cannot show whether a worker released its leases. The
+in-memory registry also forgets a handle after a failed release. Deleting
+empty directories during normal writes would introduce a race with other
+writers resolving the same directory. A persistent index would require its
+own crash recovery.
+
+## Verification
+
+The distribution test runs the bundled worker on Node, checks the ledger
+after shutdown and counts parent directory listings. Queue tests cover
+missing confirmation, unfinished requests, rejection and worker failures.
+Storage tests exercise interrupted acquisition, failed release and repeated
+release in fresh runtimes.

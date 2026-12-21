@@ -342,7 +342,45 @@ describe("OpenClaw gateway queue", () => {
     expect(scheduler.pending()).toBe(0);
   });
 
-  test("a clean shutdown exit also releases, and a failing release is reported", async () => {
+  test("only a complete shutdown reply can skip the exited-thread scan", async () => {
+    for (const scenario of [
+      "clean",
+      "pending",
+      "rejected",
+      "wrong-kind",
+      "worker-error",
+      "prior-failure",
+    ]) {
+      const fake = new FakeWorker(10);
+      const releases: number[] = [];
+      const queue = createRecordQueue(config, {
+        packageVersion: "0.1.0",
+        createWorker: () => fake,
+        report: () => {},
+        releaseExitedThreadLeases: (_, threadId) => {
+          releases.push(threadId);
+          return { released: [], failed: [] };
+        },
+      });
+      queue.log("before-close");
+      if (scenario !== "pending") {
+        fake.reply({ id: 1, kind: "log", ok: scenario !== "prior-failure" });
+      }
+      const close = queue.close();
+      fake.reply({
+        id: 2,
+        kind: scenario === "wrong-kind" ? "flush" : "shutdown",
+        ok: scenario !== "rejected",
+        leasesReleased: true,
+      });
+      await close;
+      if (scenario === "worker-error") fake.error();
+      fake.exit(1);
+      expect(releases).toEqual(scenario === "clean" ? [] : [10]);
+    }
+  });
+
+  test("a shutdown without lease confirmation still scans and retries a failure", async () => {
     const fake = new FakeWorker(9);
     const scheduler = manualScheduler();
     const reports: string[] = [];
@@ -600,6 +638,10 @@ class FakeWorker implements WorkerHandle {
   async terminate(): Promise<number> {
     this.terminated = true;
     return 0;
+  }
+
+  error(): void {
+    for (const listener of this.errorListeners) listener(new Error("worker error"));
   }
 
   reply(reply: RecordWorkerReply): void {
