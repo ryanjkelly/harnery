@@ -325,6 +325,8 @@ describe("status line", () => {
     expect(parseScheduleStatusLine("Agent Phoebe - Triage alerts\nSTATUS: attention")).toBe("attention");
     expect(parseScheduleStatusLine("[DONE] Agent Phoebe - Triage alerts\nAll fine.\nSTATUS: ok")).toBe("missing");
     expect(parseScheduleStatusLine("[DONE] Agent Phoebe - Triage alerts")).toBe("missing");
+    expect(parseScheduleStatusLine("```\n[DONE] Agent Phoebe - Triage #logs alerts (fix-logs)\n```\n\nSTATUS: ok\n\nThere was nothing to fix.")).toBe("ok");
+    expect(parseScheduleStatusLine("```\nnot a title\n```\nSTATUS: ok")).toBe("missing");
   });
 
   test("anything else is missing", () => {

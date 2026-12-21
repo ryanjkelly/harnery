@@ -739,13 +739,16 @@ export function resolveScheduleRunResult(
  * The agent's verdict from its final message: the first non-empty line must
  * be `STATUS: ok` or `STATUS: attention` (the value in any case). Anything
  * else is `missing`, which the run treats as attention. A leading Harnery
- * session title (`[DONE] Agent <name> - <description>`) is skipped: the turn
- * ritual can print it before the verdict, and on 2026-12-21 that turned a
+ * session title (`[DONE] Agent <name> - <description>`), bare or alone in a
+ * code fence, is skipped: the turn ritual can print it before the verdict, and on 2026-12-21 that turned a
  * fix-logs run's `STATUS: ok` into attention.
  */
 export function parseScheduleStatusLine(text: string): "ok" | "attention" | "missing" {
-  const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
-  const first = lines[0] !== undefined && parseAgentTitle(lines[0].trim()) !== null ? lines[1] : lines[0];
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+  let start = 0;
+  if (lines[0] === "```" && lines[2] === "```" && parseAgentTitle(lines[1]) !== null) start = 3;
+  else if (lines[0] !== undefined && parseAgentTitle(lines[0]) !== null) start = 1;
+  const first = lines[start];
   if (first === undefined) return "missing";
   const m = /^STATUS:\s*(ok|attention)$/i.exec(first.trim());
   if (!m) return "missing";
