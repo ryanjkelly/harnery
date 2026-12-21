@@ -11,6 +11,7 @@
 import { coordEnv } from "../../lib/env.ts";
 import { stripJsonComments } from "../config.ts";
 import { stableDigest } from "../storage/durable-record.ts";
+import { parseAgentTitle } from "../agents/session-title/policy.ts";
 import {
   isScheduleIsoInstant,
   type ScheduleAgentAccess,
@@ -737,10 +738,14 @@ export function resolveScheduleRunResult(
 /**
  * The agent's verdict from its final message: the first non-empty line must
  * be `STATUS: ok` or `STATUS: attention` (the value in any case). Anything
- * else is `missing`, which the run treats as attention.
+ * else is `missing`, which the run treats as attention. A leading Harnery
+ * session title (`[DONE] Agent <name> - <description>`) is skipped: the turn
+ * ritual can print it before the verdict, and on 2026-12-21 that turned a
+ * fix-logs run's `STATUS: ok` into attention.
  */
 export function parseScheduleStatusLine(text: string): "ok" | "attention" | "missing" {
-  const first = text.split(/\r?\n/).find((line) => line.trim().length > 0);
+  const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  const first = lines[0] !== undefined && parseAgentTitle(lines[0].trim()) !== null ? lines[1] : lines[0];
   if (first === undefined) return "missing";
   const m = /^STATUS:\s*(ok|attention)$/i.exec(first.trim());
   if (!m) return "missing";

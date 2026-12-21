@@ -320,6 +320,13 @@ describe("status line", () => {
     expect(parseScheduleStatusLine("STATUS:ok")).toBe("ok");
   });
 
+  test("skips one leading Harnery session title", () => {
+    expect(parseScheduleStatusLine("[DONE] Agent Phoebe - Triage #logs alerts (fix-logs)\n\nSTATUS: ok\nNothing to fix.")).toBe("ok");
+    expect(parseScheduleStatusLine("Agent Phoebe - Triage alerts\nSTATUS: attention")).toBe("attention");
+    expect(parseScheduleStatusLine("[DONE] Agent Phoebe - Triage alerts\nAll fine.\nSTATUS: ok")).toBe("missing");
+    expect(parseScheduleStatusLine("[DONE] Agent Phoebe - Triage alerts")).toBe("missing");
+  });
+
   test("anything else is missing", () => {
     expect(parseScheduleStatusLine("")).toBe("missing");
     expect(parseScheduleStatusLine("All fine.\nSTATUS: ok")).toBe("missing");
