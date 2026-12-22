@@ -88,6 +88,9 @@ Three or four support 240 together. Each individual reader keeps a 120-call
 limit. When none can run, Harnery waits. These limits apply across the
 coordination root, including retries. Unchanged evidence costs no calls.
 
+Sessions still working are read first. An ended session waits until none of
+them is waiting, and it uses the routine share of the budget.
+
 The scheduler protects one fifth of the budget for priority events, rounded
 down. With 13 sessions and three eligible readers, 156 of 195 calls can go
 to routine readings. Priority events can use any available slot. A new error,

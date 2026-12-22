@@ -49,7 +49,8 @@ export interface SemanticReaderResolution {
 export interface SemanticPendingItem {
   generation_id: string;
   evidence_digest: `sha256:${string}`;
-  band: 1 | 2;
+  /** 1 needs attention, 2 is ordinary work, 3 has ended. */
+  band: 1 | 2 | 3;
   attention_kind?: string;
   incident_id?: string;
   pending_since: string;

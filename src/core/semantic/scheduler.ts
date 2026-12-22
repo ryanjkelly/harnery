@@ -76,12 +76,10 @@ export const SEMANTIC_MIN_AMBIENT_GENERATION_CALL_INTERVAL_MS = 5 * 60_000;
 export const SEMANTIC_MIN_GENERATION_CALL_INTERVAL_MS =
   SEMANTIC_MIN_PRIORITY_GENERATION_CALL_INTERVAL_MS;
 
-export function semanticPriorityBand(evidence: SemanticEvidenceV1): 1 | 2 {
-  if (
-    evidence.attention ||
-    (evidence.lifecycle && evidence.lifecycle.state !== "active") ||
-    evidence.recent.some((item) => item.kind === "terminal")
-  ) {
+export function semanticPriorityBand(evidence: SemanticEvidenceV1): 1 | 2 | 3 {
+  // Nothing about an ended session can still change, so work in progress goes first.
+  if (evidence.recent.some((item) => item.kind === "terminal")) return 3;
+  if (evidence.attention || (evidence.lifecycle && evidence.lifecycle.state !== "active")) {
     return 1;
   }
   return 2;
@@ -104,11 +102,12 @@ export function enqueueSemanticPending(
   // Keep the original evidence (and cache key) intact. Once the reader has
   // addressed the incident, further activity no longer needs the reserve.
   const scheduling = failure && alreadyCited ? { ...evidence, attention: undefined } : evidence;
+  const band = semanticPriorityBand(scheduling);
   const next: SemanticPendingItem = {
     generation_id: evidence.generation_id,
     evidence_digest: evidence.evidence_digest as `sha256:${string}`,
-    band: semanticPriorityBand(scheduling),
-    ...(scheduling.attention ? { attention_kind: scheduling.attention.kind } : {}),
+    band,
+    ...(scheduling.attention && band !== 3 ? { attention_kind: scheduling.attention.kind } : {}),
     ...(failure ? { incident_id: failure.event_id } : {}),
     pending_since: prior?.pending_since ?? nowIso,
   };
@@ -120,7 +119,8 @@ export function selectSemanticPending(
   lastFirstBandGenerationId?: string,
   callHistory: readonly SemanticCallReceipt[] = [],
 ): SemanticPendingItem | undefined {
-  const sorted = [...pending].sort(
+  const working = pending.filter((item) => item.band !== 3);
+  const sorted = [...(working.length > 0 ? working : pending)].sort(
     (left, right) =>
       left.band - right.band ||
       left.pending_since.localeCompare(right.pending_since) ||

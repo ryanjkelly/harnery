@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  enqueueSemanticPending,
   SEMANTIC_MIN_AMBIENT_GENERATION_CALL_INTERVAL_MS,
   SEMANTIC_MIN_PRIORITY_GENERATION_CALL_INTERVAL_MS,
   selectSemanticPending,
@@ -146,6 +147,22 @@ describe("semantic fair scheduler", () => {
         lifecycle: { ...evidence.lifecycle!, state: "blocked" },
       }),
     ).toBe(1);
+  });
+
+  test("reads an ended session only after every session still working", () => {
+    const evidence = {
+      generation_id: "gen_ended",
+      evidence_digest: "sha256:ended",
+      attention: { kind: "error", event_id: "evt_failure" },
+      recent: [{ kind: "terminal" }],
+    } as unknown as Parameters<typeof semanticPriorityBand>[0];
+    const [ended] = enqueueSemanticPending([], evidence, "2026-08-22T20:00:00.000Z");
+    expect(ended).toMatchObject({ band: 3 });
+    expect(ended).not.toHaveProperty("attention_kind");
+    const working = { ...pending("gen_working"), pending_since: "2026-08-22T20:05:00.000Z" };
+    const history = [{ generation_id: "gen_working", started_at: "2026-08-22T20:00:00.000Z" }];
+    expect(selectSemanticPending([ended!, working], undefined, history)).toBe(working);
+    expect(selectSemanticPending([ended!])).toBe(ended);
   });
 
   test("does not start a pass while every pending generation is still held", () => {
