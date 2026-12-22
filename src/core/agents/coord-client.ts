@@ -13,6 +13,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
 import {
   listHookProducerStateRecordsV3,
+  readArchivedRuntimeTranscriptPathV3,
   readHookProducerStateV3,
 } from "../events/v3/producers/recorder.ts";
 import { readNativeParentReference } from "../hooks/adapter/native-parent.ts";
@@ -720,28 +721,35 @@ function verifiedCodexChildThread(
   if (!thread || thread === session || process.env.HARNERY_AGENT_COORD_BRIDGE?.trim()) return null;
   if (!adapterCandidatesFromEnv().includes("codex")) return null;
   const child = readHookProducerStateV3(root, "codex", thread);
-  const transcript = child?.runtime_transcript_path;
-  if (!child?.started_event_id) return null;
-  if (!transcript) {
-    if (child.terminal) return null;
+  if (child && !child.started_event_id) return null;
+  if (child && !child.terminal && !child.runtime_transcript_path) {
     // The first shell runs before the post-tool hook caches the rollout.
     // The parent already committed a delegation for this exact generation.
     // A restarted child with the same native ID must not inherit that link.
     const parent = readHookProducerStateV3(root, "codex", session);
-    if (!parent || parent.terminal) return null;
-    return parent.delegations.some(
-      (link) => link.open_event_id && link.child_generation_id === child.generation_id,
-    )
-      ? { thread, terminal: false }
-      : null;
+    if (
+      parent &&
+      !parent.terminal &&
+      parent.delegations.some(
+        (link) => link.open_event_id && link.child_generation_id === child.generation_id,
+      )
+    ) {
+      return { thread, terminal: false };
+    }
   }
+  // Epoch rotation archives an ended child's record and drops a running
+  // child's cached rollout and delegation, so the proof may be in a closed epoch.
+  const transcript =
+    child?.runtime_transcript_path ?? readArchivedRuntimeTranscriptPathV3(root, "codex", thread);
+  if (!transcript) return null;
   // A shell lookup must not scan the user's transcript directories.
   const parent = readNativeParentReference(
     { adapter: "codex", native_session_id: thread },
     { discoverTranscript: () => transcript },
   );
   return parent.state === "observed" && parent.parent_session_id === session
-    ? { thread, terminal: child.terminal }
+    ? // Without a live record no generation is open, whatever the archive says.
+      { thread, terminal: child?.terminal ?? true }
     : null;
 }
 

@@ -31,6 +31,7 @@ import { fsyncParentDirectory } from "../../../storage/durable-record.ts";
 import { stateDirMode, stateFileMode, stateModeTooOpen } from "../../../storage/modes.ts";
 import { acquireNoClobberLease } from "../../../storage/no-clobber-lease.ts";
 import { EVENT_ADAPTER_IDS_V3, type EventAdapterIdV3 } from "../adapter-id.ts";
+import { eventV3ArchivesRoot } from "../archive-retention.ts";
 import type { RuntimeAttestationV3Base } from "../base-contract.ts";
 import { buildEventV3 } from "../builder.ts";
 import { canonicalJsonV3, fingerprintV3, normalizeNativeIdV3 } from "../canonical.ts";
@@ -45,7 +46,7 @@ import { capabilityDriftPayloadsV3, type OpenClawDeliveryTracker } from "../capa
 import { markObservedClockRegressionV3 } from "../clock-order.ts";
 import type { EventV3 } from "../contract.ts";
 import { type EventV3WriteMode, readEventV3ControlState } from "../control.ts";
-import { fingerprintContextV3 } from "../fingerprint-keys.ts";
+import { fingerprintContextV3, readFingerprintKeyStoreV3 } from "../fingerprint-keys.ts";
 import {
   attestationIdV3,
   clockIdV3,
@@ -4097,6 +4098,42 @@ export function readHookProducerStateV3(
   const state = readProducerState(path);
   // A state left behind by a replaced epoch is not this epoch's authority.
   return state.epoch_genesis_id === control.genesis.event.payload.genesis_id ? state : undefined;
+}
+
+/**
+ * Newest runtime transcript path any closed epoch recorded for one native
+ * session. Rotation moves ended producers into the archive and re-anchors live
+ * ones without their transcript, so a lineage check needs this to survive the
+ * boundary. The path is evidence for the caller to verify, never authority: an
+ * archived generation stays closed. An unsafe or invalid record for this exact
+ * session throws, as it does in `readHookProducerStateV3`.
+ */
+export function readArchivedRuntimeTranscriptPathV3(
+  coordRoot: string,
+  adapter: EventAdapterIdV3,
+  nativeSessionId: string,
+): string | undefined {
+  const archives = eventV3ArchivesRoot(coordRoot);
+  if (!existsSync(archives)) return undefined;
+  const control = readEventV3ControlState(coordRoot);
+  if (control.state !== "candidate" && control.state !== "active") return undefined;
+  const rootId = control.genesis.event.scope.root_id as `root_${string}`;
+  // A closed epoch may predate a key rotation, so try every retained key.
+  const fileNames = readFingerprintKeyStoreV3(coordRoot).epochs.map(({ epoch_id }) => {
+    const context = fingerprintContextV3(coordRoot, rootId, undefined, epoch_id);
+    return `${normalizeNativeIdV3(context, `${adapter}.session`, nativeSessionId)}.json`;
+  });
+  // Archive names start with a fixed-width UTC stamp, so names sort by age.
+  for (const epoch of readdirSync(archives).sort().reverse()) {
+    if (!epoch.startsWith("epoch-")) continue;
+    for (const fileName of fileNames) {
+      const path = join(archives, epoch, "private-producers", adapter, fileName);
+      if (!existsSync(path)) continue;
+      const transcript = readProducerState(path).runtime_transcript_path;
+      if (transcript) return transcript;
+    }
+  }
+  return undefined;
 }
 
 export interface ReconcilePendingRuntimeContextV3Input {

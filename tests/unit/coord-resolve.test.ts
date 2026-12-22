@@ -22,7 +22,10 @@ import { readLiveCoordinationRow } from "../../src/core/agents/state/live-coordi
 import { ensureLiveCoordinationHeartbeat } from "../../src/core/agents/state/live-coordination-writer.ts";
 import { writePidmapRow } from "../../src/core/agents/state/pidmap.ts";
 import { processStartToken } from "../../src/core/agents/state/proc-start.ts";
-import { initializeEventLedgerV3 } from "../../src/core/events/v3/bootstrap.ts";
+import {
+  initializeEventLedgerV3,
+  rotateOversizedEventLedgerV3,
+} from "../../src/core/events/v3/bootstrap.ts";
 import { sha256V3 } from "../../src/core/events/v3/canonical.ts";
 import {
   recordLiveDelegatedChildSessionV3,
@@ -548,6 +551,55 @@ describe("resolveOwnerBySessionEnv (adapter session id → live V3 producer)", (
     expect(resolveOwnerWithSource()).toEqual({ owner: "inner-agent", source: "pidmap" });
     process.env.CODEX_THREAD_ID = crypto.randomUUID();
     expect(resolveOwnerBySessionEnv(root)).toBe(parent);
+  }, 30_000);
+
+  test("an ended Codex child stays refused after its producer record is archived", () => {
+    const { parent, child, sibling, writeHeader, end } = nativeChild();
+    end(child);
+    end(sibling);
+    writePidmapRow(root, process.pid, parent, "codex");
+    // The second rotation leaves the only proof in an older closed epoch.
+    for (let epoch = 0; epoch < 2; epoch++) {
+      expect(rotateOversizedEventLedgerV3(root, { thresholdBytes: 1 }).state).toBe("rotated");
+      expect(resolveSingleActiveOwner(root)).toBe(parent);
+      expect(resolveOwnerWithSource().owner).toBeNull();
+      expect(resolveOwnerAcrossRoots(root).owner).toBeNull();
+      expect(resolveHookOwner({ payload: null, coordRoot: root })).toBeNull();
+      expect(sessionIdentityFromEnv()).toBeNull();
+    }
+    // Rotation clears the parent's focus, so it declares its work again.
+    seedV3Session(root, parent, { task: "Parent focus", claims: ["parent.md"] });
+    const cli = path.resolve(import.meta.dir, "../../src/cli.ts");
+    for (const args of [
+      ["set-task", "Child follow-up"],
+      ["release-claim", "--all"],
+    ]) {
+      const result = spawnSync(process.execPath, [cli, "agents", ...args], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, HARNERY_COORD_ROOT_OVERRIDE: root },
+      });
+      expect(result.status).toBe(1);
+      expect(result.stdout + result.stderr).toContain("fresh delegation");
+    }
+    expect(readLiveCoordinationRow(root, parent)).toMatchObject({
+      task: "Parent focus",
+      files_touched: ["parent.md"],
+    });
+    // An archived record proves lineage only to the parent its rollout names.
+    writeHeader(sibling);
+    expect(resolveOwnerBySessionEnv(root)).toBe(parent);
+    writeHeader(parent);
+    process.env.CODEX_THREAD_ID = crypto.randomUUID();
+    expect(resolveOwnerBySessionEnv(root)).toBe(parent);
+  }, 30_000);
+
+  test("a running Codex child keeps its own identity on the first command after rotation", () => {
+    const { child, end } = nativeChild();
+    expect(rotateOversizedEventLedgerV3(root, { thresholdBytes: 1 }).state).toBe("rotated");
+    expect(resolveOwnerWithSource()).toEqual({ owner: child, source: "session_env" });
+    end(child);
+    expect(resolveOwnerWithSource().owner).toBeNull();
   }, 30_000);
 
   test("Cursor conversation id env resolves and strips the Glass bc- prefix", () => {
