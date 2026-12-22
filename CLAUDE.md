@@ -125,77 +125,23 @@ When more than one host checks out harnery (e.g. two separate monorepos each car
 
 This `AGENTS.md` is the canonical instructions file; `CLAUDE.md` is a verbatim mirror for Claude Code. Edit `AGENTS.md`, then copy it across.
 
-<!-- harnery:begin instructions v=9f8757d7 -->
+<!-- harnery:begin instructions v=c73fdce1 -->
 ## harnery coordination
 
-This project runs [harnery](https://harnery.com) for multi-agent coordination.
-You share this checkout with other agents; the surfaces below keep you oriented
-and out of each other's way. Run `harn <command> --help` for any command's full
-surface. Procedures for the deeper flows live in the `harn-decide` and `harn-end` skills.
+This project runs [harnery](https://harnery.com) so several agents can share one
+checkout. Run `harn <command> --help` before using a command you do not know. Procedures for the deeper flows live in the `harn-decide` and `harn-end` skills.
 
-**Identity + peers.** You are one of several agents in this repo.
-`harn agents whoami` is you; `harn agents status` shows your session plus the
-active peers and the files they've claimed; `harn agents set-task "<focus>"`
-declares your current focus so peers can see it. Check for peers before editing
-widely-shared files.
+- **Identity and peers.** `harn agents status` shows you, the active agents and the files they claim (`harn agents whoami` is just you). `harn agents set-task "<focus>"` tells them what you are doing. Check before editing widely shared files.
+- **Messages.** `harn agents ping <name> "<message>"` reaches any agent by name, running or not, here or on another machine. Just send it.
+- **Task lifecycle.** Say when your objective changes state: `harn agents lifecycle blocked --reason "<why>"`, `harn agents lifecycle done`, or `harn agents lifecycle active` to reopen. `done` needs a current task, no held file claims and a passing Git finalization check (everything committed and pushed). `set-task` never changes it. When the whole session is genuinely finished, use the `harn-end` skill as the final workflow.
+- **Intent.** Start each shell command with a `# intent: <why>` comment, or set the tool's description. Commands are recorded; `harn events query` searches them.
+- **Starting other agents.** Use your harness's own subagent tool for one bounded task and `harn run <script>` for a scripted fan-out. If a run seems stuck, check `harn approval list`: it may be waiting for authorization.
+- **Taking over a role.** Run `harn agents identity assume <name>` before declaring your task. Never hand-edit Harnery's history, heartbeat or identity cache.
+- **Journal.** `harn journal add <category> "<text>"` (note, plan, decision, blocker, question, done, or handoff) leaves notes that survive context compaction. `harn journal read [--name <peer>]` reads them.
+- **Working files.** Put screenshots, exports and other untracked files that must outlive the session in `harn artifacts create <slug> --purpose "<why>"`, never in a repo-root temp directory. Then `harn artifacts release <id>`, or `harn artifacts discard <id> --reason "<why>"` once reviewed and no longer needed. Keep failures, handoffs, final evidence and anything awaiting review.
+- **Deleting.** Use `harn rm --root <directory> <paths...>`, not shell `rm`. It previews until `--yes`. Use `git rm` for tracked source.
+- **File links.** Get the URL for a local file from `harn files url <repo-relative-path>`; never guess it. Localhost links work only when the operator shares this machine (`harn machine specs` describes it).
+- **Decision docket.** Instead of stopping to ask a human something you can settle, run `harn decision search "<terms>"` for precedent, then `harn decision file "<question>"` and proceed on a stated default. The `harn-decide` skill has the file / claim / resolve-with-evidence procedure.
 
-**Task lifecycle.** Beside the activity peers already see, declare whether your
-objective is still open: `harn agents lifecycle blocked --reason "<why>"` when
-it cannot proceed, `harn agents lifecycle done` when it is complete, and
-`harn agents lifecycle active` to reopen. `done` requires a current task, no held file claims, and a passing Git finalization check (dirty or unpushed work refuses, and nothing is
-written). Ordinary `set-task` calls never change lifecycle, and a transition
-that re-mints the session title tells you the new name to copy. When the whole session is genuinely finished, use the `harn-end` skill as the final workflow.
-
-**Starting other agents.** Use your harness's own subagent tool to hand a
-bounded task to a helper. For a scripted fan-out, `harn run <script>` runs
-plain JS stages that start headless subagents, already registered for
-coordination, with deterministic code deciding the routing between stages. A
-run that needs authorization parks instead of failing, so check
-`harn approval list` when one seems to be waiting rather than stuck.
-
-**Durable role handoff.** When you are replacing a prior session in the same
-named role, run `harn agents identity assume <name>` before declaring your task.
-It reclaims an abandoned namesake (no live process) and refuses only when another
-live process still holds the name; never hand-edit Harnery's history, heartbeat,
-or derived identity cache.
-
-**Declare intent on shell commands.** Every command you run is captured to the coordination ledger (`harn events query` searches all of it). Lead a shell command with a
-`# intent: <why>` comment (or set the tool's description) so the recorded event
-carries a reason instead of `(no intent)`; the [tool-intent
-guide](https://harnery.com/guides/tool-intent/) owns the details.
-
-**Messaging another agent.** `harn agents ping <name> "<message>"` reaches an
-agent by name, running or not, here or on another machine sharing this origin:
-a live agent sees it on their next prompt (after a fetch, if remote), and a
-dormant name holds it until that session next starts. Send it as your only step;
-do not check who is live first or hunt elsewhere. Only an unused name is refused.
-
-**Journal.** `harn journal add <category> "<text>"` (category = note, plan, decision, blocker, question, done, or handoff)
-leaves breadcrumbs that survive context compaction;
-`harn journal read` reads yours, `harn journal read --name <peer>` reads a peer's.
-Use it for anything future-you or a peer will need to pick up your thread.
-
-**Working artifacts.** For screenshots, exports, audit dumps, rollback inputs,
-and other untracked files that must survive a session, create a managed workspace
-with `harn artifacts create <slug> --purpose "<why>"`. Write files under the
-returned path, then run `harn artifacts release <id>` when active work is done.
-After review, use `harn artifacts discard <id> --reason "<why no longer needed>"` for disposable or superseded evidence: it releases ownership and shortens retention to at most 60 minutes (`--minutes` overrides). Keep unresolved failures, handoffs, final evidence, and files awaiting review; use a hold when needed. A passing check cannot establish whether another reader needs the files, so the reviewing agent decides. For known short-lived work, `harn artifacts create --minutes <n>` sets the initial window.
-Do not create a repo-root temp directory; `harn artifacts clean` previews
-expired cleanup and requires `--yes` to delete anything.
-
-**Removing local outputs.** Use `harn rm --root <directory> <paths...>` instead of shell `rm`, which skips resolved-path, Git ownership, and peer-claim checks. Preview
-is the default; `--yes` deletes permanently and `--recursive` permits directories.
-Use `git rm` for tracked source and the artifact commands for managed evidence.
-
-**Local file links.** When the operator should open a local repo file, mint the
-URL with `harn files url <repo-relative-path>` instead of guessing it. HTML opens
-as a real page with working scripts and relative assets; other files open in the
-dashboard viewer. Use localhost links only when the operator shares this machine.
-
-**Machine facts.** `harn machine specs` describes this machine.
-
-**Decision docket.** When you would otherwise stop to ask a human a decision you
-can't resolve from the repo, file it instead. `harn decision file "<question>"`
-records it and lets you proceed on a stated default; `harn decision search "<terms>"`
-surfaces prior decisions, so check for precedent before re-deciding. The `harn-decide` skill has the file / claim / resolve-with-evidence procedure.
+<!-- harnery:revision 1 -->
 <!-- harnery:end instructions -->

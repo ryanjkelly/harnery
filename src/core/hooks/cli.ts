@@ -1507,6 +1507,26 @@ async function handleSessionStarted(run: HookRun): Promise<void> {
     sessionStart: true,
     onError: (err, phase) => logError(coordRoot, err, { phase }),
   });
+  // Bring Harnery-owned instructions up to the installed release (ADR 0306), so
+  // an upgrade needs no `init`. Child runs leave it to an interactive session.
+  let instructionsCue = "";
+  if (coordEnv("WORKFLOW_CHILD") !== "1") {
+    try {
+      const { refreshInstructions, refreshNotice } = await import(
+        "../../lib/instructions/refresh.ts"
+      );
+      const { readLiveClaims } = await import("../strays/scan.ts");
+      const refreshed = refreshInstructions(coordRoot, {
+        claimedPaths: () => readLiveClaims(coordRoot)?.map((claim) => claim.path) ?? null,
+      });
+      instructionsCue = refreshNotice(refreshed);
+      if (refreshed.skipped.length > 0) {
+        appendDebug(coordRoot, { effect: "instructions-refresh", skipped: refreshed.skipped });
+      }
+    } catch (err) {
+      logError(coordRoot, err, { phase: "instructions-refresh" });
+    }
+  }
   // Storage maintenance can walk large stores. It runs in a detached worker so
   // session start emits its context without waiting for it; an adapter that
   // stops a slow hook would otherwise drop that context entirely.
@@ -1536,7 +1556,7 @@ async function handleSessionStarted(run: HookRun): Promise<void> {
       data,
       adapter,
       recovery?.briefing ?? "",
-      [backupCue, autoUpdateCue, scheduleCueText].filter(Boolean).join("\n\n"),
+      [backupCue, autoUpdateCue, instructionsCue, scheduleCueText].filter(Boolean).join("\n\n"),
     );
     if (injected && recovery) {
       completeRecoveryInjection(coordRoot, owner.instance_id, sessionId, recovery);

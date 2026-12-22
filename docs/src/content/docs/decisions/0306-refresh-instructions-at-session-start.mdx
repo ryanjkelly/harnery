@@ -1,0 +1,66 @@
+---
+title: "ADR 0306: Refresh Harnery's instructions at session start"
+description: After a package upgrade, unedited Harnery instructions move to the installed release's wording without another init.
+sidebar:
+  order: 306
+---
+
+**Date:** 2026-12-21
+
+**Status:** Accepted
+
+## Context
+
+`harn init` writes a block into `AGENTS.md`, plus skills and a Cursor rule.
+Projects commit those files, but the installed package owns their wording.
+Only another `init` moved a project to new wording, so most projects kept the
+text from the release that set them up. The block had also grown to about
+1,400 tokens, and every session loads it.
+
+## Decision
+
+Shorten the block to about 700 tokens. It keeps every command an agent needs
+and leaves the explanation to `--help` and the skills.
+
+The session-start hook now updates older Harnery text. Each managed file holds
+a revision number inside its hashed body, and text without one counts as
+revision 0. Harnery replaces a file only when:
+
+- the content still matches its own hash, so nobody edited it
+- its revision is lower than the installed release's
+- Git shows no pending change to it, and no merge or rebase is under way
+- no live agent has claimed it
+
+A skill must also carry a description that Harnery shipped. The refresh does
+not create, delete, stage or commit files. The agent that starts the session
+is told which files changed. If a file does not qualify, the next session
+start tries again.
+
+It does not run in CI, in Git hooks or for workflow child runs. It also leaves
+a project alone when `CLAUDE.md` holds its own copy of the block, because
+another tool generates one file from the other there. A project can turn it off
+with `instructions.autoRefresh: false`.
+
+A test pairs each revision with a hash of its text. Changing the wording
+without raising the revision fails the test.
+
+## Consequences
+
+Teammates on different releases do not rewrite each other's files, because a
+lower release leaves a higher revision alone. Releases before this one do not
+read revisions, so their `init` can still write the older text back.
+
+The first upgrade to a release with this change is still the user's to make.
+Harnery does not upgrade its own package: that would replace code that runs in
+the project, and the project's package manager and lockfile own that choice.
+
+Hook wiring still needs `harn init`. A project that uses only the
+instructions, with no session-start hook, still needs
+`harn init --instructions-only`.
+
+## Alternatives
+
+A package install script would run without a project to update, and many
+package managers block such scripts. Comparing package versions instead of
+revisions would rewrite files on releases that changed no wording. Printing a
+reminder to run `init` leaves the work with the user.

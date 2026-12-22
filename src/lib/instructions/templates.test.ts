@@ -43,8 +43,7 @@ describe("renderInstructionsBlock", () => {
   test("routes durable role handoffs through the native identity command", () => {
     const block = renderInstructionsBlock("harn");
     expect(block).toContain("harn agents identity assume <name>");
-    expect(block).toContain("reclaims an abandoned namesake");
-    expect(block).toContain("never hand-edit Harnery's history");
+    expect(block).toContain("Never hand-edit Harnery's history");
   });
 
   test("keeps skill names literal (harn-*) regardless of bin", () => {
@@ -53,9 +52,9 @@ describe("renderInstructionsBlock", () => {
     expect(block).toContain("harn-end");
   });
 
-  test("stays within the ~80-line orientation budget", () => {
-    const lines = renderInstructionsBlock("harn").split("\n").length;
-    expect(lines).toBeLessThanOrEqual(80);
+  test("stays small: every agent session loads this text", () => {
+    const block = renderInstructionsBlock("harn", { decide: true, end: true, computer: true });
+    expect(block.length).toBeLessThanOrEqual(4000);
   });
 
   test("names every surface so an agent knows they exist", () => {
@@ -79,7 +78,7 @@ describe("renderInstructionsBlock", () => {
     expect(block).toContain("acme agents lifecycle active");
     // the done gate is stated, and set-task neutrality is preserved
     expect(block).toContain("Git finalization check");
-    expect(block).toContain("`set-task` calls never change lifecycle");
+    expect(block).toContain("`set-task` never changes it");
   });
 
   test("lists every journal category (locks the block to the canonical enum)", () => {
@@ -92,9 +91,7 @@ describe("renderInstructionsBlock", () => {
   test("teaches agents to mint local file links instead of assembling URLs", () => {
     const block = renderInstructionsBlock("acme");
     expect(block).toContain("acme files url <repo-relative-path>");
-    expect(block).toMatch(/HTML opens\s+as a real page/);
-    expect(block).toContain("other files open in the");
-    expect(block).toContain("Use localhost links only when the operator shares this machine");
+    expect(block).toContain("Localhost links work only when the operator shares this machine");
   });
 
   test("region name is stable", () => {

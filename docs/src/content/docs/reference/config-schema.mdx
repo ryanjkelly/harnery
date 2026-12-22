@@ -28,10 +28,10 @@ The config reader (`src/core/config.ts`) owns config layering and validation. It
 files by their stat signatures, including dashboard startup and docket settings. The web
 layer separately reads the `files` path policy.
 
-Nineteen settings or sections read only the project file: the `binName` pin,
+Twenty settings or sections read only the project file: the `binName` pin,
 `agents.finalizationRoots`, `agents.gitSyncCommand`, `agents.gitSyncOnEndTurn`,
 `files.start_command`, `decision.share`, `feed.share`, `instructions.hostAddendumFile`,
-`instructions.promptReminder`, `hooks.promptContext`, `hooks.codexWindowsBridge`,
+`instructions.autoRefresh`, `instructions.promptReminder`, `hooks.promptContext`, `hooks.codexWindowsBridge`,
 `hooks.portableCommands`, `doctor.environmentFindings`, `storage.sharing`,
 `workflow.workerFullAccess`, `computer`, `autoUpdate`, `helpers`, and
 `skills.exclude`. Neither user-global nor machine-local config may change
@@ -79,7 +79,7 @@ Use `.harnery/config.local.jsonc` when one machine needs a different value from 
 | `skills`       | object  | see below        | Shipped-skill suppression (`skills.exclude`) |
 | `hooks`        | object  | see below        | Optional project-owned hook extensions |
 | `helpers`      | object  | see below        | Project defaults for helper model and reasoning limits |
-| `instructions` | object  | see below        | Host-owned agent instructions and prompt reminder |
+| `instructions` | object  | see below        | Host-owned agent instructions, automatic refresh and prompt reminder |
 | `presence`     | object  | see below        | Cross-machine presence transports |
 | `decision`     | object  | see below        | Consent to share docket entries across machines |
 | `feed`         | object  | see below        | Consent to share agent messages and journal entries across machines |
@@ -518,6 +518,7 @@ bridge's `commandWindows` falls back to the same `agent-hook` command.
 | Field              | Type   | Default | Description |
 | ------------------ | ------ | ------- | ----------- |
 | `hostAddendumFile` | string | none    | Repo-relative path to a markdown file holding this project's own coordination policy. [`init`](/cli/init/) splices its contents into a second managed region in `AGENTS.md`, `init --check` reports drift against it, and `deinit` (or deleting this key) removes the region. Harnery never parses the content |
+| `autoRefresh`      | bool   | `true`  | At session start, replace unedited Harnery-owned instructions, skills and the Cursor rule from an older release with the installed release's text. Set `false` when another tool generates or mirrors these files. See [`harn init`](/cli/init/#re-run-after-a-harnery-upgrade) |
 | `promptReminder`   | string | none    | One project-owned line emitted on every supported prompt for adapters that lack native reminder behavior |
 
 The path must be repo-relative and resolve inside the project, and the file must exist and be non-empty; anything else fails the run before the first write. Delete the key and re-run `init` to take the region back out.

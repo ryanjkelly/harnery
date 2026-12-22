@@ -53,13 +53,14 @@ import {
   IMPORT_REGION,
   INSTRUCTIONS_REGION,
   renderInstructionsBlock,
+  revisionLine,
   SKILLS,
   type SkillTemplate,
 } from "./templates.ts";
 
 const AGENTS_FILE = "AGENTS.md";
 const CLAUDE_FILE = "CLAUDE.md";
-const CURSOR_RULE_FILE = join(".cursor", "rules", "harnery-turn-ritual.mdc");
+export const CURSOR_RULE_FILE = join(".cursor", "rules", "harnery-turn-ritual.mdc");
 const ADAPTER_SKILLS_DIR: Readonly<Record<string, string>> = {
   "claude-code": join(".claude", "skills"),
   cursor: join(".agents", "skills"),
@@ -68,6 +69,14 @@ const ADAPTER_SKILLS_DIR: Readonly<Record<string, string>> = {
   opencode: join(".agents", "skills"),
   antigravity: join(".agents", "skills"),
 };
+
+/** Every directory Harnery writes skills into, once each. */
+export const ADAPTER_SKILL_DIRS: readonly string[] = [
+  ...new Set(Object.values(ADAPTER_SKILLS_DIR)),
+];
+
+/** Revision of the Cursor turn-ritual rule; raise it whenever its text changes (ADR 0306). */
+export const CURSOR_RULE_REVISION = 1;
 
 function adapterSkillsDir(adapter: string): string | null {
   return ADAPTER_SKILLS_DIR[adapter] ?? null;
@@ -113,10 +122,12 @@ function cursorRuleBody(projectRoot: string, binName: string): string {
     "3. Write your whole answer after that call, and append that command's stdout verbatim in a fenced code block at the bottom of the same reply. Never end on the status block alone: some surfaces show only the last message.",
     "",
     "If a step is missing, the Stop hook runs the status check or carries your task forward itself. It sends one follow-up only when owned work is not committed and pushed, or when the session has never declared a task.",
+    "",
+    revisionLine(CURSOR_RULE_REVISION),
   ].join("\n");
 }
 
-function cursorRuleContent(projectRoot: string, binName: string): string {
+export function cursorRuleContent(projectRoot: string, binName: string): string {
   const body = cursorRuleBody(projectRoot, binName);
   const marker =
     `<!-- harnery:generated cursor-turn-ritual v=${shortHash(body)}; machine-owned; ` +

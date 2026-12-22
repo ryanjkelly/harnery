@@ -150,6 +150,8 @@ interface HarneryConfig {
   instructions?: {
     hostAddendumFile?: unknown;
     promptReminder?: unknown;
+    /** `false` stops the session-start refresh of Harnery-owned instructions. */
+    autoRefresh?: unknown;
   };
   /**
    * Managed-tool provisioning consent. `{ ripgrep: { autoInstall: true } }`

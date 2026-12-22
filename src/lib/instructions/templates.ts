@@ -26,6 +26,28 @@ export const IMPORT_REGION = "import";
  */
 export const HOST_ADDENDUM_REGION = "host-addendum";
 
+/**
+ * Revision of the AGENTS.md block, and of each skill in {@link SKILLS}. Raise it
+ * whenever the rendered text changes: the session-start refresh replaces a
+ * project's copy only when its revision is lower (ADR 0306). A test holds the
+ * current text's hash next to its revision, so a forgotten bump fails there.
+ * Content from before revisions existed counts as revision 0.
+ */
+export const INSTRUCTIONS_REVISION = 1;
+
+const REVISION_RE = /<!-- harnery:revision (\d+) -->/g;
+
+/** The revision stamp. It sits inside the hashed body, so older releases still read the marker. */
+export function revisionLine(revision: number): string {
+  return `<!-- harnery:revision ${revision} -->`;
+}
+
+/** The revision stamped in managed content; 0 when it predates revisions. */
+export function contentRevision(content: string): number {
+  const all = [...content.matchAll(REVISION_RE)];
+  return all.length === 0 ? 0 : Number(all[all.length - 1]?.[1]);
+}
+
 /** Which shipped skills exist in the project the block is rendered for. */
 export interface BlockSkills {
   /** the `harn-decide` skill file is present */
@@ -40,8 +62,8 @@ export interface BlockSkills {
 }
 
 /**
- * The always-on orientation spliced into `AGENTS.md`. Target ≤ 80 rendered
- * lines: it costs every agent context on every turn, so it states that each
+ * The always-on orientation spliced into `AGENTS.md`. Target ≤ 30 rendered
+ * lines and ~900 tokens: it costs every agent context on every turn, so it states that each
  * surface *exists* and gives one line of *when* — the *how* lives in the skills
  * and each command's `--help`. Skill names are fixed (`harn-decide`,
  * `harn-end`) even for a renamed bin; only command strings
@@ -73,7 +95,7 @@ export function renderInstructionsBlock(
   // Opt-in surface: the default block stays byte-identical unless the project
   // enabled computer use and the skill is actually installed.
   const computerPointer = skills.computer
-    ? `\n\n**Desktop control.** This project enables \`${b} computer\` for driving native desktop apps and real browsers. Work invisibly first (APIs, CLIs, files, \`${b} fetch\`, headless \`${b} browse\`) and deliver results in the chat as an answer, a link or a picture; open a page in the person's browser only when they ask ("show me" counts). Your agent app's own browser (a built-in pane, or its control of the person's Chrome) comes last, after every other route failed. Use the desktop for a desktop program with no file or API route, a site that refuses the headless browser, or work the person will continue in a window no link can hand them. The \`harn-computer\` skill has the routing, the approval step and the loop, and the desktop is one shared resource held by one agent at a time.`
+    ? `\n- **Desktop control.** \`${b} computer\` drives desktop apps and real browsers, one agent at a time. Work invisibly first (APIs, CLIs, files, \`${b} fetch\`, headless \`${b} browse\`) and put results in the chat. Open a page in the person's browser only when they ask ("show me" counts), a site refuses the headless browser, or they will continue the work there. Your agent app's own browser comes last. Read the \`harn-computer\` skill first: it has the routing and the approval step.`
     : "";
   // Render the journal categories from the canonical enum so this prose can
   // never drift from what `journal add` actually accepts (the "note, plan…" list
@@ -85,76 +107,22 @@ export function renderInstructionsBlock(
 
   return `## harnery coordination
 
-This project runs [harnery](https://harnery.com) for multi-agent coordination.
-You share this checkout with other agents; the surfaces below keep you oriented
-and out of each other's way. Run \`${b} <command> --help\` for any command's full
-surface. ${deeper}
+This project runs [harnery](https://harnery.com) so several agents can share one
+checkout. Run \`${b} <command> --help\` before using a command you do not know. ${deeper}
 
-**Identity + peers.** You are one of several agents in this repo.
-\`${b} agents whoami\` is you; \`${b} agents status\` shows your session plus the
-active peers and the files they've claimed; \`${b} agents set-task "<focus>"\`
-declares your current focus so peers can see it. Check for peers before editing
-widely-shared files.
+- **Identity and peers.** \`${b} agents status\` shows you, the active agents and the files they claim (\`${b} agents whoami\` is just you). \`${b} agents set-task "<focus>"\` tells them what you are doing. Check before editing widely shared files.
+- **Messages.** \`${b} agents ping <name> "<message>"\` reaches any agent by name, running or not, here or on another machine. Just send it.
+- **Task lifecycle.** Say when your objective changes state: \`${b} agents lifecycle blocked --reason "<why>"\`, \`${b} agents lifecycle done\`, or \`${b} agents lifecycle active\` to reopen. \`done\` needs a current task, no held file claims and a passing Git finalization check (everything committed and pushed). \`set-task\` never changes it. ${endPointer}
+- **Intent.** Start each shell command with a \`# intent: <why>\` comment, or set the tool's description. Commands are recorded; \`${b} events query\` searches them.
+- **Starting other agents.** Use your harness's own subagent tool for one bounded task and \`${b} run <script>\` for a scripted fan-out. If a run seems stuck, check \`${b} approval list\`: it may be waiting for authorization.
+- **Taking over a role.** Run \`${b} agents identity assume <name>\` before declaring your task. Never hand-edit Harnery's history, heartbeat or identity cache.
+- **Journal.** \`${b} journal add <category> "<text>"\` (${journalCats}) leaves notes that survive context compaction. \`${b} journal read [--name <peer>]\` reads them.
+- **Working files.** Put screenshots, exports and other untracked files that must outlive the session in \`${b} artifacts create <slug> --purpose "<why>"\`, never in a repo-root temp directory. Then \`${b} artifacts release <id>\`, or \`${b} artifacts discard <id> --reason "<why>"\` once reviewed and no longer needed. Keep failures, handoffs, final evidence and anything awaiting review.
+- **Deleting.** Use \`${b} rm --root <directory> <paths...>\`, not shell \`rm\`. It previews until \`--yes\`. Use \`git rm\` for tracked source.
+- **File links.** Get the URL for a local file from \`${b} files url <repo-relative-path>\`; never guess it. Localhost links work only when the operator shares this machine (\`${b} machine specs\` describes it).
+- **Decision docket.** Instead of stopping to ask a human something you can settle, run \`${b} decision search "<terms>"\` for precedent, then \`${b} decision file "<question>"\` and proceed on a stated default. ${decidePointer}${computerPointer}
 
-**Task lifecycle.** Beside the activity peers already see, declare whether your
-objective is still open: \`${b} agents lifecycle blocked --reason "<why>"\` when
-it cannot proceed, \`${b} agents lifecycle done\` when it is complete, and
-\`${b} agents lifecycle active\` to reopen. \`done\` requires a current task, no held file claims, and a passing Git finalization check (dirty or unpushed work refuses, and nothing is
-written). Ordinary \`set-task\` calls never change lifecycle, and a transition
-that re-mints the session title tells you the new name to copy. ${endPointer}
-
-**Starting other agents.** Use your harness's own subagent tool to hand a
-bounded task to a helper. For a scripted fan-out, \`${b} run <script>\` runs
-plain JS stages that start headless subagents, already registered for
-coordination, with deterministic code deciding the routing between stages. A
-run that needs authorization parks instead of failing, so check
-\`${b} approval list\` when one seems to be waiting rather than stuck.
-
-**Durable role handoff.** When you are replacing a prior session in the same
-named role, run \`${b} agents identity assume <name>\` before declaring your task.
-It reclaims an abandoned namesake (no live process) and refuses only when another
-live process still holds the name; never hand-edit Harnery's history, heartbeat,
-or derived identity cache.
-
-**Declare intent on shell commands.** Every command you run is captured to the coordination ledger (\`${b} events query\` searches all of it). Lead a shell command with a
-\`# intent: <why>\` comment (or set the tool's description) so the recorded event
-carries a reason instead of \`(no intent)\`; the [tool-intent
-guide](https://harnery.com/guides/tool-intent/) owns the details.
-
-**Messaging another agent.** \`${b} agents ping <name> "<message>"\` reaches an
-agent by name, running or not, here or on another machine sharing this origin:
-a live agent sees it on their next prompt (after a fetch, if remote), and a
-dormant name holds it until that session next starts. Send it as your only step;
-do not check who is live first or hunt elsewhere. Only an unused name is refused.
-
-**Journal.** \`${b} journal add <category> "<text>"\` (category = ${journalCats})
-leaves breadcrumbs that survive context compaction;
-\`${b} journal read\` reads yours, \`${b} journal read --name <peer>\` reads a peer's.
-Use it for anything future-you or a peer will need to pick up your thread.
-
-**Working artifacts.** For screenshots, exports, audit dumps, rollback inputs,
-and other untracked files that must survive a session, create a managed workspace
-with \`${b} artifacts create <slug> --purpose "<why>"\`. Write files under the
-returned path, then run \`${b} artifacts release <id>\` when active work is done.
-After review, use \`${b} artifacts discard <id> --reason "<why no longer needed>"\` for disposable or superseded evidence: it releases ownership and shortens retention to at most 60 minutes (\`--minutes\` overrides). Keep unresolved failures, handoffs, final evidence, and files awaiting review; use a hold when needed. A passing check cannot establish whether another reader needs the files, so the reviewing agent decides. For known short-lived work, \`${b} artifacts create --minutes <n>\` sets the initial window.
-Do not create a repo-root temp directory; \`${b} artifacts clean\` previews
-expired cleanup and requires \`--yes\` to delete anything.
-
-**Removing local outputs.** Use \`${b} rm --root <directory> <paths...>\` instead of shell \`rm\`, which skips resolved-path, Git ownership, and peer-claim checks. Preview
-is the default; \`--yes\` deletes permanently and \`--recursive\` permits directories.
-Use \`git rm\` for tracked source and the artifact commands for managed evidence.
-
-**Local file links.** When the operator should open a local repo file, mint the
-URL with \`${b} files url <repo-relative-path>\` instead of guessing it. HTML opens
-as a real page with working scripts and relative assets; other files open in the
-dashboard viewer. Use localhost links only when the operator shares this machine.
-
-**Machine facts.** \`${b} machine specs\` describes this machine.
-
-**Decision docket.** When you would otherwise stop to ask a human a decision you
-can't resolve from the repo, file it instead. \`${b} decision file "<question>"\`
-records it and lets you proceed on a stated default; \`${b} decision search "<terms>"\`
-surfaces prior decisions, so check for precedent before re-deciding. ${decidePointer}${computerPointer}`;
+${revisionLine(INSTRUCTIONS_REVISION)}`;
 }
 
 // ── Skills ──────────────────────────────────────────────────────────────────
@@ -164,6 +132,8 @@ export interface SkillTemplate {
   id: string;
   /** path under the adapter skill dir, e.g. `harn-decide/SKILL.md` */
   relPath: string;
+  /** Raise with every change to the rendered file; see {@link INSTRUCTIONS_REVISION}. */
+  revision: number;
   render: (binName: string) => string;
   /**
    * Config gate for an opt-in skill. `"computer"` renders only when the project
@@ -689,30 +659,33 @@ export const SKILLS: SkillTemplate[] = [
   {
     id: "harn-decide",
     relPath: "harn-decide/SKILL.md",
+    revision: 1,
     render: (binName) =>
       buildOwnedSkill({
         name: "harn-decide",
         description:
           "File a decision into the docket instead of blocking on a human: search precedent, file it, and proceed on a reversible default; or pick up and resolve an open decision with cited evidence. Use whenever you're about to ask a human a decision-shaped question you could resolve yourself.",
         binName,
-        body: decideBody(binName),
+        body: `${decideBody(binName).trim()}\n\n${revisionLine(1)}`,
       }),
   },
   {
     id: "harn-end",
     relPath: "harn-end/SKILL.md",
+    revision: 1,
     render: (binName) =>
       buildOwnedSkill({
         name: "harn-end",
         description:
           "Safely finalize the current Harnery agent session with an authoritative V3 session-ended event. Use when the operator says /harn-end, asks to end or close the current session, or when all work is complete and the session should stop counting as live.",
         binName,
-        body: endBody(binName),
+        body: `${endBody(binName).trim()}\n\n${revisionLine(1)}`,
       }),
   },
   {
     id: "harn-computer",
     relPath: "harn-computer/SKILL.md",
+    revision: 1,
     optIn: "computer",
     render: (binName) =>
       buildOwnedSkill({
@@ -720,7 +693,7 @@ export const SKILLS: SkillTemplate[] = [
         description:
           "Choose how to work with web pages and desktop programs, and drive a native desktop app or a real browser through the project's three pinned drivers (agent-desktop snapshots and refs; cua tools, screenshots and isolated browser; playwright tabs of the person's running Chrome through the Playwright Extension). Covers the routing (invisible work first, results in the chat, the desktop only when a window is unavoidable), the three separate approvals, the setup check, which driver to pick, each driver's read / act / read back loop, safety rules, and the shared desktop lease.",
         binName,
-        body: computerBody(binName),
+        body: `${computerBody(binName).trim()}\n\n${revisionLine(1)}`,
       }),
   },
 ];

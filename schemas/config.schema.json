@@ -690,6 +690,11 @@
           "type": "string",
           "description": "Repo-relative path to a markdown file holding this project's own coordination policy. `harn init` splices its contents into a second managed region in AGENTS.md, `init --check` reports drift against it, and `deinit` (or removing this key) takes the region back out. Harnery never parses the content. Must resolve inside the project and be non-empty."
         },
+        "autoRefresh": {
+          "type": "boolean",
+          "default": true,
+          "description": "At session start, replace unedited Harnery-owned instructions and skills written by an older release with this release's text. Project config only. Set false when another tool generates or mirrors these files."
+        },
         "promptReminder": {
           "type": "string",
           "minLength": 1,
