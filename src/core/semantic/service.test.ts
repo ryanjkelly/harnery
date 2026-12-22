@@ -7,6 +7,7 @@ import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import type { CodeChangeWatch, CodeIdentityRecord } from "../code-identity.ts";
 import type { readLedgerV3Since } from "../events/v3/index.ts";
 import { closeProcessLoggers } from "../storage/logger.ts";
+import { ownScopePrefix } from "../storage/process-log.ts";
 import { SEMANTIC_PROMPT_CONTRACT_VERSION } from "./contract.ts";
 import {
   acquireSemanticServiceLease,
@@ -18,6 +19,7 @@ import {
   type SemanticServiceStatus,
   type SemanticServiceStatusRecord,
   semanticReplacePath,
+  spawnSemanticService,
 } from "./service.ts";
 import { readSemanticSoakReport } from "./soak.ts";
 import {
@@ -45,6 +47,23 @@ function fixture(): string {
 }
 
 describe("semantic service", () => {
+  test("a launched daemon leaves the cgroup of the process that launched it", async () => {
+    if (ownScopePrefix().length === 0) return;
+    const root = fixture();
+    const status = await spawnSemanticService(root);
+    const pid = status.record?.pid as number;
+    try {
+      expect(readFileSync(`/proc/${pid}/cgroup`, "utf8")).not.toBe(
+        readFileSync("/proc/self/cgroup", "utf8"),
+      );
+    } finally {
+      requestSemanticServiceStop(root);
+      for (let i = 0; i < 100 && readSemanticServiceStatus(root).running; i += 1) {
+        await Bun.sleep(50);
+      }
+    }
+  }, 20_000);
+
   test("stop writes the durable request and also sends SIGTERM to a running daemon", () => {
     const root = fixture();
     const paths = semanticPaths(root);

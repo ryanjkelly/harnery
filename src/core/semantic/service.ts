@@ -49,6 +49,7 @@ import {
   processLogger,
 } from "../storage/logger.ts";
 import { stateDirMode, stateFileMode } from "../storage/modes.ts";
+import { ownScopePrefix } from "../storage/process-log.ts";
 import type { SemanticHarness } from "./contract.ts";
 import { runSemanticOnce, type SemanticOnceReport } from "./once.ts";
 import { SEMANTIC_INVALID_RETRY_COOLDOWN_MS, semanticPendingPassDue } from "./scheduler.ts";
@@ -213,7 +214,11 @@ export async function spawnSemanticService(
   }
   if (options.keepPause) args.push("--keep-pause");
   let spawnError: Error | undefined;
-  const child = spawn(process.execPath, [harnBin, ...args], {
+  // Without a scope of its own the daemon belongs to the service that launched
+  // it, and systemd stops the daemon when that service stops.
+  const argv = [...ownScopePrefix(), process.execPath, harnBin, ...args];
+  const command = argv.shift() as string;
+  const child = spawn(command, argv, {
     windowsHide: true,
     cwd: coordRoot,
     detached: true,
