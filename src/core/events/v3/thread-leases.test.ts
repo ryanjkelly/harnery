@@ -21,8 +21,7 @@ describe("event ledger leases left held inside a living process", () => {
   test("an append lease this thread dropped without release is reclaimed after expiry", async () => {
     const root = temporaryRoot();
     const start = Date.now();
-    dropAppendLease(root, start);
-    await collectDroppedHandles();
+    await collectDroppedHandle(dropAppendLease(root, start));
 
     const result = writeEventV3(root, event(1) as unknown as EventV3, {
       now: () => start + 10_000,
@@ -308,13 +307,23 @@ async function takeAppendLeaseInProcess(root: string): Promise<number> {
   return child.exited;
 }
 
-function dropAppendLease(root: string, start: number): void {
-  acquireEventV3AppendLeaseV3(root, { now: () => start });
+function dropAppendLease(root: string, start: number): WeakRef<object> {
+  return new WeakRef(acquireEventV3AppendLeaseV3(root, { now: () => start }));
 }
 
-async function collectDroppedHandles(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  Bun.gc(true);
+/**
+ * One collection may leave the handle alive, so repeat until it is really gone,
+ * then collect once more for the ownership token only the handle referenced.
+ */
+async function collectDroppedHandle(dropped: WeakRef<object>): Promise<void> {
+  let gone = false;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 0 : 5));
+    Bun.gc(true);
+    if (gone) return;
+    gone = dropped.deref() === undefined;
+  }
+  throw new Error("the dropped lease handle was never collected");
 }
 
 async function startHolder(root: string, nested: boolean) {
