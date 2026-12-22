@@ -45,6 +45,12 @@ export interface RotatingProcessOptions {
    * single-file host bundle; such a host supplies a hidden task of its own.
    */
   worker?: { command: string; arguments: string[] };
+  /**
+   * Keep the process running after the caller's session closes. A detached
+   * child still belongs to the caller's systemd scope, and an app that runs
+   * each agent session in its own scope kills everything in it on close.
+   */
+  outlive_session?: boolean;
 }
 
 const DEFAULT_PROCESS_LOG_BYTES = 5 * 1024 * 1024;
@@ -126,6 +132,24 @@ export class RotatingTextSink {
   }
 }
 
+const SCOPE_ARGUMENTS = ["--user", "--scope", "--collect", "--quiet", "--"];
+
+/**
+ * An argv prefix that moves a command into a systemd scope of its own, or an
+ * empty one where there is no systemd user manager to ask. `systemd-run
+ * --scope` replaces itself with the command, so the spawned PID stays valid.
+ */
+export function ownScopePrefix(
+  platform: NodeJS.Platform = process.platform,
+  probe: () => boolean = () =>
+    spawnSync("systemd-run", [...SCOPE_ARGUMENTS, "true"], {
+      stdio: "ignore",
+      timeout: 5_000,
+    }).status === 0,
+): string[] {
+  return platform === "linux" && probe() ? ["systemd-run", ...SCOPE_ARGUMENTS] : [];
+}
+
 /** Spawn a detached-compatible Bun wrapper that continuously rotates child stdout/stderr. */
 export function spawnRotatingProcess(options: RotatingProcessOptions): ChildProcess {
   const path = resolve(options.path);
@@ -150,7 +174,10 @@ export function spawnRotatingProcess(options: RotatingProcessOptions): ChildProc
     command: bun,
     arguments: [fileURLToPath(import.meta.url), "--run"],
   };
-  return spawn(launcher.command, [...launcher.arguments, specification], {
+  const scope = options.outlive_session ? ownScopePrefix() : [];
+  const args = [...scope, launcher.command, ...launcher.arguments, specification];
+  const command = args.shift() as string;
+  return spawn(command, args, {
     detached: true,
     windowsHide: true,
     stdio: "ignore",

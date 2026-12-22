@@ -16,6 +16,7 @@ import {
   writeState,
 } from "../lib/tunnel/state.ts";
 import {
+  canReviveGate,
   downOne,
   refreshCurrentAddress,
   reloadOne,
@@ -241,6 +242,32 @@ describe("reloadOne", () => {
       server.close();
     }
   }, 15_000);
+});
+
+describe("canReviveGate", () => {
+  test("revives only a dead gate, under a live provider, for the same tunnel", async () => {
+    const provider = livePid();
+    try {
+      const gone = await deadPid();
+      const existing = state({ gate_pid: gone, cloudflared_pid: provider.pid });
+      const wanted = {
+        provider: "cloudflare" as const,
+        target: existing.target,
+        vhost: existing.vhost,
+        allowPaths: ["/"],
+      };
+      expect(canReviveGate(existing, wanted)).toBe(true);
+      expect(canReviveGate({ ...existing, cloudflared_pid: gone }, wanted)).toBe(false);
+      expect(canReviveGate({ ...existing, gate_pid: provider.pid }, wanted)).toBe(false);
+      expect(canReviveGate(existing, { ...wanted, provider: "tailscale" })).toBe(false);
+      expect(canReviveGate(existing, { ...wanted, target: "127.0.0.1:1" })).toBe(false);
+      expect(canReviveGate(existing, { ...wanted, vhost: "other" })).toBe(false);
+      expect(canReviveGate(existing, { ...wanted, allowPaths: ["/docs"] })).toBe(false);
+      expect(canReviveGate(existing, { ...wanted, gatePort: 9098 })).toBe(false);
+    } finally {
+      provider.kill();
+    }
+  });
 });
 
 describe("resolveGateLaunch", () => {

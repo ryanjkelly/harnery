@@ -107,6 +107,10 @@ harn tunnel reload --all
 
 `--all` covers live instances only. Stale state files from earlier runs are counted and skipped rather than reported as failures. Reloading a single stale instance refuses instead, because a dead provider means the public URL is already gone and only `harn tunnel up` can mint a new one.
 
+If only the gate has died, `harn tunnel up` with the same options restarts the gate and keeps the URL. It starts a whole new tunnel, with a new URL, only when `cloudflared` is gone too or you ask for different options.
+
+On Linux with a systemd user manager, the gate and `cloudflared` each run in a systemd scope of their own. A tunnel started or reloaded from an agent session or terminal that is cleaned up when it closes therefore keeps running.
+
 ## Caveats
 
 - **Quick tunnels reroll their hostname on every restart.** Use `harn tunnel reload` for allowlist changes so the URL survives. A hostname that persists across a full `down`/`up` would need a named Cloudflare tunnel tied to a domain, which isn't built today.

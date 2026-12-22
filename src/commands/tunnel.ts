@@ -567,6 +567,33 @@ function tunnelIsAlive(state: TunnelState): boolean {
   return isTunnelStateLive(state);
 }
 
+/**
+ * True when only the gate of a Cloudflare tunnel died and `up` was asked for
+ * the same tunnel. Restarting the gate then keeps the public URL, which a full
+ * restart would replace.
+ */
+export function canReviveGate(
+  existing: TunnelState,
+  wanted: {
+    provider: TunnelProvider;
+    target: string;
+    vhost: string;
+    allowPaths: string[];
+    gatePort?: number;
+  },
+): boolean {
+  return (
+    existing.provider === "cloudflare" &&
+    wanted.provider === "cloudflare" &&
+    !processAlive(existing.gate_pid) &&
+    providerIsAlive(existing) &&
+    existing.target === wanted.target &&
+    existing.vhost === wanted.vhost &&
+    samePaths(existing.allow_paths, wanted.allowPaths) &&
+    (wanted.gatePort === undefined || wanted.gatePort === existing.gate_port)
+  );
+}
+
 interface GateSpawnOpts {
   name: string;
   gatePort: number;
@@ -594,6 +621,7 @@ function spawnGate(o: GateSpawnOpts, launch: GateLaunch): ChildProcess {
     command: launch.command,
     arguments: [...launch.arguments, "--name", o.name, "--port", String(o.gatePort)],
     worker: currentWorkerLaunch(),
+    outlive_session: true,
     env: {
       ...process.env,
       HARNERY_TUNNEL_ALLOW: o.allowedIps.join(","),
@@ -656,6 +684,22 @@ async function up(opts: UpOpts): Promise<void> {
     emit.text(`  Forwarding: ${existing.target} (Host: ${existing.vhost})\n`);
     emit.text(`  Paths:      ${formatPaths(existing.allow_paths)}\n`);
     return;
+  }
+  if (
+    existing &&
+    canReviveGate(existing, {
+      provider,
+      target,
+      vhost,
+      allowPaths,
+      gatePort: opts.gatePort ? Number(opts.gatePort) : undefined,
+    })
+  ) {
+    const revived = await reloadOne(existing);
+    if (revived.ok) {
+      emit.text(`${revived.message}\n`);
+      return;
+    }
   }
   if (existing) downOne(name, new Set());
 
@@ -751,6 +795,7 @@ async function up(opts: UpOpts): Promise<void> {
       command: cloudflaredBin!,
       arguments: ["tunnel", "--protocol", "http2", "--url", `http://localhost:${gatePort}`],
       worker: currentWorkerLaunch(),
+      outlive_session: true,
     });
     cfdProc.unref();
     cloudflaredPid = cfdProc.pid!;

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import {
+  ownScopePrefix,
   processLogDestination,
   RotatingTextSink,
   runRotatingProcessSync,
@@ -91,5 +92,34 @@ describe("rotating text sink", () => {
     ).toBe(0);
     expect(Bun.file(path).size).toBeLessThanOrEqual(6);
     expect(Bun.file(`${path}.1`).size).toBeLessThanOrEqual(6);
+  });
+
+  test("a scope of its own is used only on Linux with a systemd user manager", () => {
+    expect(ownScopePrefix("linux", () => true)[0]).toBe("systemd-run");
+    expect(ownScopePrefix("linux", () => false)).toEqual([]);
+    expect(ownScopePrefix("darwin", () => true)).toEqual([]);
+  });
+
+  test("a process that outlives the session keeps its PID and leaves the caller's cgroup", async () => {
+    if (ownScopePrefix().length === 0) return;
+    const root = mkdtempSync(join(tmpdir(), "harnery-process-scope-"));
+    roots.push(root);
+    const child = spawnRotatingProcess({
+      path: join(root, "worker.log"),
+      command: process.execPath,
+      arguments: ["-e", "setTimeout(() => {}, 30000)"],
+      outlive_session: true,
+    });
+    try {
+      const own = readFileSync("/proc/self/cgroup", "utf8");
+      let theirs = own;
+      for (let i = 0; i < 50 && theirs === own; i += 1) {
+        await Bun.sleep(50);
+        theirs = readFileSync(`/proc/${child.pid}/cgroup`, "utf8");
+      }
+      expect(theirs).not.toBe(own);
+    } finally {
+      child.kill();
+    }
   });
 });
