@@ -59,6 +59,8 @@ const NO_FAILURE_LANGUAGE =
 // Saying a failure has not been fixed claims no recovery.
 const NO_RECOVERY_LANGUAGE =
   /\b(?:no|not|without)(?: (?:a|any|been|yet|recorded|logged|shown as|retried or))* (?:recovered|resolved|fixed|successful retry|retry (?:succeeded|passed|worked))\b/gi;
+const NO_BLOCKER_LANGUAGE =
+  /\b(?:no|not)(?: (?:been|yet|shown|reported|marked|recorded|explicit|explicitly|as|wait|or))* blocked\b/gi;
 const DROPPABLE_FIELDS = ["monologue", "purpose", "recent_result", "next_step", "tags"] as const;
 const RECOVERY_LANGUAGE =
   /\b(?:recovered|resolved|fixed|successful retry|retry (?:succeeded|passed|worked)|(?:passed|worked|succeeded) (?:on|after) (?:a |the )?retry)\b/i;
@@ -284,7 +286,11 @@ export function validateSemanticModelReply(
     }
     const cites = (id?: string) => id !== undefined && field.evidence_event_ids.includes(id);
     const citesResult = field.evidence_event_ids.some((id) => results.has(id));
-    const citesRetry = cites(recovered?.failure.event_id) && cites(recovered?.recovery?.event_id);
+    // The successful retry is the proof. The failure alone never is. The summary
+    // is the incident record, so it names both.
+    const citesRetry =
+      cites(recovered?.recovery?.event_id) &&
+      (name !== "summary" || cites(recovered?.failure.event_id));
     if (
       ((name === "phase" && field.value === "recovering") ||
         (name === "tags" && Array.isArray(field.value) && field.value.includes("recovery"))) &&
@@ -310,6 +316,7 @@ export function validateSemanticModelReply(
           !cites(evidence.task?.event_id) &&
           !evidence.work_steps?.some((step) => cites(step.event_id)) &&
           !field.evidence_event_ids.some((id) => attention.has(id)) &&
+          !citesRetry &&
           !evidence.recent.some(
             (item) =>
               (item.kind === "progress" || item.kind === "artifact") && cites(item.event_id),
@@ -333,7 +340,9 @@ export function validateSemanticModelReply(
       }
       const text = field.value.toLowerCase();
       const failures = [unresolved, recovered]
-        .filter((incident) => cites(incident?.failure.event_id))
+        .filter(
+          (incident) => cites(incident?.failure.event_id) || (incident === recovered && citesRetry),
+        )
         .map((incident) => incident?.failure.label?.toLowerCase() ?? "");
       const claimsUnrecordedDiagnosis = DIAGNOSES.some(
         (reason) => text.includes(reason) && !failures.some((label) => label.includes(reason)),
@@ -363,12 +372,14 @@ export function validateSemanticModelReply(
         text,
       );
       const claims = (value: string) =>
-        recovered ? value : value.replace(NO_RECOVERY_LANGUAGE, "");
+        recovered && !cites(unresolved?.failure.event_id)
+          ? value
+          : value.replace(NO_RECOVERY_LANGUAGE, "");
       if (RECOVERY_LANGUAGE.test(claims(prose)) && !citesRetry) {
         issues.push(`${name}:unsupported_recovery_language`);
       }
       if (
-        /\bblocked\b/i.test(prose) &&
+        /\bblocked\b/i.test(blockers.size ? prose : prose.replace(NO_BLOCKER_LANGUAGE, "")) &&
         (name !== "attention" || !field.evidence_event_ids.some((id) => blockers.has(id)))
       ) {
         issues.push(`${name}:unsupported_blocker_language`);

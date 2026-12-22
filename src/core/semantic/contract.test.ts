@@ -244,6 +244,45 @@ describe("semantic read-model contract", () => {
     expect(hasCitedIncidentExplanation(source, meaning)).toBe(false);
   });
 
+  test("accepts the successful retry as proof outside the summary, and a line that reacts to it", () => {
+    const source = incidentSource(true);
+    const wire = readerReply(source);
+    const field = wire.meaning.headline;
+    const headline = (evidence_event_ids: number[]) => ({
+      ...field,
+      value: "Retry succeeded",
+      evidence_event_ids,
+    });
+    wire.meaning.headline = headline([4]);
+    wire.meaning.monologue = {
+      ...field,
+      value: "That worked. Now for the rest.",
+      evidence_event_ids: [4],
+    };
+    expect(validateSemanticReaderReply(wire, source)).toMatchObject({
+      ok: true,
+      value: { meaning: { monologue: { value: "That worked. Now for the rest." } } },
+    });
+    wire.meaning.headline = headline([3]);
+    expect(validateSemanticReaderReply(wire, source).ok).toBe(false);
+  });
+
+  test("accepts that work is not blocked only when nothing blocks it", () => {
+    const source = incidentSource();
+    const candidate = reply();
+    const summary = candidate.meaning.summary;
+    summary.evidence_event_ids = [FAILURE];
+    for (const line of ["Work is not marked as blocked.", "No explicit wait or blocked state."]) {
+      summary.value = `${diagnosis}. ${line}`;
+      expect(validateSemanticModelReply(candidate, source).ok).toBe(true);
+    }
+    source.lifecycle = { state: "blocked", event_id: EVENT_TWO };
+    expect(validateSemanticModelReply(candidate, source).ok).toBe(false);
+    delete source.lifecycle;
+    summary.value = `${diagnosis}. Work is blocked.`;
+    expect(validateSemanticModelReply(candidate, source).ok).toBe(false);
+  });
+
   test("neither a no-match action nor a session resume supports a failure or successful retry", () => {
     const source = evidence();
     source.recent = [
@@ -463,7 +502,7 @@ describe("semantic read-model contract", () => {
     );
     expect(prompt).not.toMatch(/questions are rare|fictional\s+dialogue/i);
     expect(prompt).toContain("do not restate the step");
-    expect(prompt).toContain("Use five to ten words.");
+    expect(prompt).toContain("Use five to ten words in all.");
     expect(prompt).not.toMatch(/Do not open with|Avoid need, needs|Skip progress reports/);
     expect(prompt).not.toMatch(/first-person self-talk|standalone status update/i);
     expect(prompt).not.toMatch(/examples of tone|stubborn comma|monologue_style/i);
