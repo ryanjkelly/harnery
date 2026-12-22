@@ -158,6 +158,20 @@ describe("semantic read-model contract", () => {
     }
   });
 
+  test("accepts a true statement that nothing failed, and only when nothing did", () => {
+    const candidate = reply();
+    for (const line of [
+      "No errors appear in recent events.",
+      "Tests ran with no recent failures.",
+    ]) {
+      candidate.meaning.summary.value = line;
+      expect(validateSemanticModelReply(candidate, evidence()).ok).toBe(true);
+      expect(validateSemanticModelReply(candidate, incidentSource()).ok).toBe(false);
+    }
+    candidate.meaning.summary.value = "No errors remain, but the build failed.";
+    expect(validateSemanticModelReply(candidate, evidence()).ok).toBe(false);
+  });
+
   test("counts a quoted diagnosis with the failure citation, not unrelated sentences or bare IDs", () => {
     const source = incidentSource();
     const candidate = reply();

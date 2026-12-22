@@ -54,6 +54,8 @@ const COMPLETION_LANGUAGE =
   /\b(?:complete|completed|done|finished|shipped|passed|succeeded|deployed|published)\b/i;
 const FAILURE_LANGUAGE =
   /\b(?:errors?|failed|failures?|denied|timed out|timeout|malfunctioned|crashed)\b/i;
+const NO_FAILURE_LANGUAGE =
+  /\bno (?:(?:new|recent|other|recorded|unresolved) )?(?:errors?|failures?)\b/gi;
 const RECOVERY_LANGUAGE =
   /\b(?:recovered|resolved|fixed|successful retry|retry (?:succeeded|passed|worked)|(?:passed|worked|succeeded) (?:on|after) (?:a |the )?retry)\b/i;
 const DIAGNOSES = Object.values(COMMAND_ERROR_LABELS)
@@ -229,6 +231,13 @@ export function validateSemanticModelReply(
   const knownIds = new Set(evidence.evidence_event_ids);
   const unresolved = semanticIncident(evidence, "unresolved");
   const recovered = semanticIncident(evidence, "recovered");
+  // With no failure anywhere in the evidence, saying so is accurate reporting.
+  const failureFree =
+    evidence.attention?.kind !== "error" &&
+    !evidence.recent.some(
+      (item) =>
+        item.kind === "error" || item.outcome === "failed" || item.outcome === "retry_succeeded",
+    );
   const results = new Set<string>();
   const blockers = new Set(evidence.waits.map((wait) => wait.event_id));
   if (evidence.lifecycle?.state === "blocked") blockers.add(evidence.lifecycle.event_id);
@@ -331,7 +340,8 @@ export function validateSemanticModelReply(
           ),
       );
       if (
-        (FAILURE_LANGUAGE.test(text) && !failures.length) ||
+        (FAILURE_LANGUAGE.test(failureFree ? text.replace(NO_FAILURE_LANGUAGE, "") : text) &&
+          !failures.length) ||
         claimsUnrecordedDiagnosis ||
         wrongExit
       ) {
