@@ -24,9 +24,9 @@ could answer for a different moment in the session.
 ## Decision
 
 Asking for a first-person status update made most lines start with “I’m.”
-Prompt contract 13 asks for five to ten words about a detail that needs
-attention in the middle of the work. It leaves the opening words to the
-reader. The thought should make sense even when the task title is hidden.
+Prompt contract 14 asks for five to ten plain words that react to the
+moment the agent is in. It rules out four openings that made lines read
+like status updates.
 The prompt leaves out sample lines because the reader tended to copy
 their wording.
 
@@ -55,9 +55,13 @@ line. The field has no role in deciding status, expression or recovery.
 
 ## Result
 
-When a reply fails validation and includes a monologue, the reader removes
-that field and validates the rest again locally. An invalid report still
-fails.
+The reader first decides whether the agent is starting, digging in, stuck,
+waiting or nearly done. The line does not restate the current step.
+
+When a reply's monologue, purpose, recent result, next step or tags fail
+validation, the reader removes only the failed field and validates the rest
+again locally. A failed headline, summary or attention field still rejects
+the whole report.
 
 At the hourly call limit, a deferred receipt can replace a successful read
 within seconds. Keep just the previous line and its original event references

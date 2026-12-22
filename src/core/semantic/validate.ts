@@ -56,6 +56,10 @@ const FAILURE_LANGUAGE =
   /\b(?:errors?|failed|failures?|denied|timed out|timeout|malfunctioned|crashed)\b/i;
 const NO_FAILURE_LANGUAGE =
   /\bno (?:(?:new|recent|other|recorded|unresolved) )?(?:errors?|failures?)\b/gi;
+// Saying a failure has not been fixed claims no recovery.
+const NO_RECOVERY_LANGUAGE =
+  /\b(?:no|not|without)(?: (?:a|any|been|yet|recorded|logged|shown as|retried or))* (?:recovered|resolved|fixed|successful retry|retry (?:succeeded|passed|worked))\b/gi;
+const DROPPABLE_FIELDS = ["monologue", "purpose", "recent_result", "next_step", "tags"] as const;
 const RECOVERY_LANGUAGE =
   /\b(?:recovered|resolved|fixed|successful retry|retry (?:succeeded|passed|worked)|(?:passed|worked|succeeded) (?:on|after) (?:a |the )?retry)\b/i;
 const DIAGNOSES = Object.values(COMMAND_ERROR_LABELS)
@@ -162,22 +166,27 @@ export function validateSemanticReaderReply(
   input: unknown,
   evidence: SemanticEvidenceV1,
 ): SemanticValidationResult<SemanticModelReplyV2> {
-  const verdict = validateReaderFields(input, evidence);
-  // A bad line of dialogue must not cost the operator a valid incident report.
-  // Revalidate the entire remaining reply locally, without a second reader call.
-  if (
-    !verdict.ok &&
-    input &&
-    typeof input === "object" &&
-    "meaning" in input &&
-    input.meaning &&
-    typeof input.meaning === "object" &&
-    "monologue" in input.meaning
-  ) {
-    const { monologue: _discarded, ...meaning } = input.meaning;
-    return validateReaderFields({ ...input, meaning }, evidence);
+  // One bad optional field must not cost the operator a valid incident report,
+  // or the rest of the report its line of dialogue. Drop only the fields that
+  // failed and revalidate locally, without a second reader call. A failed
+  // attention field still rejects the report: it is the error the operator needs.
+  let reply = input;
+  for (;;) {
+    const verdict = validateReaderFields(reply, evidence);
+    if (verdict.ok || !reply || typeof reply !== "object" || !("meaning" in reply)) return verdict;
+    if (!reply.meaning || typeof reply.meaning !== "object") return verdict;
+    const meaning: Record<string, unknown> = { ...reply.meaning };
+    // A schema failure does not name its field, so only the line is worth a retry.
+    const failed = verdict.issues.includes("schema:reader_reply")
+      ? ["monologue"]
+      : DROPPABLE_FIELDS.filter((name) =>
+          verdict.issues.some((issue) => issue.startsWith(`${name}:`)),
+        );
+    const dropped = failed.filter((name) => name in meaning);
+    if (dropped.length === 0) return verdict;
+    for (const name of dropped) delete meaning[name];
+    reply = { ...reply, meaning };
   }
-  return verdict;
 }
 
 function validateReaderFields(
@@ -353,7 +362,9 @@ export function validateSemanticModelReply(
         (value, label) => (label ? value.replaceAll(label, "") : value),
         text,
       );
-      if (RECOVERY_LANGUAGE.test(prose) && !citesRetry) {
+      const claims = (value: string) =>
+        recovered ? value : value.replace(NO_RECOVERY_LANGUAGE, "");
+      if (RECOVERY_LANGUAGE.test(claims(prose)) && !citesRetry) {
         issues.push(`${name}:unsupported_recovery_language`);
       }
       if (
@@ -362,7 +373,7 @@ export function validateSemanticModelReply(
       ) {
         issues.push(`${name}:unsupported_blocker_language`);
       }
-      if (COMPLETION_LANGUAGE.test(text) && !citesResult) {
+      if (COMPLETION_LANGUAGE.test(claims(text)) && !citesResult) {
         issues.push(`${name}:unsupported_completion_language`);
       }
     }

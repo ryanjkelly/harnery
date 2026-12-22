@@ -369,6 +369,13 @@ describe("semantic read-model contract", () => {
       expect(validateSemanticReaderReply({ ...invalid, meaning }, source).ok).toBe(false);
     }
     wire.meaning.recent_result.evidence_event_ids = [1];
+    const { recent_result: _dropped, ...rest } = reply().meaning;
+    expect(validateSemanticReaderReply(wire, source)).toEqual({
+      ok: true,
+      value: { ...reply(), meaning: rest },
+    });
+    wire.meaning.summary.value = "The work is finished.";
+    wire.meaning.summary.evidence_event_ids = [1];
     const unsupported = validateSemanticReaderReply(wire, source);
     expect(unsupported.ok).toBe(false);
     if (!unsupported.ok)
@@ -403,8 +410,39 @@ describe("semantic read-model contract", () => {
       wire.meaning.monologue = { ...monologue, ...invalid };
       expect(validateSemanticReaderReply(wire, source)).toEqual({ ok: true, value: reply() });
     }
+    wire.meaning.monologue = monologue;
+    wire.meaning.recent_result.evidence_event_ids = [1];
+    expect(validateSemanticReaderReply(wire, source)).toMatchObject({
+      ok: true,
+      value: { meaning: { monologue: { value: monologue.value } } },
+    });
     wire.meaning.summary.evidence_event_ids = [];
     expect(validateSemanticReaderReply(wire, source).ok).toBe(false);
+  });
+
+  test("accepts that a failure is not fixed, never that it is", () => {
+    const candidate = reply();
+    const check = (value: string) => {
+      candidate.meaning.summary = {
+        ...candidate.meaning.summary,
+        value: `${diagnosis}${value}`,
+        evidence_event_ids: [FAILURE],
+      };
+      return validateSemanticModelReply(candidate, incidentSource()).ok;
+    };
+    for (const line of [
+      "; no successful retry recorded.",
+      " has not been resolved.",
+      ", not recovered.",
+      ", but no retry succeeded.",
+    ])
+      expect(check(line)).toBe(true);
+    for (const line of [
+      " was resolved.",
+      "; a successful retry was recorded.",
+      ", not slow and now fixed.",
+    ])
+      expect(check(line)).toBe(false);
   });
 
   function dialogueCue(source: SemanticEvidenceV1) {
@@ -418,15 +456,14 @@ describe("semantic read-model contract", () => {
     source.work_steps = [{ value: "Check missing columns in the export", event_id: EVENT_TWO }];
     const prompt = buildSemanticPrompt(source).prompt;
     expect(prompt).toContain("one imagined thought");
-    expect(prompt).toContain(
-      "In monologue only, let the wording hint at how the moment might feel",
-    );
+    expect(prompt).toContain("Only monologue may show feeling.");
+    expect(prompt).toContain("First decide what kind of moment this is");
     expect(prompt).not.toMatch(
       /ask the specific question|question_event_ids|Otherwise use a statement/,
     );
     expect(prompt).not.toMatch(/questions are rare|fictional\s+dialogue/i);
-    expect(prompt).toContain("recognizable without the task title");
-    expect(prompt).toContain("Use five to ten words that sound natural aloud.");
+    expect(prompt).toContain("do not restate the step");
+    expect(prompt).toContain("Use five to ten words.");
     expect(prompt).not.toMatch(/Do not open with|Avoid need, needs|Skip progress reports/);
     expect(prompt).not.toMatch(/first-person self-talk|standalone status update/i);
     expect(prompt).not.toMatch(/examples of tone|stubborn comma|monologue_style/i);
