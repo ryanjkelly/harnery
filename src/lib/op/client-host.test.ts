@@ -179,11 +179,16 @@ describe.if(posix)("createOpClient against a fake op", () => {
       fields: [{ id: "f1", label: "gemini_api_key", type: "STRING", value: "same-secret" }],
     });
     const op = client();
-    const moved = await op.setField({ item: "Dev AI", vault: "Dev" }, "gemini_api_key", "same-secret", {
-      section: "GEMINI",
-      create: true,
-      type: "concealed",
-    });
+    const moved = await op.setField(
+      { item: "Dev AI", vault: "Dev" },
+      "gemini_api_key",
+      "same-secret",
+      {
+        section: "GEMINI",
+        create: true,
+        type: "concealed",
+      },
+    );
     expect(moved).toMatchObject({
       created: false,
       changed: true,

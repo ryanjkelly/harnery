@@ -9,9 +9,9 @@
  */
 
 import { coordEnv } from "../../lib/env.ts";
+import { parseAgentTitle } from "../agents/session-title/policy.ts";
 import { stripJsonComments } from "../config.ts";
 import { stableDigest } from "../storage/durable-record.ts";
-import { parseAgentTitle } from "../agents/session-title/policy.ts";
 import {
   isScheduleIsoInstant,
   type ScheduleAgentAccess,
@@ -744,7 +744,10 @@ export function resolveScheduleRunResult(
  * fix-logs run's `STATUS: ok` into attention.
  */
 export function parseScheduleStatusLine(text: string): "ok" | "attention" | "missing" {
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
   let start = 0;
   if (lines[0] === "```" && lines[2] === "```" && parseAgentTitle(lines[1]) !== null) start = 3;
   else if (lines[0] !== undefined && parseAgentTitle(lines[0]) !== null) start = 1;
