@@ -338,7 +338,13 @@ export function registerArtifactsCommand(
             });
           }
         }
-        emit.text(renderArtifactDeliveryCard(repoRoot, ref, manifest).markdown);
+        const card = renderArtifactDeliveryCard(repoRoot, ref, manifest);
+        emit.text(card.markdown);
+        for (const warning of card.warnings) {
+          process.stderr.write(
+            `WARN: This link will not open on the operator's phone. ${warning}\n`,
+          );
+        }
       });
     });
 

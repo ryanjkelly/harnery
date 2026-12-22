@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
@@ -138,6 +138,80 @@ describe("artifact delivery cards", () => {
       for (const destination of card.markdown.matchAll(/\]\(([^)]*)\)/g)) {
         expect(destination[1]).not.toContain("(");
       }
+    } finally {
+      removeDir(repoRoot);
+    }
+  });
+
+  test("links an HTML page to the origin that renders it, never to the source viewer", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "harnery-delivery-card-html-"));
+    Bun.spawnSync(["git", "init", "-q"], { cwd: repoRoot });
+    try {
+      const created = createArtifact(repoRoot, {
+        slug: "page-card",
+        purpose: "Exercise page links",
+        retentionDays: 3,
+        id: "page-card-id",
+      });
+      mkdirSync(join(created.path, "review"));
+      writeFileSync(join(created.path, "review", "index.html"), "<p>Page</p>");
+      writeFileSync(join(created.path, "clip.mp4"), "video");
+      const manifest = writeArtifactDeliveryManifest(repoRoot, created.manifest.artifact_id, {
+        title: "Page",
+        items: [
+          { kind: "path", label: "Review page", path: "review/index.html" },
+          { kind: "path", label: "Clip", path: "clip.mp4" },
+        ],
+      });
+      const render = (mobile: boolean) =>
+        renderArtifactDeliveryCard(repoRoot, created.manifest.artifact_id, manifest, {
+          platform: "linux",
+          webPort: 5100,
+          mobile,
+        });
+      const folder = created.path.slice(realpathSync(repoRoot).length);
+
+      const office = render(false);
+      expect(office.markdown).toContain(
+        `[Review page](http://harnery-files.localhost:5100${folder}/review/index.html)`,
+      );
+      expect(office.markdown).toContain("[Clip](http://localhost:5100/files?path=");
+      expect(office.warnings).toEqual([]);
+
+      // No tunnel yet: the operator's phone cannot open any of the three links.
+      expect(render(true).warnings).toHaveLength(3);
+
+      const tunnelDir = join(repoRoot, ".cache", "tunnel");
+      mkdirSync(tunnelDir, { recursive: true });
+      const tunnel = (name: string, vhost: string, allow_paths: string[]) =>
+        writeFileSync(
+          join(tunnelDir, `state-${name}.json`),
+          JSON.stringify({
+            name,
+            provider: "cloudflare",
+            url: `https://${name}.example`,
+            gate_pid: process.pid,
+            cloudflared_pid: process.pid,
+            started_at: "2026-09-06T13:00:00.000Z",
+            target: "127.0.0.1:5100",
+            vhost,
+            gate_port: 9001,
+            allow_paths,
+          }),
+        );
+      tunnel("page", "harnery-files.localhost", [`${folder}/review`]);
+      tunnel("viewer", "localhost:5100", ["/files", "/api/file", "/_next"]);
+
+      const phone = render(true);
+      expect(phone.markdown).toContain(
+        `[Review page](https://page.example${folder}/review/index.html)`,
+      );
+      expect(phone.markdown).toContain("[Clip](https://viewer.example/files?path=");
+      expect(phone.warnings).toHaveLength(1);
+      expect(phone.warnings[0]).toContain("/browse");
+
+      // Leftover tunnels do not change an office operator's links.
+      expect(render(false).markdown).toBe(office.markdown);
     } finally {
       removeDir(repoRoot);
     }

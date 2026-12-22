@@ -11,8 +11,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { encodeLinkSafeComponent } from "../../lib/local-file-url.ts";
-import { findLiveTunnelForOrigin, tunnelServesPaths } from "../../lib/tunnel/state.ts";
+import {
+  encodeLinkSafeComponent,
+  isHtmlPath,
+  type LocalFileUrl,
+  localFilesOriginUrl,
+  localFileViewerUrl,
+} from "../../lib/local-file-url.ts";
+import { readPresence } from "../../lib/presence.ts";
+import { TunnelLinkError, tunnelFileUrl } from "../../lib/tunnel/file-url.ts";
+import { findLiveTunnelForOrigin, listStates, tunnelServesPaths } from "../../lib/tunnel/state.ts";
 import { resolveWebPort } from "../config.ts";
 import { stateFileMode } from "../storage/modes.ts";
 import { ARTIFACT_MANIFEST } from "./constants.ts";
@@ -48,6 +56,8 @@ export interface ArtifactDeliveryCard {
   markdown: string;
   auto_items: number;
   omitted_auto_items: number;
+  /** One line per link a remote operator cannot open, with the command that fixes it. */
+  warnings: string[];
 }
 
 interface DisplayEnvironment {
@@ -55,6 +65,18 @@ interface DisplayEnvironment {
   wslDistroName?: string;
   webPort?: number;
   tunnelUrl?: string | null;
+  /** The operator is away from this machine. Defaults to the recorded presence. */
+  mobile?: boolean;
+}
+
+interface LinkContext {
+  repoRoot: string;
+  /** Dashboard base URL: a tunnel that serves every card route, or localhost. */
+  base: string;
+  webPort: number;
+  remote: boolean;
+  mobile: boolean;
+  warnings: string[];
 }
 
 export function writeArtifactDeliveryManifest(
@@ -122,7 +144,7 @@ export function renderArtifactDeliveryCard(
 ): ArtifactDeliveryCard {
   const artifactPath = managedArtifactPath(repoRoot, ref);
   const valid = validateManifest(artifactPath, manifest);
-  const linkBase = deliveryLinkBase(repoRoot, environment);
+  const linkContext = deliveryLinkContext(repoRoot, environment);
   const rows: Array<{ label: string; target: string; href: string; icon: string }> = [];
 
   for (const item of valid.items.filter((candidate) => candidate.kind === "url")) {
@@ -132,7 +154,7 @@ export function renderArtifactDeliveryCard(
   rows.push({
     label: "Artifact folder",
     target: displayPath(artifactPath, environment),
-    href: artifactBrowserUrl(repoRoot, artifactPath, linkBase, true),
+    href: artifactBrowserUrl(linkContext, artifactPath, true),
     icon: "📁",
   });
 
@@ -141,7 +163,7 @@ export function renderArtifactDeliveryCard(
     rows.push({
       label: item.label,
       target: displayPath(absolute, environment),
-      href: artifactBrowserUrl(repoRoot, absolute, linkBase, lstatSync(absolute).isDirectory()),
+      href: artifactBrowserUrl(linkContext, absolute, lstatSync(absolute).isDirectory()),
       icon: iconForPath(absolute),
     });
   }
@@ -152,7 +174,7 @@ export function renderArtifactDeliveryCard(
     rows.push({
       label: item.name,
       target: displayPath(item.path, environment),
-      href: artifactBrowserUrl(repoRoot, item.path, linkBase, item.directory),
+      href: artifactBrowserUrl(linkContext, item.path, item.directory),
       icon: iconForPath(item.path),
     });
   }
@@ -172,6 +194,7 @@ export function renderArtifactDeliveryCard(
     markdown: `### ${escapeMarkdown(valid.title)}\n\n${links}\n\n\`\`\`text\n${plain}\n\`\`\``,
     auto_items: autoItems.length,
     omitted_auto_items: omittedAutoItems,
+    warnings: linkContext.warnings,
   };
 }
 
@@ -328,14 +351,12 @@ function displayPath(path: string, environment: DisplayEnvironment): string {
   return resolve(path);
 }
 
-function deliveryLinkBase(repoRoot: string, environment: DisplayEnvironment): string {
+function deliveryLinkContext(repoRoot: string, environment: DisplayEnvironment): LinkContext {
   const webPort = environment.webPort ?? resolveWebPort(undefined, repoRoot);
-  // Every href below is a dashboard route, so only a tunnel that serves the
-  // dashboard's own origin will answer them. A tunnel sharing this upstream
-  // port under another Host serves a different site and would 400 on /browse
-  // and /files, so fall back to the local URL rather than publish that host.
-  // The same holds for a dashboard tunnel whose path scope leaves out either
-  // route: its gate would refuse every link on the card.
+  // Only a tunnel that serves the dashboard's own origin answers /browse and
+  // /files. A tunnel sharing this upstream port under another Host serves a
+  // different site and would 400 there, and one whose path scope leaves out
+  // either route would refuse some links, so neither can be the shared base.
   const tunnel =
     environment.tunnelUrl === undefined
       ? findLiveTunnelForOrigin(webPort, `localhost:${webPort}`, repoRoot)
@@ -345,21 +366,48 @@ function deliveryLinkBase(repoRoot: string, environment: DisplayEnvironment): st
       ? tunnel && tunnelServesPaths(tunnel, ["/browse", "/files"])
         ? tunnel.url
         : undefined
-      : environment.tunnelUrl;
-  return (tunnelUrl ?? `http://localhost:${webPort}`).replace(/\/+$/, "");
+      : (environment.tunnelUrl ?? undefined);
+  const mobile = environment.mobile ?? readPresence().state === "mobile";
+  return {
+    repoRoot,
+    base: (tunnelUrl ?? `http://localhost:${webPort}`).replace(/\/+$/, ""),
+    webPort,
+    remote: mobile || tunnelUrl !== undefined,
+    mobile,
+    warnings: [],
+  };
 }
 
-function artifactBrowserUrl(
-  repoRoot: string,
-  target: string,
-  base: string,
-  directory: boolean,
-): string {
+/**
+ * Link a card entry to something that opens as intended. Folders use the
+ * dashboard browser and ordinary files its viewer, but the viewer shows HTML as
+ * source, so a page links to the files origin that renders it. For a remote
+ * operator each file also looks for a tunnel that covers it on its own.
+ */
+function artifactBrowserUrl(context: LinkContext, target: string, directory: boolean): string {
+  const { base, repoRoot, warnings, webPort } = context;
   const relPath = relative(realpathSync(repoRoot), realpathSync(target)).split(sep).join("/");
-  const query = directory
-    ? `dir=${encodeLinkSafeComponent(relPath)}`
-    : `path=${encodeLinkSafeComponent(relPath)}`;
-  return `${base}/${directory ? "browse" : "files"}?${query}`;
+  const onTunnel = !base.startsWith("http://localhost:");
+  if (directory) {
+    if (context.mobile && !onTunnel) {
+      warnings.push(`${relPath}: no live tunnel serves the dashboard folder browser (/browse)`);
+    }
+    return `${base}/browse?dir=${encodeLinkSafeComponent(relPath)}`;
+  }
+
+  const html = isHtmlPath(relPath);
+  if (onTunnel && !html) return `${base}/files?path=${encodeLinkSafeComponent(relPath)}`;
+  const local: LocalFileUrl = html
+    ? { url: localFilesOriginUrl(relPath, webPort), relPath, mode: "raw" }
+    : { url: localFileViewerUrl(relPath, webPort), relPath, mode: "viewer" };
+  if (!context.remote) return local.url;
+  try {
+    return tunnelFileUrl(local, webPort, listStates(repoRoot));
+  } catch (error) {
+    if (!(error instanceof TunnelLinkError)) throw error;
+    warnings.push(`${error.message}. ${error.hint}`);
+    return local.url;
+  }
 }
 
 /**
