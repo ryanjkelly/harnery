@@ -18,7 +18,8 @@ jobs:
   release:
     name: Publish via changesets
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Up to 20 minutes waiting for CI, then up to 15 for npm to serve the new version.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
         with:
