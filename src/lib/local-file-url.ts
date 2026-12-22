@@ -44,17 +44,3 @@ export function localFileViewerUrl(
 ): string {
   return `http://localhost:${port}/files?path=${encodeLinkSafeComponent(relPath)}`;
 }
-
-export type LocalFileUrlMode = "auto" | "raw" | "viewer";
-
-export interface LocalFileUrl {
-  url: string;
-  relPath: string;
-  mode: Exclude<LocalFileUrlMode, "auto">;
-}
-
-/** HTML renders only on the isolated files origin; the viewer shows its source. */
-export function isHtmlPath(relPath: string): boolean {
-  const lower = relPath.toLowerCase();
-  return lower.endsWith(".html") || lower.endsWith(".htm");
-}

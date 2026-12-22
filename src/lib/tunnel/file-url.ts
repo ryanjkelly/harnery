@@ -1,9 +1,4 @@
-import {
-  encodedRepoPath,
-  encodeLinkSafeComponent,
-  FILES_ORIGIN_HOST,
-  type LocalFileUrl,
-} from "../local-file-url.ts";
+import { encodedRepoPath, encodeLinkSafeComponent, FILES_ORIGIN_HOST } from "../local-file-url.ts";
 import { isPathAllowed } from "./path-scope.ts";
 import {
   isTunnelStateLive,
@@ -11,6 +6,20 @@ import {
   type TunnelState,
   tunnelTargetPort,
 } from "./state.ts";
+
+export type LocalFileUrlMode = "auto" | "raw" | "viewer";
+
+export interface LocalFileUrl {
+  url: string;
+  relPath: string;
+  mode: Exclude<LocalFileUrlMode, "auto">;
+}
+
+/** HTML renders only on the isolated files origin; the viewer shows its source. */
+export function isHtmlPath(relPath: string): boolean {
+  const lower = relPath.toLowerCase();
+  return lower.endsWith(".html") || lower.endsWith(".htm");
+}
 
 export class TunnelLinkError extends Error {
   constructor(

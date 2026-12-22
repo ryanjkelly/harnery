@@ -5,15 +5,15 @@ import type { EmitContext, HarneryProgramContext } from "../commander.ts";
 import { resolveCoordRoot } from "../core/agents/coord-client.ts";
 import { DEFAULT_WEB_PORT, resolveWebPort } from "../core/config.ts";
 import { coordRootId, localCoordRootIdUrl } from "../lib/coord-root-id.ts";
+import { localFilesOriginUrl, localFileViewerUrl } from "../lib/local-file-url.ts";
+import { readPresence } from "../lib/presence.ts";
 import {
   isHtmlPath,
   type LocalFileUrl,
   type LocalFileUrlMode,
-  localFilesOriginUrl,
-  localFileViewerUrl,
-} from "../lib/local-file-url.ts";
-import { readPresence } from "../lib/presence.ts";
-import { TunnelLinkError, tunnelFileUrl } from "../lib/tunnel/file-url.ts";
+  TunnelLinkError,
+  tunnelFileUrl,
+} from "../lib/tunnel/file-url.ts";
 import { listStates } from "../lib/tunnel/state.ts";
 import {
   ensureViewerStarted,
@@ -22,8 +22,8 @@ import {
   ViewerStartError,
 } from "./files-start.ts";
 
-export type { LocalFileUrl, LocalFileUrlMode } from "../lib/local-file-url.ts";
 export { FILES_ORIGIN_HOST } from "../lib/local-file-url.ts";
+export type { LocalFileUrl, LocalFileUrlMode } from "../lib/tunnel/file-url.ts";
 export { TunnelLinkError, tunnelFileUrl } from "../lib/tunnel/file-url.ts";
 
 export interface LocalFileUrlOptions {

@@ -13,13 +13,16 @@ import {
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
   encodeLinkSafeComponent,
-  isHtmlPath,
-  type LocalFileUrl,
   localFilesOriginUrl,
   localFileViewerUrl,
 } from "../../lib/local-file-url.ts";
 import { readPresence } from "../../lib/presence.ts";
-import { TunnelLinkError, tunnelFileUrl } from "../../lib/tunnel/file-url.ts";
+import {
+  isHtmlPath,
+  type LocalFileUrl,
+  TunnelLinkError,
+  tunnelFileUrl,
+} from "../../lib/tunnel/file-url.ts";
 import { findLiveTunnelForOrigin, listStates, tunnelServesPaths } from "../../lib/tunnel/state.ts";
 import { resolveWebPort } from "../config.ts";
 import { stateFileMode } from "../storage/modes.ts";
