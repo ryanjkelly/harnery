@@ -293,6 +293,7 @@ describe("UsageBoard — usage-limit hits", () => {
     expect(explanationHtml).toContain(`dateTime="${evenPaceIso(hot, NOW)}"`);
     expect(explanationHtml).toContain("Even pace catches up");
     expect(explanationHtml).toContain("runs out around");
+    expect(explanationHtml).toContain("Burn rate: 20%/hr (recent)");
 
     const resetHtml = renderToStaticMarkup(
       createElement(ResetTimestamp, { resetsAt: hot.resetsAt!, now: NOW }),

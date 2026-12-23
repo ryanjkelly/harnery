@@ -9,6 +9,8 @@ import { FormattedDateTime } from "@/components/FormattedDateTime";
 import { Section } from "@/components/layout/Section";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip } from "@/components/ui/tooltip";
+import { AccountActiveAgents } from "@/components/usage/AccountActiveAgents";
+import { InteractiveSparkline } from "@/components/usage/InteractiveSparkline";
 import { cn } from "@/lib/cn";
 import type {
   AccountUsage,
@@ -18,6 +20,8 @@ import type {
   UsageSource,
 } from "@/lib/devtools-reader";
 import { TONE, type Tone } from "@/lib/tone";
+import type { ActiveAccountAgent } from "@/lib/usage-active-agents";
+import { effectiveRatePerHour, formatBurnRate } from "@/lib/usage-burn-rate";
 
 export const TOOL_LABELS: Record<ToolStatus["tool"], string> = {
   "claude-code": "Claude Code",
@@ -542,11 +546,14 @@ export function UsageBoard({
   tools,
   now,
   limitHits = [],
+  activeAgentsByAccount = {},
 }: {
   tools: ToolStatus[];
   now: number;
   /** Active usage-limit hits from the shared record. */
   limitHits?: readonly LimitHit[];
+  /** Live agents attributed per `${tool}:${account.id}` key. */
+  activeAgentsByAccount?: Record<string, ActiveAccountAgent[]>;
 }) {
   const rows = tools.flatMap((t) => t.accounts.map((a) => ({ tool: t.tool, account: a })));
   if (!rows.length) return null;
@@ -569,16 +576,20 @@ export function UsageBoard({
           <div>Weekly · monthly</div>
           <div className="col-span-2">Other limits</div>
         </div>
-        {rows.map(({ tool, account }) => (
-          <UsageRow
-            key={`${tool}:${account.id}`}
-            tool={tool}
-            account={account}
-            now={now}
-            pick={picks.get(`${tool}:${account.id}`) ?? null}
-            limitHits={accountLimitHits(tool, account, limitHits)}
-          />
-        ))}
+        {rows.map(({ tool, account }) => {
+          const rowKey = `${tool}:${account.id}`;
+          return (
+            <UsageRow
+              key={rowKey}
+              tool={tool}
+              account={account}
+              now={now}
+              pick={picks.get(rowKey) ?? null}
+              limitHits={accountLimitHits(tool, account, limitHits)}
+              activeAgents={activeAgentsByAccount[rowKey]}
+            />
+          );
+        })}
       </div>
     </Section>
   );
@@ -590,6 +601,7 @@ export function UsageRow({
   now,
   pick,
   limitHits = [],
+  activeAgents,
 }: {
   tool: ToolStatus["tool"];
   account: AccountUsage;
@@ -597,6 +609,8 @@ export function UsageRow({
   pick: UseNextPick | null;
   /** Active usage-limit hits for this account. */
   limitHits?: readonly LimitHit[];
+  /** Live agents attributed to this account. */
+  activeAgents?: readonly ActiveAccountAgent[];
 }) {
   const meters = accountMeters(a);
   const known = meters.filter((m) => m.left != null);
@@ -606,6 +620,7 @@ export function UsageRow({
   const source = a.source ? SOURCE_LABELS[a.source] : null;
   const bySlot = new Map(meters.map((m) => [m.slot, m] as const));
   const signedOut = !a.loggedIn && !known.length;
+  const accountLabel = a.email ?? a.id.replace(/^[^:]+:/, "");
   return (
     <div
       className={cn(
@@ -632,8 +647,8 @@ export function UsageRow({
               </Badge>
             ) : null}
           </div>
-          <div className="truncate font-medium">{a.email ?? a.id.replace(/^[^:]+:/, "")}</div>
-          <AccountChips tool={tool} account={a} />
+          <div className="truncate font-medium">{accountLabel}</div>
+          <AccountChips tool={tool} account={a} activeAgents={activeAgents} />
           {limitHits.length ? (
             <div className="mt-1 flex flex-wrap gap-1">
               {limitHits.map((h) => {
@@ -684,7 +699,7 @@ export function UsageRow({
       {([0, 1, 2, 3] as const).map((slot) => {
         const m = bySlot.get(slot);
         return m ? (
-          <LeftMeter key={slot} meter={m} now={now} />
+          <LeftMeter key={slot} meter={m} now={now} accountLabel={accountLabel} />
         ) : (
           <div key={slot} className="hidden md:block" aria-hidden />
         );
@@ -811,6 +826,7 @@ export function PaceTag({
         : "text-muted-foreground";
   const gapTone = onPace || gap == null ? TONE.neutral.text : over ? overTone : TONE.act.text;
   const runOutAt = runOutIso(pace, now);
+  const burnRate = effectiveRatePerHour(m, now);
   const gapEl = gapText ? (
     <Tooltip
       side="top"
@@ -831,6 +847,11 @@ export function PaceTag({
               {"Runs out around "}
               <FormattedDateTime iso={runOutAt} />
             </div>
+            {burnRate ? (
+              <div className="opacity-80 tabular-nums">
+                {`Burn rate: ${formatBurnRate(burnRate.ratePerHour, m.durationMs)} (${burnRate.basis})`}
+              </div>
+            ) : null}
             <div className="opacity-80">
               {`At this rate, ~${humanizeDuration(pace.runOutMs)} left before it resets. ${paceBasis(pace)}`}
             </div>
@@ -913,11 +934,17 @@ export function PaceExplanation({
   const points = gap != null && m.durationMs ? Math.round((100 * gap) / m.durationMs) : null;
   const evenAt = evenPaceIso(m, now);
   const runOutAt = runOutIso(pace, now);
+  const burnRate = effectiveRatePerHour(m, now);
   return (
     <div className="space-y-0.5">
       <div>
         {m.left != null ? `${m.left}% of the ${m.label.toLowerCase()} limit left` : "unknown"}
       </div>
+      {burnRate ? (
+        <div className="opacity-80 tabular-nums">
+          {`Burn rate: ${formatBurnRate(burnRate.ratePerHour, m.durationMs)} (${burnRate.basis})`}
+        </div>
+      ) : null}
       {expected != null ? (
         <div className="opacity-80">
           {`An even pace would leave ${Math.round(expected)}% now (the thin mark)`}
@@ -960,57 +987,88 @@ export function PaceExplanation({
   );
 }
 
-export function LeftMeter({ meter: m, now }: { meter: Meter; now: number }) {
+export function LeftMeter({
+  meter: m,
+  now,
+  accountLabel = "",
+}: {
+  meter: Meter;
+  now: number;
+  accountLabel?: string;
+}) {
+  const gap = paceGap(m, now);
   const pace = paceOf(m, now);
   const risk = riskOf(m, now);
   const hue = risk ? SEVERITY_HUE[risk.severity] : null;
   const ticks = m.resetsAt ? timeTicks(m.durationMs) : [];
   const unused = unusedAtReset(m, pace, now);
+  const runOutAt = runOutIso(pace, now);
+  const explanation = <PaceExplanation meter={m} now={now} gap={gap} pace={pace} unused={unused} />;
   return (
     <div className="w-full" style={hueVar(hue)}>
-      <Tooltip
-        side="top"
-        triggerClassName="block w-full"
-        content={
-          <PaceExplanation meter={m} now={now} gap={paceGap(m, now)} pace={pace} unused={unused} />
-        }
-      >
-        <div className="w-full cursor-help">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="flex min-w-0 items-baseline gap-1.5">
-              <span className="truncate text-muted-foreground">{m.label}</span>
-              {risk && SEVERITY_RANK[risk.severity] >= SEVERITY_RANK.warning ? (
-                <SeverityLabel severity={risk.severity} />
-              ) : null}
-            </span>
-            <span className="flex shrink-0 items-center gap-1.5">
-              {m.recent ? <Sparkline points={m.recent.points} /> : null}
-              <span className={cn("font-semibold tabular-nums", m.left != null ? HUE_TEXT : "")}>
-                {m.left != null ? `${m.left}%` : "?"}
-              </span>
-            </span>
-          </div>
-          <div className="relative mt-1.5 h-2 w-full rounded-full bg-muted">
-            <div
-              className={cn("h-full rounded-full", m.left != null ? HUE_BG : TONE.neutral.dot)}
-              style={{ width: `${m.left ?? 0}%` }}
-            />
-            {ticks.map((p) => (
-              <div
-                key={p}
-                className="absolute inset-y-0 w-px bg-background/70"
-                style={{ left: `${p}%` }}
-                aria-hidden
-              />
-            ))}
-            {paceGap(m, now) != null && pace?.expectedLeft != null ? (
-              <div
-                className="absolute -top-1 h-4 w-0.5 -translate-x-1/2 rounded-full bg-foreground/80"
-                style={{ left: `${pace.expectedLeft}%` }}
-                aria-hidden
-              />
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <Tooltip
+          side="top"
+          triggerClassName="flex min-w-0 flex-1 items-baseline gap-1.5"
+          content={explanation}
+        >
+          <span className="flex min-w-0 cursor-help items-baseline gap-1.5">
+            <span className="truncate text-muted-foreground">{m.label}</span>
+            {risk && SEVERITY_RANK[risk.severity] >= SEVERITY_RANK.warning ? (
+              <SeverityLabel severity={risk.severity} />
             ) : null}
-          </div>
+          </span>
+        </Tooltip>
+        <span className="flex shrink-0 items-center gap-1.5">
+          {m.recent ? (
+            <InteractiveSparkline
+              accountLabel={accountLabel}
+              meterLabel={m.label}
+              left={m.left}
+              resetsAt={m.resetsAt}
+              durationMs={m.durationMs}
+              points={m.recent.points}
+              ratePerHour={m.recent.ratePerHour}
+              lookbackMs={m.recent.lookbackMs}
+              now={now}
+              hue={hue}
+              runOutAt={runOutAt}
+              unusedPct={unused != null && unused >= UNUSED_CALLOUT ? unused : null}
+            />
+          ) : null}
+          <Tooltip side="top" triggerClassName="inline-flex" content={explanation}>
+            <span
+              className={cn(
+                "cursor-help font-semibold tabular-nums",
+                m.left != null ? HUE_TEXT : "",
+              )}
+            >
+              {m.left != null ? `${m.left}%` : "?"}
+            </span>
+          </Tooltip>
+        </span>
+      </div>
+      <Tooltip side="top" triggerClassName="block w-full" content={explanation}>
+        <div className="relative mt-1.5 h-2 w-full cursor-help rounded-full bg-muted">
+          <div
+            className={cn("h-full rounded-full", m.left != null ? HUE_BG : TONE.neutral.dot)}
+            style={{ width: `${m.left ?? 0}%` }}
+          />
+          {ticks.map((p) => (
+            <div
+              key={p}
+              className="absolute inset-y-0 w-px bg-background/70"
+              style={{ left: `${p}%` }}
+              aria-hidden
+            />
+          ))}
+          {gap != null && pace?.expectedLeft != null ? (
+            <div
+              className="absolute -top-1 h-4 w-0.5 -translate-x-1/2 rounded-full bg-foreground/80"
+              style={{ left: `${pace.expectedLeft}%` }}
+              aria-hidden
+            />
+          ) : null}
         </div>
       </Tooltip>
       <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-[11px] text-muted-foreground">
@@ -1094,13 +1152,15 @@ export function groupResets(resets: ResetGrant[]) {
     .filter((g) => g.count > 0);
 }
 
-/** Resets, credits and extra-usage spend under the account's email on the board. */
+/** Resets, credits, active sessions and extra-usage spend under the account's email on the board. */
 export function AccountChips({
   tool,
   account: a,
+  activeAgents,
 }: {
   tool: ToolStatus["tool"];
   account: AccountUsage;
+  activeAgents?: readonly ActiveAccountAgent[];
 }) {
   const groups = groupResets(a.resets ?? []);
   const credits =
@@ -1108,9 +1168,10 @@ export function AccountChips({
       ? a.credits
       : null;
   const spend = tool === "claude-code" && a.spend?.limitCents != null ? a.spend : null;
-  if (!groups.length && !credits && !spend) return null;
+  if (!groups.length && !credits && !spend && !activeAgents?.length) return null;
   return (
     <div className="mt-1 flex flex-wrap gap-1">
+      <AccountActiveAgents agents={activeAgents} />
       {groups.map((g) => (
         <Tooltip
           key={g.kind}
