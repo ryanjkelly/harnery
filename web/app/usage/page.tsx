@@ -4,6 +4,7 @@ import { Notice } from "@/components/layout/Notice";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { PageShell } from "@/components/layout/PageShell";
 import { UsageBoard } from "@/components/UsageBoard";
+import { Tooltip } from "@/components/ui/tooltip";
 import { readDevtoolsReport } from "@/lib/devtools-reader";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +28,15 @@ export default async function UsagePage() {
         <>
           <UsageBoard tools={report.tools} now={now} limitHits={limitHits} />
           <p className="mt-5 text-xs text-muted-foreground">
-            as of <FormattedDateTime iso={report.generatedAt} kind="timestamp" />
+            <Tooltip
+              side="top"
+              triggerClassName="inline"
+              content={<FormattedDateTime iso={report.generatedAt} />}
+            >
+              <span className="cursor-help">
+                as of <FormattedDateTime iso={report.generatedAt} kind="timestamp" />
+              </span>
+            </Tooltip>
           </p>
         </>
       ) : null}

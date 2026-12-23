@@ -1,18 +1,26 @@
 import { describe, expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { AccountUsage, ToolStatus } from "@/lib/devtools-reader";
 import {
   accountLimitHits,
   accountMeters,
   DAY,
+  evenPaceIso,
   HOUR,
   humanizeDuration,
+  LimitHitTooltip,
   limitHitLabel,
   type Meter,
   mostAtRisk,
+  PaceExplanation,
+  PaceTag,
   paceGap,
   paceOf,
   pickNextAccounts,
+  ResetTimestamp,
   riskOf,
+  runOutIso,
   timeTicks,
   unusedAtReset,
   windowDuration,
@@ -205,6 +213,22 @@ describe("UsageBoard — time ticks and durations", () => {
     expect(humanizeDuration(3 * DAY)).toBe("3d");
     expect(humanizeDuration(5 * HOUR + 24 * 60_000)).toBe("5h 24m");
   });
+
+  test("runOutIso and evenPaceIso resolve durations to exact instants", () => {
+    const hot = meter(5 * HOUR, 50, 60, {
+      recent: { ratePerHour: 20, lookbackMs: 90 * 60_000, sinceMs: NOW - HOUR, points: [] },
+    });
+    // 40% left at 20%/h -> runs out in 2h
+    expect(runOutIso(paceOf(hot, NOW), NOW)).toBe(new Date(NOW + 2 * HOUR).toISOString());
+    // 10 points behind even pace in a 5h window -> even pace catches up in 30m
+    expect(evenPaceIso(hot, NOW)).toBe(new Date(NOW + 30 * 60_000).toISOString());
+
+    const ahead = meter(7 * DAY, 50, 40);
+    // 10 points ahead of even pace in a 7d window -> even pace was here 16.8h ago
+    expect(evenPaceIso(ahead, NOW)).toBe(new Date(NOW - 16.8 * HOUR).toISOString());
+    expect(runOutIso(paceOf(ahead, NOW), NOW)).toBeNull();
+    expect(evenPaceIso({ ...ahead, resetsAt: null }, NOW)).toBeNull();
+  });
 });
 
 describe("UsageBoard — usage-limit hits", () => {
@@ -253,5 +277,49 @@ describe("UsageBoard — usage-limit hits", () => {
     );
     expect(est.label).toBe("limit hit · Gemini · resets in 20m");
     expect(est.hint).toContain("assumed");
+  });
+
+  test("tooltip content includes formatted datetimes for resets, run-out, even-pace, and limit hits", () => {
+    const hot = meter(5 * HOUR, 50, 60, {
+      recent: { ratePerHour: 20, lookbackMs: 90 * 60_000, sinceMs: NOW - HOUR, points: [] },
+    });
+    const gap = paceGap(hot, NOW);
+    const pace = paceOf(hot, NOW);
+    const explanationHtml = renderToStaticMarkup(
+      createElement(PaceExplanation, { meter: hot, now: NOW, gap, pace, unused: null }),
+    );
+    expect(explanationHtml).toContain(`dateTime="${hot.resetsAt}"`);
+    expect(explanationHtml).toContain(`dateTime="${runOutIso(pace, NOW)}"`);
+    expect(explanationHtml).toContain(`dateTime="${evenPaceIso(hot, NOW)}"`);
+    expect(explanationHtml).toContain("Even pace catches up");
+    expect(explanationHtml).toContain("runs out around");
+
+    const resetHtml = renderToStaticMarkup(
+      createElement(ResetTimestamp, { resetsAt: hot.resetsAt!, now: NOW }),
+    );
+    expect(resetHtml).toContain("cursor-help");
+    expect(resetHtml).toContain("resets in 2h 30m");
+
+    const paceTagHtml = renderToStaticMarkup(createElement(PaceTag, { meter: hot, now: NOW }));
+    expect(paceTagHtml).toContain("30m over pace");
+    expect(paceTagHtml).toContain("out in ~2h");
+    expect(paceTagHtml).toContain("cursor-help");
+
+    const hitHtml = renderToStaticMarkup(
+      createElement(LimitHitTooltip, {
+        hit: {
+          tool: "antigravity",
+          accountId: "antigravity:a",
+          pool: "gemini",
+          hitAt: "2099-01-01T00:50:00.000Z",
+          resetsAt: "2099-01-01T03:00:00.000Z",
+          resetEstimated: false,
+          source: "harn run",
+        },
+        now: Date.parse("2099-01-01T01:00:00.000Z"),
+      }),
+    );
+    expect(hitHtml).toContain('dateTime="2099-01-01T00:50:00.000Z"');
+    expect(hitHtml).toContain('dateTime="2099-01-01T03:00:00.000Z"');
   });
 });

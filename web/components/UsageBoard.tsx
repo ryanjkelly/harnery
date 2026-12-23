@@ -514,6 +514,30 @@ export function limitHitLabel(hit: LimitHit, now: number): { label: string; hint
   };
 }
 
+/** Rich hover tooltip for a limit-hit badge, with formatted hit and reset datetimes. */
+export function LimitHitTooltip({ hit, now }: { hit: LimitHit; now: number }) {
+  const pool = LIMIT_POOL_LABELS[hit.pool];
+  const reset = new Date(limitHitResetMs(hit)).toISOString();
+  const scope = hit.pool === "account" ? "the whole account" : `the ${pool} pool`;
+  return (
+    <div className="space-y-0.5">
+      <div>
+        {`A launch by ${hit.source} hit the usage limit on ${scope} (`}
+        <FormattedDateTime iso={hit.hitAt} />
+        {`, ${relLabel(hit.hitAt, now)}).`}
+      </div>
+      <div className="opacity-80">
+        {hit.resetEstimated
+          ? "The reply named no reset time, so it is assumed to clear "
+          : "Clears "}
+        <FormattedDateTime iso={reset} />
+        {` (${relLabel(reset, now)}).`}
+      </div>
+      {hit.summary ? <div className="opacity-80">{`Reply: ${hit.summary}`}</div> : null}
+    </div>
+  );
+}
+
 export function UsageBoard({
   tools,
   now,
@@ -613,9 +637,13 @@ export function UsageRow({
           {limitHits.length ? (
             <div className="mt-1 flex flex-wrap gap-1">
               {limitHits.map((h) => {
-                const { label, hint } = limitHitLabel(h, now);
+                const { label } = limitHitLabel(h, now);
                 return (
-                  <Badge key={`${h.pool}:${h.hitAt}`} tone="warn" title={hint}>
+                  <Badge
+                    key={`${h.pool}:${h.hitAt}`}
+                    tone="warn"
+                    title={<LimitHitTooltip hit={h} now={now} />}
+                  >
                     {label}
                   </Badge>
                 );
@@ -693,6 +721,55 @@ export function SeverityLabel({ severity, className }: { severity: Severity; cla
   );
 }
 
+/** Projected ISO instant when a limit runs out at the current rate, or null. */
+export function runOutIso(pace: Pace | null, now: number): string | null {
+  if (pace?.runOutMs == null || !Number.isFinite(pace.runOutMs) || pace.runOutMs < 0) return null;
+  return new Date(now + pace.runOutMs).toISOString();
+}
+
+/**
+ * ISO instant when an even pace across the window matches the current remaining
+ * level (`now - paceGap`). In the future when over pace (when an even pace
+ * catches up); in the past when under pace (when an even pace was here).
+ */
+export function evenPaceIso(m: Meter, now: number): string | null {
+  const gap = paceGap(m, now);
+  if (gap == null || !Number.isFinite(gap)) return null;
+  return new Date(now - gap).toISOString();
+}
+
+/**
+ * Relative reset label ("resets in 3h 21m" / "last window 2mo ago") with a
+ * hover tooltip showing the exact formatted reset datetime.
+ */
+export function ResetTimestamp({
+  resetsAt,
+  now,
+  className,
+}: {
+  resetsAt: string;
+  now: number;
+  className?: string;
+}) {
+  const text = resetLabel(resetsAt, now);
+  const ms = Date.parse(resetsAt);
+  if (!Number.isFinite(ms)) return <span className={className}>{text}</span>;
+  return (
+    <Tooltip
+      side="top"
+      triggerClassName="inline"
+      content={
+        <div>
+          {ms >= now ? "Resets " : "Last window ended "}
+          <FormattedDateTime iso={resetsAt} />
+        </div>
+      }
+    >
+      <span className={cn("cursor-help", className)}>{text}</span>
+    </Tooltip>
+  );
+}
+
 /**
  * The pace line under a limit: how far it sits from an even pace in window
  * time, then either when it runs out at the current rate or how much is on
@@ -733,30 +810,83 @@ export function PaceTag({
         ? TONE.warn.text
         : "text-muted-foreground";
   const gapTone = onPace || gap == null ? TONE.neutral.text : over ? overTone : TONE.act.text;
-  const tail =
-    pace?.runOutMs != null ? (
-      <span className={cn(TONE.danger.text, stacked && "block")}>
-        {stacked || !gapText ? "" : " · "}out in ~{humanizeDuration(pace.runOutMs)}
-        {pace.basis === "recent" ? (
-          <span className="font-normal text-muted-foreground"> (recent)</span>
-        ) : null}
-      </span>
-    ) : unused != null && unused >= UNUSED_CALLOUT ? (
-      <span className={cn("font-normal text-muted-foreground", stacked && "block")}>
-        {stacked || !gapText ? "" : " · "}~{unused}% unused at reset
-      </span>
-    ) : null;
-  return (
+  const runOutAt = runOutIso(pace, now);
+  const gapEl = gapText ? (
     <Tooltip
       side="top"
-      triggerClassName="flex"
+      triggerClassName="inline"
       content={<PaceExplanation meter={m} now={now} gap={gap} pace={pace} unused={unused} />}
     >
-      <div className={cn("cursor-help text-[11px] font-medium", className)}>
-        {gapText ? <span className={gapTone}>{gapText}</span> : null}
-        {tail}
-      </div>
+      <span className={cn("cursor-help", gapTone)}>{gapText}</span>
     </Tooltip>
+  ) : null;
+  const tailEl =
+    pace?.runOutMs != null && runOutAt ? (
+      <Tooltip
+        side="top"
+        triggerClassName="inline"
+        content={
+          <div className="space-y-0.5">
+            <div>
+              {"Runs out around "}
+              <FormattedDateTime iso={runOutAt} />
+            </div>
+            <div className="opacity-80">
+              {`At this rate, ~${humanizeDuration(pace.runOutMs)} left before it resets. ${paceBasis(pace)}`}
+            </div>
+            {m.resetsAt ? (
+              <div className="opacity-80">
+                {"Resets "}
+                <FormattedDateTime iso={m.resetsAt} />
+              </div>
+            ) : null}
+          </div>
+        }
+      >
+        <span className={cn("cursor-help", TONE.danger.text)}>
+          {`out in ~${humanizeDuration(pace.runOutMs)}`}
+          {pace.basis === "recent" ? (
+            <span className="font-normal text-muted-foreground"> (recent)</span>
+          ) : null}
+        </span>
+      </Tooltip>
+    ) : unused != null && unused >= UNUSED_CALLOUT ? (
+      <Tooltip
+        side="top"
+        triggerClassName="inline"
+        content={
+          <div className="space-y-0.5">
+            <div>{`About ${unused}% projected unused at reset`}</div>
+            {m.resetsAt ? (
+              <div className="opacity-80">
+                {"Resets "}
+                <FormattedDateTime iso={m.resetsAt} />
+              </div>
+            ) : null}
+            {pace ? <div className="opacity-80">{paceBasis(pace)}</div> : null}
+          </div>
+        }
+      >
+        <span className="cursor-help font-normal text-muted-foreground">
+          {`~${unused}% unused at reset`}
+        </span>
+      </Tooltip>
+    ) : null;
+  if (!gapEl && !tailEl) return null;
+  if (stacked) {
+    return (
+      <div className={cn("text-[11px] font-medium", className)}>
+        {gapEl ? <div>{gapEl}</div> : null}
+        {tailEl ? <div>{tailEl}</div> : null}
+      </div>
+    );
+  }
+  return (
+    <div className={cn("text-[11px] font-medium", className)}>
+      {gapEl}
+      {gapEl && tailEl ? <span className="font-normal text-muted-foreground"> · </span> : null}
+      {tailEl}
+    </div>
   );
 }
 
@@ -781,6 +911,8 @@ export function PaceExplanation({
       ? evenLeft(m, remainingMs)
       : null;
   const points = gap != null && m.durationMs ? Math.round((100 * gap) / m.durationMs) : null;
+  const evenAt = evenPaceIso(m, now);
+  const runOutAt = runOutIso(pace, now);
   return (
     <div className="space-y-0.5">
       <div>
@@ -788,18 +920,30 @@ export function PaceExplanation({
       </div>
       {expected != null ? (
         <div className="opacity-80">
-          An even pace would leave {Math.round(expected)}% now (the thin mark)
-          {points != null && points !== 0 && gap != null
-            ? `, so this is ${Math.abs(points)} points ${points > 0 ? "ahead" : "behind"}: about ${humanizeDuration(Math.abs(gap))} of this window.`
-            : "."}
+          {`An even pace would leave ${Math.round(expected)}% now (the thin mark)`}
+          {points != null && points !== 0 && gap != null ? (
+            <>
+              {`, so this is ${Math.abs(points)} points ${points > 0 ? "ahead" : "behind"}: about ${humanizeDuration(Math.abs(gap))} of this window.`}
+              {evenAt ? (
+                <>
+                  {gap < 0 ? " Even pace catches up " : " Even pace was here "}
+                  <FormattedDateTime iso={evenAt} />.
+                </>
+              ) : null}
+            </>
+          ) : (
+            "."
+          )}
         </div>
       ) : null}
       {risk && risk.severity !== "normal" ? (
         <div className="opacity-80">{riskReason(risk, m)}</div>
       ) : null}
-      {pace?.runOutMs != null ? (
+      {pace?.runOutMs != null && runOutAt ? (
         <div className="opacity-80">
-          {`At this rate it runs out in about ${humanizeDuration(pace.runOutMs)}, before it resets. ${paceBasis(pace)}`}
+          {"At this rate it runs out around "}
+          <FormattedDateTime iso={runOutAt} />
+          {` (in about ${humanizeDuration(pace.runOutMs)}), before it resets. ${paceBasis(pace)}`}
         </div>
       ) : unused != null && unused >= UNUSED_CALLOUT && pace ? (
         <div className="opacity-80">
@@ -808,7 +952,8 @@ export function PaceExplanation({
       ) : null}
       {m.resetsAt ? (
         <div className="opacity-80">
-          resets <FormattedDateTime iso={m.resetsAt} />
+          {Number.isFinite(remainingMs) && remainingMs < 0 ? "Last window ended " : "Resets "}
+          <FormattedDateTime iso={m.resetsAt} />
         </div>
       ) : null}
     </div>
@@ -870,7 +1015,7 @@ export function LeftMeter({ meter: m, now }: { meter: Meter; now: number }) {
       </Tooltip>
       <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-[11px] text-muted-foreground">
         <PaceTag meter={m} now={now} />
-        {m.resetsAt ? <span>{resetLabel(m.resetsAt, now)}</span> : null}
+        {m.resetsAt ? <ResetTimestamp resetsAt={m.resetsAt} now={now} /> : null}
       </div>
     </div>
   );
