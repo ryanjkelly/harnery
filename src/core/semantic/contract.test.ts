@@ -501,7 +501,10 @@ describe("semantic read-model contract", () => {
       /ask the specific question|question_event_ids|Otherwise use a statement/,
     );
     expect(prompt).not.toMatch(/questions are rare|fictional\s+dialogue/i);
-    expect(prompt).toContain("do not restate the step");
+    expect(prompt).toContain("Do not restate the step");
+    expect(prompt).toContain("keep the uncertainty");
+    expect(prompt).toContain("Leave generic errors to the summary");
+    expect(prompt).toContain("If it fits, say what they are doing about it");
     expect(prompt).toContain("Use five to ten words in all.");
     expect(prompt).not.toMatch(/Do not open with|Avoid need, needs|Skip progress reports/);
     expect(prompt).not.toMatch(/first-person self-talk|standalone status update/i);
