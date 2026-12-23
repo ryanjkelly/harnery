@@ -38,6 +38,8 @@ export type SessionStoreMatcher = (
   tool: ToolStatus["tool"],
   nativeSessionId: string,
   account: AccountUsage,
+  /** When true, only run O(1) direct path/index checks (no directory scans). */
+  fastOnly?: boolean,
 ) => boolean;
 
 const SUPPORTED_TOOLS: ReadonlySet<ToolStatus["tool"]> = new Set([
@@ -145,11 +147,23 @@ export function attributeActiveAgents(
     let matchKind: ActiveAccountAgent["matchKind"] = "single-account";
 
     if (nativeId) {
+      // Pass 1: fast O(1) direct checks across every account so an exact match on
+      // a later account never pays for slow fallback directory scans on an earlier one.
       for (const account of toolStatus.accounts) {
-        if (matchSessionStore(tool, nativeId, account)) {
+        if (matchSessionStore(tool, nativeId, account, true)) {
           matchedAccount = account;
           matchKind = "store";
           break;
+        }
+      }
+      // Pass 2: fallback directory scans only when Pass 1 missed every account.
+      if (!matchedAccount) {
+        for (const account of toolStatus.accounts) {
+          if (matchSessionStore(tool, nativeId, account, false)) {
+            matchedAccount = account;
+            matchKind = "store";
+            break;
+          }
         }
       }
     }
@@ -288,7 +302,7 @@ export function createLocalSessionStoreMatcher(rootDir?: string): SessionStoreMa
     return codexTranscripts;
   };
 
-  return (tool, nativeSessionId, account) => {
+  return (tool, nativeSessionId, account, fastOnly = false) => {
     if (!isSafeSessionSegment(nativeSessionId)) return false;
 
     if (tool === "claude-code") {
@@ -301,8 +315,13 @@ export function createLocalSessionStoreMatcher(rootDir?: string): SessionStoreMa
             return true;
           }
         } catch {
-          // Continue to fallback scan.
+          // Continue to next store or fallback scan.
         }
+      }
+      if (fastOnly) return false;
+      for (const store of account.stores) {
+        if (store.kind !== "claude-dir" || !store.path) continue;
+        const projectsDir = path.join(store.path, "projects");
         for (const subdir of listDirCached(claudeProjectSubdirs, projectsDir)) {
           if (subdir === encodedRoot) continue;
           try {
@@ -342,6 +361,7 @@ export function createLocalSessionStoreMatcher(rootDir?: string): SessionStoreMa
           }
         }
       }
+      if (fastOnly) return false;
 
       for (const store of account.stores) {
         if (store.kind !== "codex-home" || !store.path) continue;
