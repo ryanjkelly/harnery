@@ -193,6 +193,8 @@ export interface HookProducerStateV3 {
   adapter: EventAdapterIdV3;
   instance_id: `inst_${string}`;
   session_id: `sid_${string}`;
+  /** Private parent join, stable when rotation replaces both generations. */
+  parent_session_id?: `sid_${string}`;
   generation_id: `gen_${string}`;
   attestation_id: `att_${string}`;
   capability_profile: `cap_${string}`;
@@ -674,6 +676,9 @@ function drainSessionIntakeLocked(
         const recordInput = isOwn ? own.input : inputForIntakeRecord(coordRoot, entry.record);
         try {
           result = processHookSignalLocked(control, recordInput, sessionHash, statePath);
+          // Preserve the parent start and later signals in order while the
+          // child holds its lease to publish its first generation.
+          if (result.state === "busy") return ownResult ?? { state: "spooled" };
           // The originating hook can bridge only a result it receives directly.
           // For another caller's queued start, this drainer owns that step.
           if (
@@ -826,11 +831,35 @@ function processHookSignalLocked(
       applyCommittedEvent(state, pendingEvent);
       state.pending = undefined;
       publishProducerState(input.coordRoot, path, state);
-      if (pendingSource && incomingSource === pendingSource) {
+      // Start and stop share a native source. Replaying an interrupted start
+      // must not consume the stop that triggered the replay.
+      if (
+        pendingSource &&
+        incomingSource === pendingSource &&
+        !(input.signal === "sub-agent-stop" && pendingEvent.event_type === "agent.started")
+      ) {
         recovered = { state: "recorded", event: pendingEvent, durability, recovered: true };
       }
     }
     if (recovered) return recovered;
+
+    // Check under the child's lease. Its first tool can open a turn between
+    // the bridge's session-start and its derived prompt.
+    if (
+      input.delegated_child &&
+      input.signal === "user-prompt-submit" &&
+      (state?.current_turn_id || state?.generation_id !== input.delegated_child.generation_id)
+    ) {
+      return { state: "ignored" };
+    }
+    const parentSession = !state || state.terminal ? nativeParentSession(input) : undefined;
+    if (parentSession && !input.delegated_child) {
+      const delegated = openDelegationForChild(input, rootFingerprintContext, parentSession);
+      if (delegated) input = { ...input, delegated_child: delegated };
+    }
+    const parentHash = parentSession
+      ? normalizeNativeIdV3(rootFingerprintContext, `${input.adapter}.session`, parentSession)
+      : undefined;
 
     if (input.signal === "session-start") {
       if (state && !state.terminal && state.started_event_id) {
@@ -848,6 +877,7 @@ function processHookSignalLocked(
         epochId,
         boundaryEventId as `evt_${string}`,
         genesisId,
+        parentHash ? `sid_${parentHash.slice(4)}` : undefined,
       );
     } else if (!state || state.terminal) {
       // Mid-flight onboarding (ADR 0078): a live session with no producer
@@ -881,6 +911,7 @@ function processHookSignalLocked(
         epochId,
         boundaryEventId as `evt_${string}`,
         genesisId,
+        parentHash ? `sid_${parentHash.slice(4)}` : undefined,
       );
       const cursorPromptBootstrap = isCursorPromptBootstrap(input);
       const onboarding = buildMidFlightSessionStart(input, state, rootId, cursorPromptBootstrap);
@@ -1291,10 +1322,10 @@ function processHookSignalLocked(
         stampSpanTurn(span, derivedRequest, eventInput, state);
       }
     }
-    if (input.signal === "sub-agent-start") {
+    if (input.signal === "sub-agent-start" || input.signal === "sub-agent-stop") {
       if (!sourceId) return { state: "ignored" };
       delegation = state.delegations.find((candidate) => candidate.source_id === sourceId);
-      if (delegation?.open_event_id) {
+      if (input.signal === "sub-agent-start" && delegation?.open_event_id) {
         // SendMessage to a running background agent re-fires SubagentStart.
         // The delegation is already open; a second agent.started is noise.
         writeProducerDiagnosticV3(input.coordRoot, "duplicate_subagent_start_suppressed", {
@@ -1311,25 +1342,25 @@ function processHookSignalLocked(
         return { state: "ignored" };
       }
       if (!delegation) {
-        const opened = openSpanStateV3({
-          span_id: spanIdV3(),
-          parent_span_id: state.current_turn_span?.span_id ?? state.session_span.span_id,
-          boot_id: state.boot_id,
-          clock: eventClock,
-        });
-        delegation = {
+        const reserved = reserveDelegation(input, state, path, fingerprintContext, {
           source_id: sourceId,
-          ...opened,
+          ...openSpanStateV3({
+            span_id: spanIdV3(),
+            parent_span_id: state.current_turn_span?.span_id ?? state.session_span.span_id,
+            boot_id: state.boot_id,
+            clock: eventClock,
+          }),
           delegation_id: delegationIdV3(),
-          child_generation_id: generationIdV3(),
           role: safeRole(input.payload.raw.agent_type),
-        };
-        state.delegations.push(delegation);
+        });
+        if (reserved === "busy" || reserved === "ignored") return { state: reserved };
+        delegation = reserved;
       }
-    } else if (input.signal === "sub-agent-stop") {
-      if (!sourceId) return { state: "ignored" };
-      delegation = state.delegations.find((candidate) => candidate.source_id === sourceId);
-      if (!delegation) return { state: "ignored" };
+      // Rotation drops the parent's spans. An interrupted start can also
+      // leave a committed delegation with no agent.started to close.
+      if (input.signal === "sub-agent-stop" && !delegation.open_event_id) {
+        commitRecoveredAgentStarted(input, state, path, rootId, delegation);
+      }
     }
 
     const waitSpan =
@@ -1385,9 +1416,6 @@ function processHookSignalLocked(
       behavior.tracksExecutionMode &&
       cursorToolChannelSupport !== "unsupported" &&
       state.tool_call_count === 0;
-    if (input.signal === "sub-agent-start" && delegation && !delegation.open_event_id) {
-      commitAgentDelegated(input, state, path, rootId, fingerprintContext, delegation);
-    }
     const toolCallCountScopeMismatch =
       (input.signal === "stop" || input.signal === "stop-failure") &&
       (!state.current_turn_id || state.tool_call_count_turn_id !== state.current_turn_id);
@@ -1695,6 +1723,140 @@ function commitAgentDelegated(
     },
   }) as EventV3;
   commitEventLocked(input, state, path, event);
+}
+
+/** The late `agent.started` for a child whose delegation this epoch never saw open. */
+function commitRecoveredAgentStarted(
+  input: RecordHookSignalV3Input,
+  state: HookProducerStateV3,
+  path: string,
+  rootId: `root_${string}`,
+  delegation: DelegationStateV3,
+): void {
+  const links = {
+    span_id: delegation.span_id,
+    parent_span_id: delegation.parent_span_id ?? state.session_span.span_id,
+    caused_by: state.last_event_id ? [state.last_event_id] : [],
+    delegation_id: delegation.delegation_id,
+    parent_generation_id: state.generation_id,
+  };
+  const event = buildEventV3("agent.started", {
+    producer: producerForDerivedEvent(input, state),
+    scope: scopeForDerivedEvent(input, state, rootId),
+    attestation_id: state.attestation_id,
+    links,
+    provenance: derivedProvenance(input, state, "subagent-start-recovered"),
+    observed_at: signalClock(input).observed_at,
+    monotonic_ns: orderedEventMonotonic(state, input.monotonic_ns),
+    clock_id: state.clock_id,
+    payload: {
+      delegation_id: delegation.delegation_id,
+      child_generation_id: delegation.child_generation_id,
+      role: delegation.role,
+    },
+  });
+  commitEventLocked(input, state, path, event);
+}
+
+/** Generation a native child already opened for itself, if it is still live. */
+function liveChildGeneration(
+  input: RecordHookSignalV3Input,
+  parent: HookProducerStateV3,
+): `gen_${string}` | undefined {
+  const child = input.payload.subagent_id ?? input.payload.agent_id;
+  if (!child || child === (input.payload.session_id ?? input.payload.conversation_id)) {
+    return undefined;
+  }
+  const state = readHookProducerStateV3(input.coordRoot, input.adapter, child);
+  if (
+    !state ||
+    state.terminal ||
+    state.instance_id !== asLiveInstanceId(child) ||
+    state.parent_session_id !== parent.session_id
+  )
+    return undefined;
+  if (parent.delegations.some((item) => item.child_generation_id === state.generation_id)) {
+    return undefined;
+  }
+  return state.generation_id;
+}
+
+/**
+ * Give a new delegation its child generation and publish it on the parent.
+ *
+ * The child's first tool hook can run before or during the parent's start
+ * hook. Both sides must settle on one generation, or the completion closes an
+ * ID no session uses. The parent decides while holding the child's state
+ * lease: a child that got there first is adopted, and one that comes later
+ * reads the published delegation. A child never takes its parent's lease, so
+ * the order is always parent then child.
+ */
+function reserveDelegation(
+  input: RecordHookSignalV3Input,
+  state: HookProducerStateV3,
+  path: string,
+  context: ReturnType<typeof fingerprintContextV3>,
+  opened: Omit<DelegationStateV3, "child_generation_id">,
+): DelegationStateV3 | "busy" | "ignored" {
+  const child = input.payload.subagent_id ?? input.payload.agent_id;
+  const childPath = child
+    ? producerStatePath(
+        input.coordRoot,
+        input.adapter,
+        normalizeNativeIdV3(context, `${input.adapter}.session`, child),
+      )
+    : undefined;
+  const lease =
+    childPath && childPath !== path
+      ? acquireStateLeaseWithRetry(input.coordRoot, childPath, STATE_LEASE_RETRY_ATTEMPTS)
+      : undefined;
+  if (childPath && childPath !== path && !lease) return "busy";
+  try {
+    const live = liveChildGeneration(input, state);
+    if (!live && input.signal === "sub-agent-stop") return "ignored";
+    const delegation: DelegationStateV3 = {
+      ...opened,
+      child_generation_id: live ?? generationIdV3(),
+    };
+    state.delegations.push(delegation);
+    commitAgentDelegated(input, state, path, context.rootId, context, delegation);
+    return delegation;
+  } finally {
+    lease?.release();
+  }
+}
+
+function nativeParentSession(input: RecordHookSignalV3Input): string | undefined {
+  if (input.signal === "sub-agent-start" || input.signal === "sub-agent-stop") return undefined;
+  const child = input.payload.subagent_id ?? input.payload.agent_id;
+  if (!child || input.instance_id !== asLiveInstanceId(child)) return undefined;
+  // Live routing moves the parent ID out of session_id for child-owned hooks.
+  const parent =
+    input.payload.parent_session_id ?? input.payload.session_id ?? input.payload.conversation_id;
+  return parent !== child ? parent : undefined;
+}
+
+function openDelegationForChild(
+  input: RecordHookSignalV3Input,
+  context: ReturnType<typeof fingerprintContextV3>,
+  parentSession: string,
+): RecordHookSignalV3Input["delegated_child"] {
+  const child = input.payload.subagent_id ?? input.payload.agent_id;
+  const parent = readHookProducerStateV3(input.coordRoot, input.adapter, parentSession);
+  if (!parent || parent.terminal || !parent.last_event_id) return undefined;
+  const sourceId = normalizeNativeIdV3(
+    context,
+    `${input.adapter}.hook-source`,
+    `subagent:${child}`,
+  );
+  const delegation = parent.delegations.find((item) => item.source_id === sourceId);
+  if (!delegation) return undefined;
+  return {
+    generation_id: delegation.child_generation_id,
+    parent_generation_id: parent.generation_id,
+    delegation_id: delegation.delegation_id,
+    caused_by_event_id: delegation.open_event_id ?? parent.last_event_id,
+  };
 }
 
 type NativeWaitKind =
@@ -3459,6 +3621,13 @@ function buildMidFlightSessionStart(
     state: "unknown",
     reason: cursorPromptBootstrap ? "cursor_prompt_bootstrap" : "mid_flight_onboarding",
   };
+  if (input.delegated_child) {
+    event.links = {
+      caused_by: [input.delegated_child.caused_by_event_id],
+      parent_generation_id: input.delegated_child.parent_generation_id,
+      delegation_id: input.delegated_child.delegation_id,
+    };
+  }
   assertEventV3(event);
   return event;
 }
@@ -3979,6 +4148,7 @@ export function reanchorArchivedHookProducersV3(
         epochId,
         boundaryEventId as `evt_${string}`,
         genesisId,
+        previous.parent_session_id,
       );
       const sessionStart = buildMidFlightSessionStart(rotationInput, state, rootId);
       if (sessionStart.event_type !== "session.started") {
@@ -4298,6 +4468,7 @@ function newProducerState(
   epochId: `pep_${string}`,
   boundaryEventId: `evt_${string}`,
   genesisId: `gex_${string}`,
+  parentSessionId?: `sid_${string}`,
 ): HookProducerStateV3 {
   const bootId = `boot_${randomUUID()}` as const;
   return {
@@ -4306,6 +4477,7 @@ function newProducerState(
     adapter: input.adapter,
     instance_id: input.instance_id,
     session_id: sessionId,
+    parent_session_id: parentSessionId,
     generation_id: input.delegated_child?.generation_id ?? generationIdV3(),
     attestation_id: attestationIdV3(),
     capability_profile: adapterCapabilityProfileDigestV3(input.adapter),
@@ -4858,6 +5030,7 @@ function validateProducerStateDocument(parsed: unknown): HookProducerStateV3 {
     "runtime_transcript_path",
     "privacy_epoch_id",
     "session_id",
+    "parent_session_id",
     "session_start_derivation",
     "session_span",
     "spans",
@@ -4878,6 +5051,8 @@ function validateProducerStateDocument(parsed: unknown): HookProducerStateV3 {
       !["local", "cloud", "unknown"].includes(state.cursor_mode)) ||
     !/^inst_[a-zA-Z0-9._-]{1,128}$/.test(state.instance_id) ||
     !/^sid_[a-f0-9]{64}$/.test(state.session_id) ||
+    (state.parent_session_id !== undefined &&
+      !/^sid_[a-f0-9]{64}$/.test(state.parent_session_id)) ||
     !/^gen_[0-9a-f-]{36}$/.test(state.generation_id) ||
     !/^att_[0-9a-f-]{36}$/.test(state.attestation_id) ||
     !/^cap_[a-f0-9]{64}$/.test(state.capability_profile) ||

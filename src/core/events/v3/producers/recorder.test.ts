@@ -51,6 +51,7 @@ import { loadOrCreateFingerprintKeyStoreV3 } from "../fingerprint-keys.ts";
 import { EVENT_V3_SCHEMA_DIGEST } from "../generated.ts";
 import { eventIdV3, generationIdV3 } from "../ids.ts";
 import { projectLatencyV3 } from "../latency.ts";
+import { recordLiveHookSignalV3, resolveLiveEventLedgerRouteV3 } from "../live-routing.ts";
 import { reduceSafetyProjectionV3 } from "../projection.ts";
 import { readLedgerV3 } from "../reader.ts";
 import { readToolFailureDetailsV3 } from "../tool-failure-details.ts";
@@ -62,6 +63,7 @@ import {
   readHookProducerStateV3,
   reconcilePendingRuntimeContextV3,
   recordApprovedSessionEndV3,
+  recordDelegatedChildSessionV3,
   recordHookSignalV3,
   scanHookProducerStateRecordsV3,
 } from "./recorder.ts";
@@ -1463,6 +1465,159 @@ describe("event ledger V3 persistent hook recorder", () => {
     expect(started?.payload.child_generation_id).toBe(completed?.payload.child_generation_id);
     expect(readHookProducerStateV3(root, "claude-code", nativeSession)?.delegations).toEqual([]);
     expect(readFileSync(eventV3Paths(root).active, "utf8")).not.toContain(nativeChild);
+  });
+
+  describe("a child whose own hook races the parent's start hook", () => {
+    const parentSession = "parent-session";
+    const childId = "racing-child";
+    const childInstance = `inst_${childId}` as const;
+    const signal = (
+      root: string,
+      name: Parameters<typeof baseInput>[1],
+      values: Partial<ParsedPayload> = {},
+    ) =>
+      recordHookSignalV3(
+        baseInput(
+          root,
+          name,
+          parsed({
+            session_id: parentSession,
+            agent_id: childId,
+            raw: { agent_type: "worker" },
+            ...values,
+          }),
+        ),
+      );
+    const childTool = (root: string, tool_use_id: string) => {
+      const route = resolveLiveEventLedgerRouteV3(root);
+      if (route.state !== "v3") throw new Error("expected V3 route");
+      return recordLiveHookSignalV3({
+        coordRoot: root,
+        route,
+        adapter: "claude-code",
+        eventName: "pre-tool-use",
+        payload: parsed({
+          session_id: parentSession,
+          agent_id: childId,
+          turn_id: "prompt-1",
+          tool_name: "Read",
+          tool_use_id,
+        }),
+        instanceId: childId,
+        defer_drain: true,
+      });
+    };
+    const openChild = (root: string, started: ReturnType<typeof signal>) => {
+      if (started.state !== "recorded" || started.event.event_type !== "agent.started") {
+        throw new Error("agent.started was not recorded");
+      }
+      const input = baseInput(
+        root,
+        "sub-agent-start",
+        parsed({ session_id: parentSession, agent_id: childId }),
+      );
+      return recordDelegatedChildSessionV3(input, started.event);
+    };
+    const expectOneEndedChild = (root: string) => {
+      reconcileSessionFinalizationV3(root, { archive_observations: [] });
+      const events = readLedgerV3(root).events.map(({ event }) => event);
+      const starts = events.filter(
+        (event) =>
+          event.event_type === "session.started" && event.scope.instance_id === childInstance,
+      );
+      expect(starts).toHaveLength(1);
+      const generation = (starts[0]!.scope as { generation_id: string }).generation_id;
+      const completed = events.find((event) => event.event_type === "agent.completed");
+      expect(completed?.payload.child_generation_id).toBe(generation);
+      const ended = events.filter((event) => event.event_type === "session.ended");
+      expect(
+        ended.map((event) => (event.scope as { generation_id: string }).generation_id),
+      ).toEqual([generation]);
+      expect(reduceSafetyProjectionV3(readLedgerV3(root)).authority_safe).toBe(true);
+    };
+
+    test("adopts the session a child opened before the parent's start hook", () => {
+      const root = candidateRoot();
+      signal(root, "session-start", { agent_id: undefined });
+      expect(childTool(root, "tool-1").state).toBe("recorded");
+      const started = signal(root, "sub-agent-start");
+      expect(openChild(root, started).state).toBe("already_started");
+      // The child's own turn stays open, so its next tool call is still recorded.
+      expect(childTool(root, "tool-2").state).toBe("recorded");
+      expect(signal(root, "sub-agent-stop").state).toBe("recorded");
+      expectOneEndedChild(root);
+    }, 30_000);
+
+    test("opens a child under the parent's delegation when its hook runs before the bridge", () => {
+      const root = candidateRoot();
+      signal(root, "session-start", { agent_id: undefined });
+      const started = signal(root, "sub-agent-start");
+      expect(childTool(root, "tool-1").state).toBe("recorded");
+      expect(openChild(root, started).state).toBe("already_started");
+      expect(childTool(root, "tool-2").state).toBe("recorded");
+      const childStart = readLedgerV3(root)
+        .events.map(({ event }) => event)
+        .find(
+          (event) =>
+            event.event_type === "session.started" && event.scope.instance_id === childInstance,
+        );
+      expect((childStart?.links as { parent_generation_id?: string }).parent_generation_id).toBe(
+        readHookProducerStateV3(root, "claude-code", parentSession)?.generation_id,
+      );
+      expect(signal(root, "sub-agent-stop").state).toBe("recorded");
+      expectOneEndedChild(root);
+    }, 30_000);
+
+    test.each([1, 2])("a stop recovers a crash on start write %i", (crashAt) => {
+      const root = candidateRoot();
+      signal(root, "session-start", { agent_id: undefined });
+      expect(childTool(root, "tool-1").state).toBe("recorded");
+      let writes = 0;
+      expect(() =>
+        recordHookSignalV3({
+          ...baseInput(
+            root,
+            "sub-agent-start",
+            parsed({ session_id: parentSession, agent_id: childId }),
+          ),
+          writerOptions: {
+            onStep: (step) => {
+              if (step === "ready_published" && ++writes === crashAt)
+                throw new Error("interrupted start");
+            },
+          },
+        }),
+      ).toThrow("interrupted start");
+      expect(signal(root, "sub-agent-stop")).toMatchObject({
+        state: "recorded",
+        event: { event_type: "agent.completed" },
+      });
+      expectOneEndedChild(root);
+      const events = readLedgerV3(root).events.map(({ event }) => event);
+      expect(events.filter((event) => event.event_type === "agent.started")).toHaveLength(1);
+      expect(events.filter((event) => event.event_type === "agent.delegated")).toHaveLength(1);
+    }, 30_000);
+
+    test("ignores a stop from a different parent", () => {
+      const root = candidateRoot();
+      signal(root, "session-start", { agent_id: undefined });
+      expect(childTool(root, "tool-1").state).toBe("recorded");
+      signal(root, "session-start", { session_id: "other-parent", agent_id: undefined });
+      expect(signal(root, "sub-agent-stop", { session_id: "other-parent" }).state).toBe("ignored");
+      expect(
+        readLedgerV3(root).events.some(({ event }) => event.event_type === "agent.completed"),
+      ).toBeFalse();
+    }, 30_000);
+
+    test("ends a live child whose delegation this epoch never saw", () => {
+      const root = candidateRoot();
+      signal(root, "session-start", { agent_id: undefined });
+      expect(childTool(root, "tool-1").state).toBe("recorded");
+      expect(signal(root, "sub-agent-stop").state).toBe("recorded");
+      expectOneEndedChild(root);
+      // A second stop finds no live child and stays quiet.
+      expect(signal(root, "sub-agent-stop").state).toBe("ignored");
+    }, 30_000);
   });
 
   test("suppresses a repeated child-agent start from a SendMessage resume", () => {
@@ -4659,6 +4814,43 @@ describe("event ledger V3 hook intake spool", () => {
       (turn?.event.scope as { turn_id?: string }).turn_id,
     );
   });
+
+  test("a busy child keeps the parent start and stop queued in order", () => {
+    const root = candidateRoot();
+    const session_id = "parent";
+    const agent_id = "busy-child";
+    recordHookSignalV3({
+      ...baseInput(
+        root,
+        "pre-tool-use",
+        parsed({ session_id, agent_id, tool_name: "Read", tool_use_id: "first" }),
+      ),
+      instance_id: "inst_busy-child",
+    });
+    const path = statePathFor(root);
+    recordHookSignalV3(baseInput(root, "session-start", parsed({ session_id })));
+    const lease = holdStateLease(root, path);
+    try {
+      for (const signal of ["sub-agent-start", "sub-agent-stop"] as const) {
+        expect(
+          recordHookSignalV3(baseInput(root, signal, parsed({ session_id, agent_id }))),
+        ).toEqual({ state: "spooled" });
+      }
+      expect(intakeEntryCount(root)).toBe(2);
+    } finally {
+      lease.release();
+    }
+    drainHookIntakeSpoolV3(root);
+    expect(intakeEntryCount(root)).toBe(0);
+    const child = readHookProducerStateV3(root, "claude-code", agent_id)!;
+    const events = readLedgerV3(root).events.map(({ event }) => event);
+    const completed = events.filter((event) => event.event_type === "agent.completed");
+    expect(completed.map((event) => event.payload.child_generation_id)).toEqual([
+      child.generation_id,
+    ]);
+    expect(events.filter((event) => event.event_type === "turn.started")).toHaveLength(1);
+    expect(reduceSafetyProjectionV3(readLedgerV3(root)).authority_safe).toBeTrue();
+  }, 30_000);
 
   test("a queued subagent start opens the exact delegated generation and turn once", () => {
     const root = candidateRoot("codex");

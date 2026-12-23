@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { eventV3Fixture } from "../../../../tests/helpers/event-v3.ts";
 import { removeDir } from "../../../../tests/helpers/remove-dir.ts";
+import { reconcileSessionFinalizationV3 } from "../../agents/session-finalizer-v3.ts";
 import { initializeEventLedgerV3, rotateOversizedEventLedgerV3 } from "./bootstrap.ts";
 import { sha256V3 } from "./canonical.ts";
 import type { EventV3 } from "./contract.ts";
@@ -11,6 +12,7 @@ import { liveGenesisIdV3 } from "./control.ts";
 import { readCoordinationViewV3 } from "./coordination-view.ts";
 import {
   liveInstanceIdV3,
+  recordLiveDelegatedChildSessionV3,
   recordLiveHookSignalV3,
   resolveLiveEventLedgerRouteV3,
 } from "./live-routing.ts";
@@ -170,6 +172,49 @@ describe("event ledger V3 size rotation", () => {
     expect(resolveLiveEventLedgerRouteV3(root).state).toBe("v3");
     expect(archives(root)).toHaveLength(1);
   });
+
+  test("a stop after rotation ends only the reanchored child", () => {
+    const root = activeRoot();
+    const parent = "rotation-parent";
+    const child = "rotation-child";
+    const route = resolveLiveEventLedgerRouteV3(root);
+    if (route.state !== "v3") throw new Error("expected V3 route");
+    const common = { coordRoot: root, route, adapter: "claude-code" as const, instanceId: parent };
+    const payload = { session_id: parent, agent_id: child, raw: {} };
+    recordLiveHookSignalV3({
+      ...common,
+      eventName: "session-start",
+      payload: { session_id: parent, raw: {} },
+    });
+    const start = recordLiveHookSignalV3({ ...common, eventName: "sub-agent-start", payload });
+    if (start.state !== "recorded" || start.event.event_type !== "agent.started")
+      throw new Error("missing child start");
+    expect(
+      recordLiveDelegatedChildSessionV3({ ...common, payload, parentEvent: start.event }).state,
+    ).toBe("recorded");
+    expect(rotateOversizedEventLedgerV3(root, { thresholdBytes: 1 }).state).toBe("rotated");
+    const next = resolveLiveEventLedgerRouteV3(root);
+    if (next.state !== "v3") throw new Error("expected rotated route");
+    const stop = recordLiveHookSignalV3({
+      ...common,
+      route: next,
+      eventName: "sub-agent-stop",
+      payload,
+    });
+    const current = readHookProducerStateV3(root, "claude-code", child)!;
+    expect(current.generation_id).not.toBe(start.event.payload.child_generation_id);
+    expect(stop).toMatchObject({
+      state: "recorded",
+      event: {
+        event_type: "agent.completed",
+        payload: { child_generation_id: current.generation_id },
+      },
+    });
+    reconcileSessionFinalizationV3(root, { archive_observations: [] });
+    expect(readHookProducerStateV3(root, "claude-code", child)?.terminal).toBeTrue();
+    expect(readHookProducerStateV3(root, "claude-code", parent)?.terminal).toBeFalse();
+    expect(readLedgerV3(root)).toMatchObject({ complete: true, diagnostics: [] });
+  }, 30_000);
 
   test("a live session survives rotation without poisoning the successor epoch", () => {
     const root = activeRoot();
