@@ -444,6 +444,9 @@ function fakeGuard(
   let work = opts.work ?? { sessions: [], windows: [] };
   const guard: BrowserGuard & { log: typeof log } = {
     log,
+    recordOwner: () => {},
+    owners: () => [],
+    markGone: () => {},
     recordWindow(_owner, window) {
       log.ops.push("record");
       log.recorded.push(window);

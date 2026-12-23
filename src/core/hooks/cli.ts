@@ -20,6 +20,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { SweptOwner } from "../../lib/computer/cleanup.ts";
 import { coordEnv } from "../../lib/env.ts";
 import { buildInstructionBundle } from "../../lib/instructions/bundle.ts";
 import { windowsProcessChain } from "../../lib/windows-process.ts";
@@ -83,6 +84,7 @@ import {
   helperLimitSkipped,
   hostPromptContextConfig,
   readAdmissionConfig,
+  readComputerConfig,
   resolveBinName,
   resolveHelperLimit,
 } from "../config.ts";
@@ -856,6 +858,9 @@ async function main(): Promise<number> {
   if (eventName === SESSION_MAINTENANCE_EVENT) {
     return runSessionMaintenanceWorker(coordRoot, adapter);
   }
+  if (eventName === BROWSER_SWEEP_EVENT) {
+    return runBrowserSweepWorker(coordRoot, extra);
+  }
   if (eventName === SESSION_END_TAIL_EVENT) {
     return runSessionEndTailWorker(coordRoot, adapter, extra);
   }
@@ -1581,6 +1586,7 @@ async function handleSessionStarted(run: HookRun): Promise<void> {
 function handleSessionEnded(run: HookRun): void {
   const { coordRoot, adapter, behavior, owner, sessionId } = run;
   clearStopCapExhaustion(coordRoot, sessionId);
+  scheduleBrowserSweep(coordRoot, adapter, owner.instance_id);
   // The authoritative session.ended event is already recorded. An adapter
   // that clamps SessionEnd to a few seconds (Codex: 3) kills the hook when
   // this tail runs long under load, as on 2026-11-26 when eleven Codex
@@ -1653,6 +1659,98 @@ function runSessionEndTail(coordRoot: string, behavior: AdapterBehavior, instanc
     publishPresence(coordRoot);
   } catch (err) {
     logError(coordRoot, err, { phase: "session-end-presence" });
+  }
+}
+
+const BROWSER_SWEEP_EVENT = "browser-sweep";
+/** The ended session can take a moment to show in the records. */
+const BROWSER_SWEEP_SETTLE_MS = 20_000;
+/** How soon to look again at a window the person has in front, and how often. */
+const BROWSER_SWEEP_RETRY_MS = 5 * 60_000;
+const BROWSER_SWEEP_TRIES = 12;
+
+/**
+ * Close the ended agent's browser tabs and window in a worker that outlives
+ * the hook, because it may have to wait for the grace period (ADR 0308).
+ */
+function scheduleBrowserSweep(coordRoot: string, adapter: Adapter, instanceId: string): void {
+  const modulePath = process.argv[1];
+  if (!modulePath) return;
+  try {
+    if (readComputerConfig(coordRoot).mode === "off") return;
+    const child = spawn(
+      process.execPath,
+      [modulePath, BROWSER_SWEEP_EVENT, "--adapter", adapter, "--instance-id", instanceId],
+      {
+        cwd: coordRoot,
+        detached: true,
+        windowsHide: true,
+        stdio: "ignore",
+        env: childEnv(coordRoot),
+      },
+    );
+    child.unref();
+  } catch (err) {
+    logError(coordRoot, err, { phase: "browser-sweep-spawn" });
+  }
+}
+
+async function runBrowserSweepWorker(coordRoot: string, extra: string[]): Promise<number> {
+  const instanceId = extraArg(extra, "--instance-id");
+  if (!instanceId) return 0;
+  let seenGone = false;
+  for (let i = 0; i < BROWSER_SWEEP_TRIES; i++) {
+    const { swept, recorded } = await sweepBrowsers(coordRoot, instanceId);
+    if (!recorded) return 0;
+    const mine = swept?.find((o) => o.owner_id === instanceId);
+    let waitMs = BROWSER_SWEEP_RETRY_MS;
+    if (mine?.state === "live" || mine?.state === "unknown") {
+      // Resumed, or not readable: a later session start looks again.
+      if (seenGone || i > 1) return 0;
+      waitMs = BROWSER_SWEEP_SETTLE_MS;
+    } else if (mine) {
+      seenGone = true;
+      if (mine.state === "waiting") waitMs = (mine.wait_ms ?? 0) + 1_000;
+    }
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
+  return 0;
+}
+
+/** One sweep over every agent's browser work on this computer. Never throws. */
+async function sweepBrowsers(
+  coordRoot: string,
+  instanceId?: string,
+): Promise<{ swept: SweptOwner[] | null; recorded: boolean }> {
+  try {
+    if (readComputerConfig(coordRoot).mode === "off") return { swept: [], recorded: false };
+    const { sweepBrowserWork } = await import("../../lib/computer/cleanup.ts");
+    const { createBrowserGuard } = await import("../../lib/computer/browser-guard.ts");
+    const { detectHost } = await import("../../lib/computer/host.ts");
+    const { loadDrivers } = await import("../../lib/computer/drivers.ts");
+    const { desktopLease, leaseDir } = await import("../../lib/computer/lease.ts");
+    const { agentPresence } = await import("../agents/state/agent-presence.ts");
+    const host = detectHost();
+    if (host.kind === "unsupported" || !host.desktopStateDir) return { swept: [], recorded: false };
+    const guard = createBrowserGuard({ dir: leaseDir(host.desktopStateDir) });
+    const swept = sweepBrowserWork(
+      {
+        binName: resolveBinName(coordRoot),
+        drivers: await loadDrivers(),
+        browserGuard: () => guard,
+        leaseDir,
+        lease: desktopLease,
+        now: Date.now,
+      },
+      host,
+      agentPresence,
+    );
+    const closed = swept?.filter((o) => o.state === "closed") ?? [];
+    if (closed.length > 0) appendDebug(coordRoot, { effect: "browser-sweep", closed });
+    return { swept, recorded: guard.owners().some((o) => o.owner_id === instanceId) };
+  } catch (err) {
+    logError(coordRoot, err, { phase: "browser-sweep" });
+    return { swept: [], recorded: false };
   }
 }
 
@@ -2502,6 +2600,9 @@ async function runSessionMaintenanceWorker(
   } catch (err) {
     logError(coordRoot, err, { phase: "storage-maintenance-auto" });
   }
+  // Effect: close browser work whose agent died, or whose end-of-session
+  // worker did not finish (ADR 0308).
+  await sweepBrowsers(coordRoot);
   return 0;
 }
 

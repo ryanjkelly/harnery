@@ -565,7 +565,8 @@ Look up a tool's arguments with \`${b} computer describe --driver playwright <to
    they clicked: never select, read or close it.
 5. \`${b} computer done\` closes the tabs you worked in, which removes your
    tab group, ends your session and closes your window. If it says it left a
-   tab or window open, tell the person. Subagents share their parent's name, so they share its
+   tab or window open, tell the person. Always run it yourself: the automatic
+   cleanup after your session ends can come half an hour later. Subagents share their parent's name, so they share its
    tab group, and one subagent's \`done\` closes the whole group: let one
    agent of a group do the browser work at a time. Chrome shows "started debugging this browser" while any
    agent's tab is open; it clears when the last one closes.
@@ -685,7 +686,7 @@ export const SKILLS: SkillTemplate[] = [
   {
     id: "harn-computer",
     relPath: "harn-computer/SKILL.md",
-    revision: 1,
+    revision: 2,
     optIn: "computer",
     render: (binName) =>
       buildOwnedSkill({
@@ -693,7 +694,7 @@ export const SKILLS: SkillTemplate[] = [
         description:
           "Choose how to work with web pages and desktop programs, and drive a native desktop app or a real browser through the project's three pinned drivers (agent-desktop snapshots and refs; cua tools, screenshots and isolated browser; playwright tabs of the person's running Chrome through the Playwright Extension). Covers the routing (invisible work first, results in the chat, the desktop only when a window is unavoidable), the three separate approvals, the setup check, which driver to pick, each driver's read / act / read back loop, safety rules, and the shared desktop lease.",
         binName,
-        body: `${computerBody(binName).trim()}\n\n${revisionLine(1)}`,
+        body: `${computerBody(binName).trim()}\n\n${revisionLine(2)}`,
       }),
   },
 ];

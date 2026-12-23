@@ -497,6 +497,14 @@ harn computer done
   close its window. A tab the agent never worked in is treated as the
   person's: it stays open, with its window, and the command says so. Chrome shows
   "started debugging this browser" while any agent's tab is attached.
+- **After the session.** An agent that ends without `done` has its tabs and
+  window closed for it: at once when it declared its work done
+  (`agents lifecycle done`), otherwise 30 minutes after its session ended, so a
+  session that resumes finds them. An agent whose process died is cleaned up
+  the next time any session starts, once it has been quiet for two hours. A
+  window you have in front, and a window with a tab the agent did not open,
+  stay open. See
+  [ADR 0308](/decisions/0308-close-browser-work-after-a-session-ends/).
 
 Decision records:
 [0276](/decisions/0276-a-third-driver-for-the-persons-chrome-tabs/) and

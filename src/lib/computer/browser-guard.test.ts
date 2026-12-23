@@ -342,7 +342,7 @@ describe("store", () => {
     expect(guard().list()).toEqual([]);
   });
 
-  test("entries older than 24 hours are dropped", () => {
+  test("attachments and targets older than 24 hours are dropped, and windows are kept", () => {
     const g = setupBound();
     clock += 23 * 60 * 60 * 1000;
     g.recordWindow(B, { pid: 11, window_id: 3, session: "sb" });
@@ -350,9 +350,52 @@ describe("store", () => {
     clock += 2 * 60 * 60 * 1000;
     g.recordWindow(B, { pid: 12, window_id: 4, session: "sb" });
     const raw = JSON.parse(readFileSync(join(dir, "browser.json"), "utf8"));
-    expect(raw.windows.map((w: { pid: number }) => w.pid).sort()).toEqual([11, 12]);
+    expect(raw.windows.map((w: { pid: number }) => w.pid).sort()).toEqual([10, 11, 12]);
     expect(raw.attached_pids).toEqual([]);
     expect(raw.targets).toEqual([]);
     expect(g.check(A, bind(10, 1)).ok).toBe(true);
+  });
+});
+
+describe("owners of browser work (ADR 0308)", () => {
+  const P: GuardOwner = { ...A, project: "/project" };
+
+  test("a window or tab records its agent; a shell without a session is skipped", () => {
+    const g = guard();
+    g.recordWindow(A, { pid: 1, window_id: 1, session: "s" });
+    expect(g.owners()).toEqual([]);
+    g.recordOwner(P);
+    g.recordWindow(P, { pid: 1, window_id: 2, session: "s" });
+    expect(g.owners()).toEqual([
+      {
+        owner_id: "owner-a",
+        owner_label: "agent-A",
+        project: "/project",
+        at: "2026-01-01T00:00:00.000Z",
+      },
+    ]);
+    g.clear(P);
+    expect(guard().owners()).toEqual([]);
+  });
+
+  test("the clock starts, stops, and restarts with new work", () => {
+    const g = guard();
+    g.recordOwner(P);
+    g.markGone(P.id, true);
+    expect(g.owners()[0]?.gone_since).toBe("2026-01-01T00:00:00.000Z");
+    g.markGone(P.id, false);
+    expect(g.owners()[0]?.gone_since).toBeUndefined();
+    g.markGone(P.id, true);
+    g.recordOwner(P);
+    expect(g.owners()[0]?.gone_since).toBeUndefined();
+  });
+
+  test("windows and owners outlast a day, and are dropped after a week", () => {
+    const g = guard();
+    g.recordWindow(P, { pid: 1, window_id: 2, session: "s" });
+    clock += 6 * 24 * 60 * 60 * 1000;
+    expect([g.owners().length, g.list().length]).toEqual([1, 1]);
+    clock += 24 * 60 * 60 * 1000;
+    expect([g.owners().length, g.list().length]).toEqual([0, 0]);
   });
 });

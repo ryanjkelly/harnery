@@ -187,6 +187,8 @@ export interface PlaywrightSession {
   typed?: boolean;
   /** Addresses the agent's own calls left a tab at, newest last (ADR 0298). */
   visited?: string[];
+  /** The agent asked for more than its first tab. */
+  more_tabs?: boolean;
   started_at: string;
 }
 
@@ -896,6 +898,7 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
     label: string,
     tool: string,
     args: Record<string, unknown>,
+    options: { reopen?: boolean } = {},
   ): { result: unknown; error: unknown; raw: DriverCallResult } {
     const port = requirePort(host);
     let sid = readSessions(host)[label]?.sid ?? openSession(host, port, label);
@@ -908,7 +911,7 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
       );
     let { json, raw } = once();
     // The server restarted or dropped the session: open a new one and retry once.
-    if (json?.status === 404) {
+    if (json?.status === 404 && options.reopen !== false) {
       sid = openSession(host, port, label);
       ({ json, raw } = once());
     }
@@ -934,6 +937,8 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
         updateSession(host, label, (s) => (s ? { ...s, typed: true } : s));
       else if (READ_TOOLS.has(tool))
         updateSession(host, label, (s) => (s ? { ...s, typed: false } : s));
+      if (tool === "browser_tabs" && args.action === "new")
+        updateSession(host, label, (s) => (s ? { ...s, more_tabs: true } : s));
     }
     const text = renderToolResult(result);
     const address = visitedAddress(tool, args, text);
@@ -1015,7 +1020,7 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
     return undefined;
   }
 
-  function endAgentWork(host: HostInfo, label: string): string[] {
+  function endAgentWork(host: HostInfo, label: string, window?: "open" | "gone"): string[] {
     try {
       if (host.kind === "unsupported" || !host.desktopStateDir) return [];
       const session = readSessions(host)[label];
@@ -1028,17 +1033,32 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
       let closed = 0;
       let kept = 0;
       try {
-        const listed = callTool(host, label, "browser_tabs", { action: "list" });
-        const tabs = parseTabs(renderToolResult(listed.result)).sort((a, b) => b.index - a.index);
+        // With the window gone the tabs are gone too, and asking for them could
+        // open a new one in the person's window. The same goes for a session
+        // the server has dropped, so it is never reopened here.
+        const listed =
+          window === "gone"
+            ? undefined
+            : callTool(host, label, "browser_tabs", { action: "list" }, { reopen: false });
+        const tabs = parseTabs(renderToolResult(listed?.result)).sort((a, b) => b.index - a.index);
         // The extension also claims a tab the person opens from the agent's
-        // window. One the agent never worked in is treated as theirs.
+        // window. One the agent never worked in is treated as theirs. The only
+        // tab in the agent's own window is the agent's even when its page has
+        // since moved to another address, as a page that asks for a sign-in does.
         const own = new Set(["about:blank", ...(session.visited ?? [])]);
+        const only = window === "open" && tabs.length === 1 && !session.more_tabs;
         for (const { index, url } of tabs) {
-          if (!own.has(url)) {
+          if (!own.has(url) && !only) {
             kept++;
             continue;
           }
-          const r = callTool(host, label, "browser_tabs", { action: "close", index });
+          const r = callTool(
+            host,
+            label,
+            "browser_tabs",
+            { action: "close", index },
+            { reopen: false },
+          );
           if (r.result && (r.result as { isError?: boolean }).isError !== true) closed++;
         }
       } catch {

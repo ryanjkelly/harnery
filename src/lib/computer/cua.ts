@@ -46,6 +46,7 @@ import {
   settleDebuggingScript,
   showTabScript,
   tabCountScript,
+  windowExistsScript,
   windowFrameArgs,
 } from "./cua-browser.ts";
 import {
@@ -945,6 +946,17 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
     return result.status === 0 && normalize(result.stdout).trim() === "True";
   }
 
+  function windowExists(host: HostInfo, window: WindowRef): boolean | undefined {
+    if (host.kind !== "windows" && host.kind !== "wsl") return undefined;
+    const result = run(
+      windowsExecutable("powershell.exe"),
+      ["-NoProfile", "-Command", windowExistsScript(window)],
+      { timeout: 30_000, env: baseEnv() },
+    );
+    const text = normalize(result.stdout).trim();
+    return result.status === 0 && /^(True|False)$/.test(text) ? text === "True" : undefined;
+  }
+
   function showTab(
     host: HostInfo,
     window: WindowRef,
@@ -1078,6 +1090,7 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
     tabCount,
     settleDebugging,
     closeWindow,
+    windowExists,
     setWindowFrame,
     windowsOf,
     launchedProcess: cuaLaunchedProcess,

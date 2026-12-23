@@ -1,0 +1,66 @@
+---
+title: "ADR 0308: Close browser work after a session ends"
+description: "ADR: when an agent's session is over, Harnery closes the browser tabs and window it opened, after a grace period unless the agent had declared its work done."
+sidebar:
+  order: 308
+---
+
+**Date:** 2026-12-23
+
+**Status:** Accepted. Amends [ADR 0298](/decisions/0298-an-agents-own-window-for-its-first-tab/).
+
+## Context
+
+An agent closes its browser work with `computer done`. Nothing did it for an
+agent that forgot or died, so its window stayed on the person's screen until
+they closed it. The skill already told agents to run `done`; the instruction
+alone was not enough.
+
+Two facts shape the answer:
+
+- A session's end does not mean the agent is finished. Some clients end an idle
+  session and resume it when the person writes again. Over two weeks in one busy
+  project, about a fifth of 4,135 ended sessions resumed, and two thirds of
+  those did so within 30 minutes.
+- ADR 0298 recognizes an agent's tab by its address. A page that sends the tab
+  to a sign-in page after the agent's last call has another address, so cleanup
+  would have left the very window that prompted this decision open.
+
+## Decision
+
+1. **Ownership is recorded with the project.** The first tab or window an agent
+   opens records the agent and the project its session is registered in, so one
+   sweep can judge agents of every project on the computer.
+2. **The session's end starts a worker.** The hook starts it detached. It closes
+   the work at once when the agent had declared its lifecycle `done`. Otherwise
+   it waits 30 minutes and closes only if the session has not resumed.
+3. **Session start sweeps too.** This covers a worker that did not finish and an
+   agent whose process died: no recorded end, no process, and no activity for
+   two hours.
+4. **Doubt leaves the work open.** That applies when the project's records
+   cannot be read, when a live agent uses the same name, when an agent's window
+   is the one in front, and when the window holds a tab beyond the agent's own.
+   A plain shell has no session and is never swept.
+5. **The only tab in an agent's own window is the agent's,** whatever its
+   address, unless the agent had opened more. `done` follows the same rule.
+6. **Cleanup never reopens anything.** When the window is gone or the server
+   dropped the session, only the session is ended. Asking for its tabs could
+   open a new one in the person's window.
+7. **Windows are remembered for seven days,** not one, so one left by a
+   long-running session can still be closed.
+
+## Alternatives rejected
+
+- **Close at every session end.** It would close windows of sessions that resume
+  minutes later.
+- **Refuse to end a turn while a window is open.** An agent often leaves a page
+  open on purpose while the person answers.
+- **A timer.** Session starts and ends already provide the moments to look.
+
+## Consequences
+
+- If the person replaces the agent's only tab with one of their own in the
+  agent's window, and then leaves that window behind others, it is closed.
+- An agent resumed after its window closed gets a new one on its next call.
+- On macOS and Linux an agent has no window of its own, so only tabs at
+  addresses it worked in are closed.

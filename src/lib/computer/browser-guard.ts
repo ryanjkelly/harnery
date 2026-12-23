@@ -7,7 +7,8 @@
  * state in memory: each operation re-reads `<dir>/browser.json`, and each
  * change writes it back atomically (temporary file in the same directory,
  * then rename). A missing or malformed file reads as empty state. Entries
- * older than 24 hours are dropped on every read and write.
+ * older than 24 hours (windows and their owners: 7 days) are dropped on every
+ * read and write.
  *
  * Internal module: not exported from package.json.
  */
@@ -21,6 +22,19 @@ import type { BrowserCall, BrowserObservation, WindowRef } from "./types.ts";
 export interface GuardOwner {
   id: string;
   label: string;
+  /** Project root the agent's session is registered in; absent for a plain shell. */
+  project?: string;
+}
+
+/** An agent with browser work, so the work can be closed once its session is over (ADR 0308). */
+export interface GuardWorker {
+  owner_id: string;
+  owner_label: string;
+  project: string;
+  /** Last time the agent opened something. */
+  at: string;
+  /** When a sweep first found the agent's session over. */
+  gone_since?: string;
 }
 
 export type GuardDecision =
@@ -45,6 +59,12 @@ export interface BrowserGuard {
     owner: GuardOwner,
     window: WindowRef & { session: string; holds_tabs?: boolean },
   ): void;
+  /** Remember that this agent has browser work to close. A shell has no session, so it is skipped. */
+  recordOwner(owner: GuardOwner): void;
+  /** Every agent with recorded browser work. */
+  owners(): GuardWorker[];
+  /** Start or stop the clock on an agent whose session is over. */
+  markGone(ownerId: string, gone: boolean): void;
   /** Decide one call before it is sent. `personWindow` is the caller's explicit override. */
   check(owner: GuardOwner, call: BrowserCall, options?: { personWindow?: boolean }): GuardDecision;
   /** Fold one call's result into the store after it returned. */
@@ -78,6 +98,8 @@ export interface BrowserGuard {
 
 const STORE_FILE = "browser.json";
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/** Windows and their owners are kept longer, so a window left open for days can still be closed. */
+const MAX_WINDOW_AGE_MS = 7 * MAX_AGE_MS;
 
 interface TabState {
   sensitive_refs: string[];
@@ -102,6 +124,7 @@ interface AttachedPid {
 }
 
 interface GuardStore {
+  owners: GuardWorker[];
   windows: GuardWindow[];
   attached_pids: AttachedPid[];
   targets: GuardTarget[];
@@ -134,8 +157,21 @@ function parseTab(value: unknown): TabState | null {
 }
 
 function parseStore(raw: unknown): GuardStore {
-  const store: GuardStore = { windows: [], attached_pids: [], targets: [] };
+  const store: GuardStore = { owners: [], windows: [], attached_pids: [], targets: [] };
   if (!isRecord(raw)) return store;
+  if (Array.isArray(raw.owners)) {
+    for (const o of raw.owners) {
+      if (!isRecord(o) || typeof o.owner_id !== "string" || typeof o.project !== "string") continue;
+      if (typeof o.owner_label !== "string" || typeof o.at !== "string") continue;
+      store.owners.push({
+        owner_id: o.owner_id,
+        owner_label: o.owner_label,
+        project: o.project,
+        at: o.at,
+        ...(typeof o.gone_since === "string" ? { gone_since: o.gone_since } : {}),
+      });
+    }
+  }
   if (Array.isArray(raw.windows)) {
     for (const w of raw.windows) {
       if (!isRecord(w) || !isFiniteNumber(w.pid) || !isFiniteNumber(w.window_id)) continue;
@@ -185,14 +221,15 @@ function parseStore(raw: unknown): GuardStore {
   return store;
 }
 
-function fresh(at: string, nowMs: number): boolean {
+function fresh(at: string, nowMs: number, maxAgeMs = MAX_AGE_MS): boolean {
   const ms = Date.parse(at);
-  return Number.isFinite(ms) && nowMs - ms < MAX_AGE_MS;
+  return Number.isFinite(ms) && nowMs - ms < maxAgeMs;
 }
 
 function prune(store: GuardStore, nowMs: number): GuardStore {
   return {
-    windows: store.windows.filter((w) => fresh(w.opened_at, nowMs)),
+    owners: store.owners.filter((o) => fresh(o.at, nowMs, MAX_WINDOW_AGE_MS)),
+    windows: store.windows.filter((w) => fresh(w.opened_at, nowMs, MAX_WINDOW_AGE_MS)),
     attached_pids: store.attached_pids.filter((a) => fresh(a.at, nowMs)),
     targets: store.targets.filter((t) => fresh(t.at, nowMs)),
   };
@@ -211,7 +248,7 @@ export function createBrowserGuard(options: { dir: string; now?: () => number })
     try {
       raw = JSON.parse(readFileSync(file, "utf8"));
     } catch {
-      return { windows: [], attached_pids: [], targets: [] };
+      return { owners: [], windows: [], attached_pids: [], targets: [] };
     }
     return prune(parseStore(raw), now());
   }
@@ -263,9 +300,41 @@ export function createBrowserGuard(options: { dir: string; now?: () => number })
     return store.targets.find((t) => t.owner_id === owner.id && t.target_id === targetId);
   }
 
+  function addOwner(store: GuardStore, owner: GuardOwner): void {
+    if (!owner.project) return;
+    store.owners = store.owners.filter((o) => o.owner_id !== owner.id);
+    store.owners.push({
+      owner_id: owner.id,
+      owner_label: owner.label,
+      project: owner.project,
+      at: stamp(),
+    });
+  }
+
   return {
+    recordOwner(owner) {
+      if (!owner.project) return;
+      const store = load();
+      addOwner(store, owner);
+      save(store);
+    },
+
+    owners() {
+      return load().owners;
+    },
+
+    markGone(ownerId, gone) {
+      const store = load();
+      const entry = store.owners.find((o) => o.owner_id === ownerId);
+      if (!entry) return;
+      if (gone) entry.gone_since = stamp();
+      else delete entry.gone_since;
+      save(store);
+    },
+
     recordWindow(owner, window) {
       const store = load();
+      addOwner(store, owner);
       store.windows = store.windows.filter(
         (w) => !(w.pid === window.pid && w.window_id === window.window_id),
       );
@@ -446,6 +515,7 @@ export function createBrowserGuard(options: { dir: string; now?: () => number })
 
     clear(owner) {
       const store = load();
+      store.owners = store.owners.filter((o) => o.owner_id !== owner.id);
       store.windows = store.windows.filter((w) => w.owner_id !== owner.id);
       store.targets = store.targets.filter((t) => t.owner_id !== owner.id);
       save(store);

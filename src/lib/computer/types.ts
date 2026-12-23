@@ -276,8 +276,11 @@ export interface DesktopDriver {
    * End one agent's work in this driver (close the tabs it opened, end its
    * session) when it finishes, releases the desktop or closes its browser
    * work. Returns plain lines to report; empty when it had none. Never throws.
+   * `window` is the state of the window opened for the agent's tabs: `gone`
+   * means its tabs went with it, so only the session is ended. Undefined when
+   * it had no window or that cannot be read (ADR 0308).
    */
-  endAgentWork?(host: HostInfo, session: string): string[];
+  endAgentWork?(host: HostInfo, session: string, window?: "open" | "gone"): string[];
   /**
    * Set when this call opens the agent's first tab, which the browser puts in
    * the window the person used last. The command then opens a window for the
@@ -317,6 +320,8 @@ export interface DesktopDriver {
     host: HostInfo,
     options: { url?: string; pid?: number; profile?: string },
   ): Promise<WindowRef>;
+  /** Whether a window is still open in that process. Undefined when it cannot be read. */
+  windowExists?(host: HostInfo, window: WindowRef): boolean | undefined;
   /** Close one window without bringing anything forward. False when it could not. */
   closeWindow?(host: HostInfo, window: WindowRef): boolean;
   /**

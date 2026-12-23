@@ -453,6 +453,18 @@ export function closeWindowScript(window: WindowRef): string {
   );
 }
 
+/** PowerShell that prints True when the window is open in that process, else False. */
+export function windowExistsScript(window: WindowRef): string {
+  const pid = requirePositiveInteger("pid", window.pid);
+  const handle = requirePositiveInteger("window_id", window.window_id);
+  return (
+    "Add-Type -Namespace H -Name E -MemberDefinition '" +
+    '[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint p);' +
+    "'; $p=0; " +
+    `[void][H.E]::GetWindowThreadProcessId([IntPtr]${handle},[ref]$p); $p -eq ${pid}`
+  );
+}
+
 /** Win32 calls the tab scripts share, compiled as `[H.T]`. */
 const TAB_WINDOW_API =
   "Add-Type -Namespace H -Name T -ReferencedAssemblies Accessibility " +

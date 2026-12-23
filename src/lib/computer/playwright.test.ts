@@ -423,6 +423,37 @@ describe("playwright driver", () => {
     expect(calls.some((c) => c.op === "end")).toBe(true);
   });
 
+  test("the only tab in the agent's own window is closed even after its page moved on", () => {
+    const signIn = "https://accounts.example/sign-in";
+    const cases = [
+      { window: "open", more: false, left: [] },
+      { window: undefined, more: false, left: [signIn] },
+      { window: "open", more: true, left: [signIn] },
+    ] as const;
+    for (const c of cases) {
+      const d = installAndStart();
+      visit(d, "https://a/");
+      let open: string[] = [signIn];
+      replies.browser_tabs = (args) => {
+        if (args.action === "close") open = open.filter((_, i) => i !== args.index);
+        const lines = open.map((url, i) => `- ${i}: [T](${url})`);
+        return { content: [{ type: "text", text: `### Result\n${lines.join("\n")}` }] };
+      };
+      if (c.more) d.call(host, "browser_tabs", { action: "new", session: "agent-A" });
+      d.endAgentWork?.(host, "agent-A", c.window);
+      expect(open).toEqual([...c.left]);
+    }
+  });
+
+  test("with the agent's window gone, no tab is asked for and the session just ends", () => {
+    const d = installAndStart();
+    visit(d, "https://a/");
+    calls.length = 0;
+    d.endAgentWork?.(host, "agent-A", "gone");
+    expect(calls.some((c) => c.op === "call" || c.op === "init")).toBe(false);
+    expect(calls.some((c) => c.op === "end")).toBe(true);
+  });
+
   test("ending an agent's work closes its tabs from the last and ends its session", () => {
     const d = installAndStart();
     visit(d, "https://a");

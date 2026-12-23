@@ -878,6 +878,20 @@ describe("browser windows", () => {
     expect(() => other.closeWindow?.(wslHost(), { pid: 1.5, window_id: 2 })).toThrow(/integer/);
   });
 
+  test("a window exists only while the pid still owns it, and an unread answer is unknown", () => {
+    const answers: Record<string, boolean | undefined> = {
+      "True\r\n": true,
+      "False\r\n": false,
+      "": undefined,
+    };
+    for (const [stdout, expected] of Object.entries(answers)) {
+      const rec = recorder(() => ({ stdout }));
+      const driver = createCuaDriver(baseDeps({ spawnSync: rec.spawnSync }));
+      expect(driver.windowExists?.(wslHost(), { pid: 7, window_id: 8 })).toBe(expected);
+      expect(rec.calls[0]?.args[2]).toContain("([IntPtr]8,[ref]$p); $p -eq 7");
+    }
+  });
+
   test("close is a no-op off Windows", () => {
     const rec = recorder();
     const driver = createCuaDriver(baseDeps({ spawnSync: rec.spawnSync }));
