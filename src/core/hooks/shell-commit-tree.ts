@@ -1,4 +1,5 @@
-import { basename, shellCommandFromTool, tokenize } from "./shell-tokens.ts";
+import { invokesGit } from "./shell-git.ts";
+import { shellCommandFromTool } from "./shell-tokens.ts";
 
 /**
  * Deny `git commit-tree` in an agent's shell command. In a checkout shared by
@@ -15,75 +16,6 @@ import { basename, shellCommandFromTool, tokenize } from "./shell-tokens.ts";
  */
 
 const OVERRIDE = "HARNERY_ALLOW_COMMIT_TREE=1";
-const SEPARATORS = new Set([";", "|", "||", "&", "&&", "(", ")", "{", "}"]);
-const KEYWORDS = new Set(["do", "if", "then", "elif", "else", "!", "while", "until", "time"]);
-const WRAPPERS = new Set(["command", "exec", "builtin", "nohup", "sudo", "doas", "env", "nice"]);
-// Git global options that consume the following token as their value.
-const GIT_VALUE_OPTIONS = new Set([
-  "-C",
-  "-c",
-  "--git-dir",
-  "--work-tree",
-  "--namespace",
-  "--exec-path",
-]);
-
-function gitSubcommand(args: { value: string; operator?: boolean }[]): string | null {
-  for (let j = 0; j < args.length; j++) {
-    const arg = args[j]!;
-    if (arg.operator) return null;
-    if (arg.value.startsWith("-")) {
-      if (GIT_VALUE_OPTIONS.has(arg.value)) j++;
-      continue;
-    }
-    return arg.value;
-  }
-  return null;
-}
-
-function invokesCommitTree(source: string, depth = 0): boolean {
-  if (depth > 8) return false;
-  const tokens = tokenize(source);
-  if (tokens.some((t) => !t.quoted && t.value === OVERRIDE)) return false;
-  let start = true;
-  let afterWrapper = false;
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i]!;
-    if (token.operator) {
-      if (SEPARATORS.has(token.value)) {
-        start = true;
-        afterWrapper = false;
-      }
-      continue;
-    }
-    if (!start) continue;
-    if (!token.quoted) {
-      if (KEYWORDS.has(token.value)) continue;
-      if (/^[A-Za-z_][A-Za-z_0-9]*=/.test(token.value)) continue;
-      if (afterWrapper && token.value.startsWith("-")) continue;
-    }
-    const name = basename(token.value);
-    if (WRAPPERS.has(name)) {
-      afterWrapper = true;
-      continue;
-    }
-    start = false;
-    afterWrapper = false;
-    if (token.quoted) continue;
-    if (name === "git" && gitSubcommand(tokens.slice(i + 1)) === "commit-tree") return true;
-    if (name === "git-commit-tree") return true;
-    if (["bash", "sh", "dash", "zsh", "ksh"].includes(name)) {
-      for (let j = i + 1; j < tokens.length && !tokens[j]!.operator; j++) {
-        if (/^-[a-z]*c[a-z]*$/.test(tokens[j]!.value)) {
-          const script = tokens[j + 1];
-          if (script && !script.operator && invokesCommitTree(script.value, depth + 1)) return true;
-          break;
-        }
-      }
-    }
-  }
-  return false;
-}
 
 export function shellCommitTreeReason(
   toolName: unknown,
@@ -91,7 +23,8 @@ export function shellCommitTreeReason(
   binName: string,
 ): string | null {
   const command = shellCommandFromTool(toolName, toolInput);
-  if (command === null || !invokesCommitTree(command)) return null;
+  if (command === null || !invokesGit(command, OVERRIDE, ([sub]) => sub === "commit-tree"))
+    return null;
   return (
     `git commit-tree blocked: building a commit by hand gets around the Git index lock, and with ` +
     `it every pre-commit check and the claim guard. When a peer's commit holds the lock, wait ` +

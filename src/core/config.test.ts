@@ -8,6 +8,7 @@ import {
   agentsGitSyncCommand,
   agentsGitSyncOnEndTurn,
   agentsRequireGitFinalization,
+  agentsWorktreePolicy,
   artifactDefaultRetentionDays,
   artifactMaxBytes,
   artifactMaxUnitBytes,
@@ -89,6 +90,21 @@ describe("config reader layer contracts", () => {
       overrides: [
         ["0", false],
         ["1", true],
+      ],
+    },
+    {
+      setting: "agents.worktrees",
+      section: "agents",
+      key: "worktrees",
+      read: agentsWorktreePolicy,
+      value: "deny",
+      other: "allow",
+      fallback: "allow",
+      layers: ["project"],
+      env: "HARNERY_AGENTS_WORKTREES",
+      overrides: [
+        ["allow", "allow"],
+        ["deny", "deny"],
       ],
     },
     {

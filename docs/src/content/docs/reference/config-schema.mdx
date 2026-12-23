@@ -28,8 +28,8 @@ The config reader (`src/core/config.ts`) owns config layering and validation. It
 files by their stat signatures, including dashboard startup and docket settings. The web
 layer separately reads the `files` path policy.
 
-Twenty settings or sections read only the project file: the `binName` pin,
-`agents.finalizationRoots`, `agents.gitSyncCommand`, `agents.gitSyncOnEndTurn`,
+Twenty-one settings or sections read only the project file: the `binName` pin,
+`agents.finalizationRoots`, `agents.gitSyncCommand`, `agents.gitSyncOnEndTurn`, `agents.worktrees`,
 `files.start_command`, `decision.share`, `feed.share`, `instructions.hostAddendumFile`,
 `instructions.autoRefresh`, `instructions.promptReminder`, `hooks.promptContext`, `hooks.codexWindowsBridge`,
 `hooks.portableCommands`, `doctor.environmentFindings`, `storage.sharing`,
@@ -132,6 +132,7 @@ times in each viewer's own display preference, the browser zone by default.
 | `finalizationRoots`      | object[] | `[]`    | Extra project-owned roots with a `git` or `output` end-turn disposition |
 | `gitSyncCommand`         | string   | none    | The project's safe catch-up command, named when the end-turn check finds the checkout behind |
 | `gitSyncOnEndTurn`       | bool     | `false` | Run `gitSyncCommand` once when the only failing end-turn findings are repository freshness, then repeat the check |
+| `worktrees`              | string   | `"allow"` | `deny` refuses agent tool calls that create a Git worktree |
 | `statusStyle`            | string   | `"box"` | End-of-turn status style: `box`, or `plain` for at most three everyday lines. Settable per machine in the local file |
 
 When enabled, automatic prompts and Stop remediation request
@@ -188,6 +189,15 @@ machine-local file cannot select a command or turn on unattended execution.
 execution still needs a project-owned command. `statusStyle` is a display
 preference, so it uses user < project < local, then `HARNERY_STATUS_STYLE`.
 Invalid style values fall through to the next valid layer, then `box`.
+
+`worktrees: "deny"` stops agents from creating worktrees. The agent hook refuses
+isolated subagents and delegated tasks, threads with a worktree strategy,
+scheduled tasks created without a thread binding, and `git worktree add`.
+Worktrees that already exist stay usable.
+When a person asks for a worktree, prefix `HARNERY_ALLOW_WORKTREE=1` to
+`git worktree add`. `HARNERY_AGENTS_WORKTREES=allow|deny` overrides the setting
+for one process. See
+[ADR 0307](/decisions/0307-refuse-worktrees-in-shared-checkouts/).
 
 ## `coord`
 
@@ -709,6 +719,7 @@ CLI flags override config per invocation:
 | `agents` | `requireGitFinalization`, `finalizationRoots` | `HARNERY_AGENTS_REQUIRE_GIT_FINALIZATION` | `finalizationRoots` is project-only and has no env override |
 | `agents` | `gitSyncCommand` | (none) | project file only; local and user files cannot select an executable |
 | `agents` | `gitSyncOnEndTurn` | `HARNERY_AGENTS_GIT_SYNC_ON_END_TURN=1\|0` | project file only; execution still needs the project command |
+| `agents` | `worktrees` | `HARNERY_AGENTS_WORKTREES=allow\|deny` | project file only |
 | `agents` | `statusStyle` | `HARNERY_STATUS_STYLE` | user < project < local; invalid values fall through |
 | `presence` | `remote_detail` | `HARNERY_PRESENCE_REMOTE_DETAIL` | user < project < local; invalid effective values use `full` |
 | `files` | `start_command` | (none) | project file only |

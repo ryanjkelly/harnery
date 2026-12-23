@@ -130,6 +130,8 @@ interface HarneryConfig {
     gitSyncCommand?: unknown;
     /** Project-only opt-in; read via `agentsGitSyncOnEndTurn()`. */
     gitSyncOnEndTurn?: unknown;
+    /** Project-only, `"allow"` or `"deny"`; read via `agentsWorktreePolicy()`. */
+    worktrees?: unknown;
     /** End-of-turn status style, `"box"` or `"plain"`; read via `resolveStatusStyle()`. */
     statusStyle?: unknown;
   };
@@ -1004,6 +1006,21 @@ export function agentsGitSyncOnEndTurn(coordRoot: string): boolean {
   if (env === "0") return false;
   if (env === "1") return true;
   return readProjectConfig(coordRoot).agents?.gitSyncOnEndTurn === true;
+}
+
+/**
+ * Whether agent tool calls may create a Git worktree (ADR 0307). Default
+ * `"allow"`: a project opts in to `"deny"`. Read only from the project file, because
+ * how work reaches the main branch is a team decision.
+ *
+ * `.harnery/config.jsonc`: `{ "agents": { "worktrees": "deny" } }`
+ *
+ * `HARNERY_AGENTS_WORKTREES=allow|deny` overrides per process.
+ */
+export function agentsWorktreePolicy(coordRoot: string): "allow" | "deny" {
+  const env = coordEnv("AGENTS_WORKTREES");
+  if (env === "allow" || env === "deny") return env;
+  return readProjectConfig(coordRoot).agents?.worktrees === "deny" ? "deny" : "allow";
 }
 
 export type StatusStyle = "box" | "plain";

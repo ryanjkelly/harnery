@@ -77,6 +77,7 @@ import {
 } from "../agents/stop-finalization.ts";
 import {
   agentsRequireGitFinalization,
+  agentsWorktreePolicy,
   coordFreshnessSeconds,
   endOfTurnStatusCommand,
   helperLimitSkipped,
@@ -174,6 +175,7 @@ import { shellRmReason } from "./shell-rm.ts";
 import { shellWaiterReason } from "./shell-waiter.ts";
 import { isSubagentTool } from "./subagent-tool.ts";
 import type { RouteNoteEvent } from "./usage-route-note.ts";
+import { worktreeReason } from "./worktree-guard.ts";
 
 interface Argv {
   eventName: string | null;
@@ -2042,6 +2044,16 @@ async function handleToolRequested(run: HookRun): Promise<number | undefined> {
     const { emitDeny } = await import("./adapter/output.ts");
     emitDeny(adapter, commitTreeReason);
     return 0;
+  }
+
+  // A project that keeps every agent in one checkout refuses new worktrees.
+  if (agentsWorktreePolicy(coordRoot) === "deny") {
+    const worktreeDenial = worktreeReason(payload?.tool_name, payload?.tool_input);
+    if (worktreeDenial) {
+      const { emitDeny } = await import("./adapter/output.ts");
+      emitDeny(adapter, worktreeDenial);
+      return 0;
+    }
   }
 
   // G-guard for ALL adapters. Claude Code previously ran this via a

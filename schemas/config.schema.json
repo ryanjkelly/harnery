@@ -52,6 +52,12 @@
           "default": false,
           "description": "When the only failing end-turn findings are repository freshness (the checkout is behind its upstream, or a submodule checkout is stale), run `gitSyncCommand` once with a bounded timeout and repeat the check. A failed or timed-out sync, a diverged checkout, and session-owned dirty or unpushed work still refuse. Needs `gitSyncCommand`. Project config only; user-global and machine-local files cannot enable command execution. Env override: HARNERY_AGENTS_GIT_SYNC_ON_END_TURN=1|0 (decision record 0256)."
         },
+        "worktrees": {
+          "type": "string",
+          "enum": ["allow", "deny"],
+          "default": "allow",
+          "description": "`deny` refuses agent tool calls that create a Git worktree: isolated subagents and delegated tasks, threads with a worktree strategy, scheduled tasks created without a thread binding, and `git worktree add`. Prefix HARNERY_ALLOW_WORKTREE=1 to `git worktree add` when a person asked for one. Project config only. Env override: HARNERY_AGENTS_WORKTREES=allow|deny (decision record 0307)."
+        },
         "finalizationRoots": {
           "type": "array",
           "default": [],

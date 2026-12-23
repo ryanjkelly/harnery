@@ -105,6 +105,38 @@ describe("agent-hook V3 hard cut", () => {
     },
   );
 
+  test("refuses worktree-creating tools only when the project denies worktrees", () => {
+    for (const adapter of ["claude-code", "codex", "cursor"] as const) {
+      const root = candidateRoot(adapter);
+      const session = `worktree-${adapter}`;
+      const delegate = (id: string) =>
+        run(
+          AGENT_HOOK,
+          ["pre-tool-use", "--adapter", adapter],
+          {
+            session_id: session,
+            conversation_id: session,
+            thread_id: session,
+            cwd: root,
+            tool_name: "mcp__t3-code__delegate_task",
+            tool_input: { task: "build", isolation: "worktree" },
+            tool_use_id: id,
+          },
+          root,
+          { HARNERY_BIN: "acme", HARNERY_AGENTS_WORKTREES: "" },
+        );
+      expect(delegate(`${adapter}-off`).stdout).not.toContain("Git worktree blocked");
+      writeFileSync(
+        join(root, ".harnery", "config.jsonc"),
+        '{ "agents": { "worktrees": "deny" } }',
+      );
+      const refused = delegate(`${adapter}-on`);
+      expect(refused.status).toBe(0);
+      expect(refused.stdout).toContain("Git worktree blocked");
+      expect(refused.stdout).toContain("deny");
+    }
+  });
+
   test("denies inline waiters through each shell adapter and permits immediate reads", () => {
     for (const adapter of ["claude-code", "cursor", "codex"] as const) {
       const root = candidateRoot(adapter);

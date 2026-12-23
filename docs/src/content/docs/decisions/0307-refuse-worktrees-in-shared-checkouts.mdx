@@ -1,0 +1,82 @@
+---
+title: "ADR 0307: Refuse worktrees in shared checkouts"
+description: "Let a project deny agent tool calls that create Git worktrees, with one deliberate shell override."
+sidebar:
+  order: 307
+---
+
+**Date:** 2026-12-22
+**Status:** Accepted
+
+## Context
+
+File claims, the commit guard and the shared index rules exist so that several
+agents can work in one checkout. ADR 0244 removed the run engine's own
+worktree provider because no real run used it.
+
+Agent apps still offer worktrees. A delegated child, a new thread or a
+scheduled task can each get one from a single tool argument. In one project, an
+agent fanned out builds that shared an output directory and chose a worktree
+per child to keep them apart. Over two days it created 20. Each took about
+5.5 GB, because a linked worktree clones every submodule again, and 13 finished
+ones stayed on disk after their commits had been copied to the main branch.
+Because those commits were cherry-picked, `git cherry` could not show that all
+of the work had landed, so cleaning up needed a review by hand.
+
+That project's written policy already said everyone works in the shared
+checkout, but in a reference page the agent had not loaded.
+
+## Decision
+
+`agents.worktrees` in the project config takes `"allow"` (the default) or
+`"deny"`. With `"deny"`, the shared PreToolUse path refuses these calls:
+
+- a subagent, delegated task or inline workflow script with
+  `isolation: "worktree"`;
+- a new thread with a `worktree` workspace strategy;
+- moving the current session into a new worktree;
+- a scheduled task that is explicitly not bound to a thread, or that is created
+  for a named project without binding it, because such a task runs in a new
+  worktree;
+- `git worktree add` as a shell command, including behind Git's global options,
+  plain wrappers such as `command` and `env`, and `bash -c`.
+
+The denial says what to do instead. For parallel builds, that is separate files
+and a separate output directory per child.
+
+Listing and removing worktrees, and entering or binding to one that already
+exists, stay allowed. `HARNERY_ALLOW_WORKTREE=1` in front of `git worktree add`
+is therefore the one deliberate way to make a worktree when a person asks for
+it, and a thread can then be started in it.
+
+The setting reads only the project file, because it is a team decision about how
+work reaches the main branch. `HARNERY_AGENTS_WORKTREES=allow|deny` overrides it
+for one process.
+
+## Alternatives considered
+
+- **Instructions only.** They were already written down, and a tool description
+  that offers isolation is closer to hand than a reference page.
+- **Deny by default.** Harnery serves projects that use worktrees on purpose, so
+  the project has to choose.
+- **Clean up afterwards.** Removal needs a check that every commit landed, and
+  the disk space is gone in the meantime.
+- **Read the person's messages for consent.** Guessing intent from chat text
+  would be unreliable in both directions.
+
+## Consequences
+
+Worktrees that a person creates in an app's interface, and scripts that call Git
+themselves, do not pass through the hook. The guard also misses a workflow
+script passed by path or name, and Git behind a wrapper that takes its own
+arguments, such as `timeout 60`. It refuses `git worktree add` for any
+repository, not only the project's. Agent apps can add new tools that create
+worktrees; the guard has to learn each one.
+
+## Validation
+
+Unit cases cover each refused and allowed tool form above, string and object
+tool inputs, and the tool prefixes different agent apps use. An agent-hook test
+confirms the refusal appears only once the project config asks for it. The
+`git commit-tree` guard now shares the same command parser, and its cases still
+pass.
