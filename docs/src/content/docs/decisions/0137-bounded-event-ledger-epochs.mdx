@@ -117,6 +117,14 @@ transaction publication and reconciliation.
 > the process exits, the lease's normal callers recover the claim by the
 > pid check.
 
+> Note (2026-12-23): an epoch replacement now holds the publication and append
+> leases from the archive until the new epoch's genesis event is committed.
+> It used to release them after the archive, so another writer could append the
+> new ledger's first row, which made the whole epoch unreadable and stopped
+> every coordination write. As a second guard, which also covers a crash after
+> the genesis manifest is published, the writer admits only that genesis event
+> while the ledger is empty. Other rows wait in the queue.
+
 ## Result
 
 A rotation on the 176 MB production epoch archived it intact and brought the

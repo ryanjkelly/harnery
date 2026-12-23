@@ -44,6 +44,7 @@ import { resolveEventLedgerRotateActiveBytesV3 } from "./rotation-config.ts";
 import { currentHarneryRuntimeBuild, liveEventV3BuildId, livePlatformV3 } from "./runtime-build.ts";
 import { eventV3PrivateLeasePathsV3 } from "./thread-leases.ts";
 import {
+  commitEventHeldLeasesV3,
   drainReadyEventsHeldLeaseV3,
   withEventV3LedgerLease,
   withEventV3PublicationLease,
@@ -81,8 +82,13 @@ export interface InitializeEventLedgerV3Input {
  * A point in an epoch replacement. `replacement_decided` comes after the
  * decision under the bootstrap lease and before the publication and append
  * leases are taken, the window in which another writer may still append.
+ * `epoch_archived` and `genesis_published` come under those leases, before the
+ * new epoch holds its genesis event.
  */
-export type EventV3EpochReplacementStepV3 = "replacement_decided";
+export type EventV3EpochReplacementStepV3 =
+  | "replacement_decided"
+  | "epoch_archived"
+  | "genesis_published";
 
 /** Why an initializer may replace the epoch present. */
 export type EventV3EpochReplacementV3 =
@@ -504,10 +510,20 @@ function initializeEventLedgerV3Locked(
   const activation = buildActivationManifestV3(activationInput(candidate, input.approvalRecordId));
 
   input.onStep?.("replacement_decided");
-  const archivedEpoch = archiveCurrentEpoch(root, createdAt, refusal, {
-    carryQueue: !(approved && replacement.command === "recover"),
-  });
-  publishControlFile(join(root, EVENT_V3_GENESIS_MANIFEST), candidate);
+  // The leases are held until the new epoch's genesis event is committed. Were
+  // they released sooner, another writer could append the first row.
+  const archivedEpoch = withEventV3PublicationLease(root, () =>
+    withEventV3LedgerLease(root, {}, () => {
+      const archived = archiveCurrentEpochHeldLeases(root, createdAt, refusal, {
+        carryQueue: !(approved && replacement.command === "recover"),
+      });
+      input.onStep?.("epoch_archived");
+      publishControlFile(join(root, EVENT_V3_GENESIS_MANIFEST), candidate);
+      input.onStep?.("genesis_published");
+      commitEventHeldLeasesV3(root, candidate.event);
+      return archived;
+    }),
+  );
   let activated: InitializeEventLedgerV3Result;
   try {
     activated = completeCandidateActivation(root, activation);
@@ -669,18 +685,18 @@ function completeCandidateActivation(
 }
 
 /**
- * Move the current epoch whole into the archive, under the publication and
- * append leases. `refusal` judges the control state read under those leases,
- * before any epoch bytes move: that read sees every row appended until the
- * leases were taken, from a witness only when it names the current storage
- * exactly and otherwise from a canonical read. A refusal leaves the epoch,
- * its queue and its control pair exactly as they were.
+ * Move the current epoch whole into the archive. The caller holds the
+ * publication and append leases. `refusal` judges the control state read under
+ * those leases, before any epoch bytes move: that read sees every row appended
+ * until the leases were taken, from a witness only when it names the current
+ * storage exactly and otherwise from a canonical read. A refusal leaves the
+ * epoch, its queue and its control pair exactly as they were.
  *
  * `carryQueue` is off for a recovery: the ledger that failed cannot judge its
  * queued rows, and the recovery receipt binds the archive to the digest taken
  * before the move, so the queue is archived as it is.
  */
-function archiveCurrentEpoch(
+function archiveCurrentEpochHeldLeases(
   root: string,
   createdAt: string,
   refusal: (control: EventV3ControlState) => string | undefined,
@@ -688,29 +704,25 @@ function archiveCurrentEpoch(
 ): string | undefined {
   const current = join(root, EVENT_V3_LEDGER_RELATIVE_ROOT);
   if (!existsSync(current)) return undefined;
-  return withEventV3PublicationLease(root, () =>
-    withEventV3LedgerLease(root, {}, () => {
-      const control = readEventV3ControlState(root);
-      const refused = refusal(control);
-      if (refused !== undefined) throw new EventV3EpochNotReplacedError(refused, control);
-      if (control.state === "active" || control.state === "candidate") {
-        drainReadyEventsHeldLeaseV3(root);
-      }
-      // An incompatible runtime cannot promote through the current authority.
-      // Validate the original schema explicitly and carry its ready bytes into
-      // its own historical file. A failed validation leaves this epoch in place.
-      if (options.carryQueue) carryReadyEventHistoryV3(current);
-      const archives = eventV3ArchivesRoot(root);
-      mkdirSync(archives, { recursive: true, mode: stateDirMode() });
-      const stamp = createdAt.replace(/[^0-9]/g, "");
-      let target = join(archives, `epoch-${stamp}`);
-      let suffix = 0;
-      while (existsSync(target)) target = join(archives, `epoch-${stamp}-${++suffix}`);
-      renameSync(current, target);
-      fsyncParentDirectory(target);
-      return target;
-    }),
-  );
+  const control = readEventV3ControlState(root);
+  const refused = refusal(control);
+  if (refused !== undefined) throw new EventV3EpochNotReplacedError(refused, control);
+  if (control.state === "active" || control.state === "candidate") {
+    drainReadyEventsHeldLeaseV3(root);
+  }
+  // An incompatible runtime cannot promote through the current authority.
+  // Validate the original schema explicitly and carry its ready bytes into
+  // its own historical file. A failed validation leaves this epoch in place.
+  if (options.carryQueue) carryReadyEventHistoryV3(current);
+  const archives = eventV3ArchivesRoot(root);
+  mkdirSync(archives, { recursive: true, mode: stateDirMode() });
+  const stamp = createdAt.replace(/[^0-9]/g, "");
+  let target = join(archives, `epoch-${stamp}`);
+  let suffix = 0;
+  while (existsSync(target)) target = join(archives, `epoch-${stamp}-${++suffix}`);
+  renameSync(current, target);
+  fsyncParentDirectory(target);
+  return target;
 }
 
 function publishControlFile(path: string, value: unknown): void {

@@ -135,7 +135,7 @@ export function writeEventV3(
   }
   const rowDigest = sha256V3(row);
   const epochTag = options.expectedGenesisId ? `-${options.expectedGenesisId}` : "";
-  const readyName = `${String(event.producer.sequence).padStart(16, "0")}-${event.event_id}-${rowDigest.slice(7)}${epochTag}.ready`;
+  const readyName = readyNameV3(event, rowDigest, epochTag);
   const readyPath = withReadyPublicationLease(coordRoot, () => {
     const paths = ensureEventV3Layout(coordRoot);
     if (options.expectedGenesisId && liveGenesisIdV3(coordRoot) !== options.expectedGenesisId) {
@@ -231,6 +231,24 @@ export function drainReadyEventsV3(coordRoot: string, options: WriteEventV3Optio
  */
 export function drainReadyEventsHeldLeaseV3(coordRoot: string): number {
   return drainReadyEventsUnderLeaseV3(eventV3Paths(coordRoot));
+}
+
+/**
+ * Commit one event when the caller already holds the publication and append
+ * leases, as an epoch replacement does for the genesis event of the new epoch.
+ */
+export function commitEventHeldLeasesV3(coordRoot: string, event: EventV3): void {
+  assertEventV3(event);
+  const row = `${canonicalJsonV3(event)}\n`;
+  const paths = ensureEventV3Layout(coordRoot);
+  const readyPath = join(paths.spool, readyNameV3(event, sha256V3(row)));
+  writeReadyRecord(paths.spool, readyPath, row, event.event_id);
+  drainReadyEventsUnderLeaseV3(paths);
+  if (existsSync(readyPath)) throw new Error("event_v3_held_lease_commit_not_committed");
+}
+
+function readyNameV3(event: EventV3, rowDigest: string, epochTag = ""): string {
+  return `${String(event.producer.sequence).padStart(16, "0")}-${event.event_id}-${rowDigest.slice(7)}${epochTag}.ready`;
 }
 
 /** Take the append lease; the caller must release it. Prefer `withEventV3LedgerLease`. */
@@ -455,7 +473,10 @@ type DoorVerdictV3<Row extends ReadyEventRowV3> =
  *   every row waits with `epoch_schema_unknown` and nothing is appended.
  * - With a genesis and committed rows but no checkpoint (the canonical read
  *   failed), every row waits with `append_checkpoint_unavailable`.
- * - Bare writer fixtures and pre-genesis bootstrap rows have no authority to
+ * - With a genesis manifest and an empty ledger, only that genesis event is
+ *   admitted. Every other row waits with `append_checkpoint_unavailable` until
+ *   it is committed, because a row before it makes the whole epoch unreadable.
+ * - Roots without a genesis manifest (bare writer fixtures) have no authority to
  *   consult; the caller keeps the within-batch causal ordering.
  */
 function doorVerdictV3<Row extends ReadyEventRowV3>(
@@ -495,11 +516,20 @@ function doorVerdictV3<Row extends ReadyEventRowV3>(
       ],
     };
   }
-  if (existsSync(join(paths.root, "genesis.json")) && statSync(paths.active).size > 0) {
+  const genesisPath = join(paths.root, "genesis.json");
+  if (existsSync(genesisPath)) {
+    const genesisId =
+      statSync(paths.active).size === 0 ? genesisIdFromManifestV3(genesisPath) : undefined;
+    const isGenesis = ({ event }: Row) =>
+      genesisId !== undefined &&
+      event.event_type === "ledger.genesis" &&
+      event.payload.genesis_id === genesisId;
     return {
       kind: "judged",
-      admitted: [],
-      waiting: rows.map((row) => ({ row, reason: "append_checkpoint_unavailable" })),
+      admitted: rows.filter(isGenesis),
+      waiting: rows
+        .filter((row) => !isGenesis(row))
+        .map((row) => ({ row, reason: "append_checkpoint_unavailable" })),
     };
   }
   return { kind: "bare" };

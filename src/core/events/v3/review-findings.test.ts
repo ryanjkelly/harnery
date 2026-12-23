@@ -402,7 +402,7 @@ describe("F4: an automatic cutover revalidates the epoch under the publication a
       onStep: (step) => steps.push(step),
     });
 
-    expect(steps).toEqual(["replacement_decided"]);
+    expect(steps).toEqual(["replacement_decided", "epoch_archived", "genesis_published"]);
     expect(rotated.state).toBe("rotated");
     expect(archiveCount(root)).toBe(1);
     const archived = join(rotated.archived_epoch!, "spool", basename(waiting.ready_path!));
@@ -421,7 +421,7 @@ describe("F4: an automatic cutover revalidates the epoch under the publication a
       onStep: (step) => steps.push(step),
     });
 
-    expect(steps).toEqual(["replacement_decided"]);
+    expect(steps).toEqual(["replacement_decided", "epoch_archived", "genesis_published"]);
     expect(refreshed.state).toBe("refreshed");
     expect(refreshed.archived_epoch).toBeDefined();
     expect(archiveCount(root)).toBe(1);
