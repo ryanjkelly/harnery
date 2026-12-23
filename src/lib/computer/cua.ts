@@ -270,6 +270,38 @@ export function cuaTakesForeground(tool: string, args: Record<string, unknown>):
   return asksForForeground(args) || asksForExistingProfile(args);
 }
 
+/**
+ * One argument quoted so a Windows program parses it back unchanged
+ * (`CommandLineToArgvW` rules). A plain argument is returned as it is.
+ */
+export function quoteWindowsArgument(value: string): string {
+  if (value !== "" && !/[\s"]/.test(value)) return value;
+  return `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
+}
+
+/**
+ * `launch_app` arguments with each `additional_arguments` entry quoted. On
+ * Windows the driver (0.49.9) joins the entries with bare spaces, so an
+ * unquoted `--profile-directory=Profile 4` reaches a browser as two arguments
+ * and creates a stray profile. Recheck this when the pinned version moves: if
+ * the driver starts quoting, remove this.
+ */
+function quoteLaunchArguments(
+  host: HostInfo,
+  tool: string,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  const extra = args.additional_arguments;
+  if (tool !== "launch_app" || !Array.isArray(extra)) return args;
+  if (host.kind !== "windows" && host.kind !== "wsl") return args;
+  return {
+    ...args,
+    additional_arguments: extra.map((value: unknown) =>
+      typeof value === "string" ? quoteWindowsArgument(value) : value,
+    ),
+  };
+}
+
 /** The pin key for this host, or undefined when no build covers it. */
 
 export function cuaPlatform(host: HostInfo, arch: string): CuaPlatform | undefined {
@@ -784,7 +816,7 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
     SESSION_ENDED.test(result.stdout) || SESSION_ENDED.test(result.stderr);
 
   function call(host: HostInfo, tool: string, args: Record<string, unknown>): DriverCallResult {
-    const argv = ["call", tool, JSON.stringify(args)];
+    const argv = ["call", tool, JSON.stringify(quoteLaunchArguments(host, tool, args))];
     let result = exec(host, argv, CALL_TIMEOUT_MS);
     // The driver ended an idle named session: start it again once, then retry once.
     if (typeof args.session === "string" && args.session !== "" && sessionEnded(result)) {

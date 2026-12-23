@@ -15,6 +15,7 @@ import {
   cuaTakesForeground,
   DAEMON_PROBE_TIMEOUT_MS,
   INSTALL_MARKER,
+  quoteWindowsArgument,
   type SpawnResult,
   START_DEADLINE_MS,
 } from "./cua.ts";
@@ -246,6 +247,38 @@ describe("running the driver", () => {
     expect(result.stderr).toBe("warn\n");
     expect(result.json).toEqual({ ok: true });
     expect(result.exitCode).toBe(0);
+  });
+
+  test("launch_app quotes additional_arguments, which the Windows driver joins with spaces", async () => {
+    const rec = recorder(() => ({ stdout: '{"pid":12}' }));
+    const { driver, host } = await installed({ spawnSync: rec.spawnSync });
+    const args = {
+      path: "C:\\Program Files\\Browser\\browser.exe",
+      additional_arguments: ["--profile-directory=Profile 4", "--new-window"],
+    };
+    driver.call(host, "launch_app", args);
+    expect(JSON.parse(rec.calls[0]?.args[2] ?? "")).toEqual({
+      path: "C:\\Program Files\\Browser\\browser.exe",
+      additional_arguments: ['"--profile-directory=Profile 4"', "--new-window"],
+    });
+    // The caller's object is left alone, and no other tool is touched.
+    expect(args.additional_arguments[0]).toBe("--profile-directory=Profile 4");
+    driver.call(host, "other_tool", { additional_arguments: ["a b"] });
+    expect(JSON.parse(rec.calls[1]?.args[2] ?? "")).toEqual({ additional_arguments: ["a b"] });
+  });
+
+  test("quoteWindowsArgument follows the Windows argument rules", () => {
+    const cases: [string, string][] = [
+      ["--new-window", "--new-window"],
+      ["C:\\dir\\", "C:\\dir\\"],
+      ["", '""'],
+      ["a b", '"a b"'],
+      ["a\tb", '"a\tb"'],
+      ['a"b', '"a\\"b"'],
+      ['a\\"b', '"a\\\\\\"b"'],
+      ["C:\\my dir\\", '"C:\\my dir\\\\"'],
+    ];
+    for (const [value, quoted] of cases) expect(quoteWindowsArgument(value)).toBe(quoted);
   });
 
   test("non-JSON output leaves json undefined; other subcommands use their vectors", async () => {

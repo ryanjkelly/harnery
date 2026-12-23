@@ -395,6 +395,9 @@ object (default `{}`). In order, the command:
    the person's keyboard and mouse are quiet, or exits 5 with nothing sent.
 5. Translates file paths in the arguments and results between WSL and Windows
    syntax, so `screenshot_out_file` or `output_path` can name a WSL path.
+   On Windows and WSL it also quotes each `additional_arguments` entry of
+   cua's `launch_app`, so an argument with a space arrives whole. Pass the
+   plain value, without quotes of your own.
 6. Replaces the value of any key ending in `png_b64`, and any other string of
    2,048 or more base64 characters, with a short `<omitted N chars; …>` note,
    so one state read cannot flood an agent's context. Pass `--keep-screenshot`
