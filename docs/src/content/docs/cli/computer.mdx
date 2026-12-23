@@ -495,7 +495,10 @@ harn computer done
 - **Cleanup.** `done`, `lease release` and `browser close` close the tabs the
   agent worked in, which removes its tab group, end its session, and then
   close its window. A tab the agent never worked in is treated as the
-  person's: it stays open, with its window, and the command says so. Chrome shows
+  person's: it stays open, with its window, and the command says so. On
+  Windows, a tab of the agent's own that the driver lost its connection to is
+  recognized by its tab group and closed too
+  ([ADR 0309](/decisions/0309-close-tabs-the-driver-lost/)). Chrome shows
   "started debugging this browser" while any agent's tab is attached.
 - **After the session.** An agent that ends without `done` has its tabs and
   window closed for it: at once when it declared its work done

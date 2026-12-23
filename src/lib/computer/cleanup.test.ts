@@ -15,6 +15,7 @@ let front: number | undefined;
 let tabCount: number | undefined;
 let windowOpen: boolean | undefined;
 let presence: Record<string, Presence>;
+let mayRemain: number;
 
 const host = (): HostInfo => ({ kind: "wsl", desktopStateDir: dir });
 const guard = () => createBrowserGuard({ dir, now: () => clock });
@@ -28,6 +29,7 @@ beforeEach(() => {
   tabCount = 1;
   windowOpen = true;
   presence = {};
+  mayRemain = 0;
 });
 
 afterEach(() => {
@@ -40,7 +42,7 @@ function sweep() {
     installedExecutable: () => "/x",
     endAgentWork: (_h: HostInfo, label: string, window?: string) => {
       order.push(`tabs ${label} ${window}`);
-      return ["Closed 1 tab."];
+      return { lines: ["Closed 1 tab."], may_remain: mayRemain };
     },
   };
   const desk = {
@@ -50,6 +52,11 @@ function sweep() {
     browserCalls: () => [],
     frontWindow: () => front,
     windowExists: () => windowOpen,
+    closeGroupTabs: (_h: HostInfo, w: { window_id: number }, label: string, max: number) => {
+      order.push(`lost ${w.window_id} ${label} ${max}`);
+      tabCount = 1;
+      return 1;
+    },
     tabCount: () => tabCount,
     call: (_h: HostInfo, tool: string) => {
       order.push(tool);
@@ -143,6 +150,16 @@ describe("closing the browser work of ended sessions (ADR 0308)", () => {
       expect(swept?.[0]?.lines?.join("\n")).toContain("may hold a tab the person opened");
       expect(order).not.toContain("window 55");
     }
+  });
+
+  test("a tab its driver lost is closed by its group name, and then the window (ADR 0309)", () => {
+    open();
+    presence.a = "done";
+    tabCount = 2;
+    mayRemain = 1;
+    const swept = sweep();
+    expect(order).toEqual(["tabs agent-A open", "lost 55 agent-A 1", "end_session", "window 55"]);
+    expect(swept?.[0]?.lines).toContain("Closed 1 more tab of yours that the driver had lost.");
   });
 
   test("the unattended close also counts tabs in a window opened over the debugging port", () => {

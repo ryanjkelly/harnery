@@ -1,0 +1,60 @@
+---
+title: "ADR 0309: Close tabs the driver lost"
+description: "ADR: cleanup recognizes an agent's own tab by its tab group when the Playwright driver lost its connection to it, and closes it before the agent's window."
+sidebar:
+  order: 309
+---
+
+**Date:** 2026-12-23
+
+**Status:** Accepted. Amends [ADR 0298](/decisions/0298-an-agents-own-window-for-its-first-tab/)
+and [ADR 0308](/decisions/0308-close-browser-work-after-a-session-ends/).
+
+## Context
+
+An agent opened a page, and its next call 20 seconds later answered from a
+blank tab. The driver had lost its connection to the first tab and started
+again with a new one. `computer done` then closed the blank tab, found one more
+tab in the window, took it for the person's and left the window open. The
+session's end could not help, because `done` had already cleared the record.
+
+The lost tab kept its tab group, named "Playwright" and the agent's name. The
+driver cannot reach it, but the browser's accessible tab strip shows the group.
+
+What broke the connection is not known. Ending the session on the server gives
+the same result, and the tests use that.
+
+## Decision
+
+1. **A reopened session keeps its history:** the addresses the agent worked at
+   and how many tabs it asked for.
+2. **After the driver has closed the tabs it knows, cleanup looks for lost ones**
+   in the agent's own window: tabs in the group with exactly the agent's name.
+   It presses each tab's own Close button, and confirms the browser's prompt to
+   delete the group. No mouse, keyboard or focus is used.
+3. **It closes nothing when a tab may be the person's:** when the driver found
+   a tab the agent never worked in, when the group holds more tabs than the
+   agent asked for, or when the window holds more than its blank tab besides.
+
+## Alternatives rejected
+
+- **Close the window with the tabs in it.** The browser then keeps the group
+  among its saved tab groups.
+- **Attach to the lost tab again.** A new driver session cannot take over a tab
+  another session opened.
+
+## Consequences
+
+- Only Windows, also from WSL, and an English browser: the prompt is found by
+  its title. Elsewhere a lost tab stays open and is reported, as before.
+- A tab a page opened by itself is not counted as asked for, so a lost one keeps
+  the window open.
+
+## Verification
+
+Tests cover the kept history, the limits and the order. On 2026-12-23, on a
+Windows desktop from WSL, a session was dropped on the server after its first
+page. The next call answered from a blank tab, and `computer done` closed both
+tabs and the window. A lost tab left by a real session was closed the same way,
+the front window did not change, and a name that only begins the same matched
+nothing.

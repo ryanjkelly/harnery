@@ -130,7 +130,10 @@ export function endDriverWork(deps: CleanupDeps, host: HostInfo, owner: LeaseOwn
     try {
       if (!driver.installedExecutable(host)) continue;
       window ??= tabWindowState(deps, host as SupportedHost, owner);
-      lines.push(...driver.endAgentWork(host, owner.label, window));
+      const ended = driver.endAgentWork(host, owner.label, window);
+      lines.push(...ended.lines);
+      if (window === "open" && ended.may_remain > 0)
+        lines.push(...closeLostTabs(deps, host as SupportedHost, owner, ended.may_remain));
     } catch {
       // best effort
     }
@@ -238,6 +241,26 @@ export function settleDebugging(driver: DesktopDriver, host: HostInfo, pid: numb
         ]
       : []),
   ];
+}
+
+/**
+ * Close the agent's tabs that its driver lost track of and that are still in
+ * the window opened for them (ADR 0309).
+ */
+function closeLostTabs(
+  deps: CleanupDeps,
+  host: SupportedHost,
+  owner: LeaseOwner,
+  max: number,
+): string[] {
+  const driver = browserDriver(deps);
+  if (!driver?.closeGroupTabs) return [];
+  let closed = 0;
+  for (const w of browserGuardFor(deps, host).work(guardOwner(owner)).windows)
+    if (w.holds_tabs) closed += driver.closeGroupTabs(host, w, owner.label, max);
+  return closed > 0
+    ? [`Closed ${closed} more tab${closed === 1 ? "" : "s"} of yours that the driver had lost.`]
+    : [];
 }
 
 /**

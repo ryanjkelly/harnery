@@ -416,7 +416,7 @@ describe("playwright driver", () => {
     };
     // Listing shows the person's tab, and closing makes it current; neither is a visit.
     d.call(host, "browser_tabs", { action: "list", session: "agent-A" });
-    const lines = d.endAgentWork?.(host, "agent-A") ?? [];
+    const { lines } = d.endAgentWork?.(host, "agent-A") ?? { lines: [] };
     expect(open.map((t) => t.url)).toEqual([shop]);
     expect(lines[0]).toContain("Closed 1 Playwright tab ");
     expect(lines[1]).toContain("Left 1 tab open that you never worked in");
@@ -440,9 +440,27 @@ describe("playwright driver", () => {
         return { content: [{ type: "text", text: `### Result\n${lines.join("\n")}` }] };
       };
       if (c.more) d.call(host, "browser_tabs", { action: "new", session: "agent-A" });
-      d.endAgentWork?.(host, "agent-A", c.window);
+      const ended = d.endAgentWork?.(host, "agent-A", c.window);
       expect(open).toEqual([...c.left]);
+      // A tab left for the person rules out closing any more by name.
+      expect(ended?.may_remain).toBe(c.left.length > 0 ? 0 : 1);
     }
+  });
+
+  test("a session the server dropped keeps what the agent did, so its lost tab can be closed", () => {
+    const d = installAndStart();
+    visit(d, "https://a/");
+    d.call(host, "browser_tabs", { action: "new", session: "agent-A" });
+    const file = join(host.desktopStateDir as string, "tools", "playwright-mcp", "sessions.json");
+    const before = JSON.parse(readFileSync(file, "utf8"))["agent-A"];
+    forgotten.add(before.sid);
+    visit(d, "https://b/");
+    const after = JSON.parse(readFileSync(file, "utf8"))["agent-A"];
+    expect(after.sid).not.toBe(before.sid);
+    expect(after.visited).toEqual(["https://a/", "https://b/"]);
+    expect(after.opened).toBe(2);
+    replies.browser_tabs = () => ({ content: [{ type: "text", text: "### Result" }] });
+    expect(d.endAgentWork?.(host, "agent-A", "open").may_remain).toBe(2);
   });
 
   test("with the agent's window gone, no tab is asked for and the session just ends", () => {
@@ -469,7 +487,7 @@ describe("playwright driver", () => {
             ],
           }
         : { content: [{ type: "text", text: "closed" }] };
-    const lines = d.endAgentWork?.(host, "agent-A") ?? [];
+    const { lines } = d.endAgentWork?.(host, "agent-A") ?? { lines: [] };
     expect(lines[0]).toContain("Closed 2 Playwright tabs");
     expect(
       calls
@@ -485,7 +503,7 @@ describe("playwright driver", () => {
     );
     expect(sessions["agent-A"]).toBeUndefined();
     // Nothing left to end the second time.
-    expect(d.endAgentWork?.(host, "agent-A")).toEqual([]);
+    expect(d.endAgentWork?.(host, "agent-A")).toEqual({ lines: [], may_remain: 0 });
   });
 
   test("only a session's first call may come to the front", () => {

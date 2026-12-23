@@ -30,6 +30,7 @@ import { windowsExecutable } from "../windows-executable.ts";
 import { INSTALL_MARKER, installPinnedArchive, markerMatches } from "./archive.ts";
 import {
   checkBrowserUrl,
+  closeGroupTabsScript,
   closeWindowScript,
   cuaBrowserCalls,
   cuaBrowserObservation,
@@ -973,6 +974,17 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
     return result.status === 0 && normalize(result.stdout).trim() === "True";
   }
 
+  function closeGroupTabs(host: HostInfo, window: WindowRef, session: string, max: number): number {
+    if (host.kind !== "windows" && host.kind !== "wsl") return 0;
+    const result = run(
+      windowsExecutable("powershell.exe"),
+      ["-NoProfile", "-Command", closeGroupTabsScript(window, session, max)],
+      { timeout: 60_000, env: baseEnv() },
+    );
+    const text = normalize(result.stdout).trim();
+    return result.status === 0 && /^\d+$/.test(text) ? Number(text) : 0;
+  }
+
   function tabCount(host: HostInfo, window: WindowRef): number | undefined {
     if (host.kind !== "windows" && host.kind !== "wsl") return undefined;
     const result = run(
@@ -1088,6 +1100,7 @@ export function createCuaDriver(deps: CuaDeps = {}): DesktopDriver {
     showTab,
     frontWindow,
     tabCount,
+    closeGroupTabs,
     settleDebugging,
     closeWindow,
     windowExists,

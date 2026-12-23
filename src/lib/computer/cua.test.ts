@@ -892,6 +892,20 @@ describe("browser windows", () => {
     }
   });
 
+  test("an agent's lost tabs are closed by group name, within the number it opened", () => {
+    const rec = recorder(() => ({ stdout: "1\r\n" }));
+    const driver = createCuaDriver(baseDeps({ spawnSync: rec.spawnSync }));
+    const w = { pid: 7, window_id: 8 };
+    expect(driver.closeGroupTabs?.(wslHost(), w, "agent-O'Neil", 2)).toBe(1);
+    const script = rec.calls[0]?.args[2] ?? "";
+    expect(script).toContain("$g=('Playwright '+[char]0xB7+' '+'agent-O''Neil');");
+    expect(script).toContain("if ($k -ge 1 -and $k -le 2 -and ([H.T]::Count($h) - $k) -le 1)");
+    const failed = recorder(() => ({ stdout: "", status: 1 }));
+    const other = createCuaDriver(baseDeps({ spawnSync: failed.spawnSync }));
+    expect(other.closeGroupTabs?.(wslHost(), w, "a", 1)).toBe(0);
+    expect(other.closeGroupTabs?.({ kind: "macos", desktopStateDir: root }, w, "a", 1)).toBe(0);
+  });
+
   test("close is a no-op off Windows", () => {
     const rec = recorder();
     const driver = createCuaDriver(baseDeps({ spawnSync: rec.spawnSync }));

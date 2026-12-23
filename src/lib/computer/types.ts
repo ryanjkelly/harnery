@@ -159,6 +159,18 @@ export interface WindowRef {
   window_id: number;
 }
 
+/** What ending one agent's work in a driver did. */
+export interface EndedAgentWork {
+  /** Plain lines to report; empty when there was no work. */
+  lines: string[];
+  /**
+   * How many tabs named for the agent may still be open in its own window and
+   * be its own: the driver can lose its connection to a tab and start again
+   * with a new one (ADR 0309). 0 when a tab was left open for the person.
+   */
+  may_remain: number;
+}
+
 /** A rectangle in the desktop coordinate space the drivers' window lists use. */
 export interface Rect {
   x: number;
@@ -275,12 +287,12 @@ export interface DesktopDriver {
   /**
    * End one agent's work in this driver (close the tabs it opened, end its
    * session) when it finishes, releases the desktop or closes its browser
-   * work. Returns plain lines to report; empty when it had none. Never throws.
+   * work. Never throws.
    * `window` is the state of the window opened for the agent's tabs: `gone`
    * means its tabs went with it, so only the session is ended. Undefined when
    * it had no window or that cannot be read (ADR 0308).
    */
-  endAgentWork?(host: HostInfo, session: string, window?: "open" | "gone"): string[];
+  endAgentWork?(host: HostInfo, session: string, window?: "open" | "gone"): EndedAgentWork;
   /**
    * Set when this call opens the agent's first tab, which the browser puts in
    * the window the person used last. The command then opens a window for the
@@ -320,6 +332,13 @@ export interface DesktopDriver {
     host: HostInfo,
     options: { url?: string; pid?: number; profile?: string },
   ): Promise<WindowRef>;
+  /**
+   * Close the tabs of one agent's tab group that are still in its own window,
+   * and return how many closed. Closes nothing when the group holds more than
+   * `max` tabs or the window holds other tabs besides its blank one, because
+   * one may then be the person's (ADR 0309).
+   */
+  closeGroupTabs?(host: HostInfo, window: WindowRef, session: string, max: number): number;
   /** Whether a window is still open in that process. Undefined when it cannot be read. */
   windowExists?(host: HostInfo, window: WindowRef): boolean | undefined;
   /** Close one window without bringing anything forward. False when it could not. */

@@ -516,6 +516,27 @@ const TAB_WINDOW_API =
       'try { n = t.get_accName(0) ?? ""; } catch { continue; } ' +
       'if (!n.Contains("Playwright") || !n.Contains(session) || index-- > 0) continue; ' +
       "if ((Convert.ToInt32(t.get_accState(0)) & 2) == 0) t.accDoDefaultAction(0); return true; } return false; }",
+    'static string Name(IAccessible a) { try { return a.get_accName(0) ?? ""; } catch { return ""; } }',
+    // A tab names its group last. Another agent's name can start with this one's.
+    'static bool Own(IAccessible t, string group) { string n = Name(t), g = "Part of group " + group; int i = n.LastIndexOf(g); ' +
+      "return i >= 0 && (i + g.Length == n.Length || !(char.IsLetterOrDigit(n[i + g.Length]) || n[i + g.Length] == (char)45)); }",
+    "public static int Own(IntPtr h, string group) { int n = 0; foreach (var t in Tabs(h)) if (Own(t, group)) n++; return n; }",
+    // 43 is a button. Its default action presses it without the mouse.
+    "static bool Press(IAccessible a, string name, int depth) { int n = 0, got; " +
+      "try { n = a.accChildCount; } catch { return false; } if (n <= 0 || depth > 25) return false; " +
+      "var c = new object[n]; if (AccessibleChildren(a, 0, n, c, out got) < 0) return false; " +
+      "for (int i = 0; i < got; i++) { var k = c[i] as IAccessible; if (k == null) continue; int r = Role(k); " +
+      "if (r == 43 && Name(k) == name) { k.accDoDefaultAction(0); return true; } " +
+      "if (r != 15 && Press(k, name, depth + 1)) return true; } return false; }",
+    "public static bool CloseOne(IntPtr h, string group) { foreach (var t in Tabs(h)) " +
+      'if (Own(t, group)) return Press(t, "Close", 0); return false; }',
+    // Closing a group's last tab asks first; saying no there would keep the tab.
+    "public static bool Confirm(uint pid) { bool done = false; EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); " +
+      "if (p != pid || !IsWindowVisible(h)) return true; var s = new StringBuilder(512); GetWindowText(h, s, 512); " +
+      'if (s.ToString() != "Close tab and delete group?") return true; object o; ' +
+      'var g = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71"); ' +
+      "if (AccessibleObjectFromWindow(h, 0, ref g, out o) >= 0 && o is IAccessible) " +
+      'done = Press((IAccessible)o, "Delete group", 0); return !done; }, IntPtr.Zero); return done; }',
   ].join(" ") +
   "'; ";
 
@@ -565,6 +586,28 @@ export function showTabScript(
     (opened
       ? "if ($now -ne $h) { $f=$now }; if ($f -ne $h) { [H.T]::HandBack($b,$h,$f) } }"
       : "if ($now -eq $h -and $f -ne $h) { [H.T]::HandBack($b,$h,$f) } }")
+  );
+}
+
+/**
+ * PowerShell that closes the tabs of one agent's tab group that are still in
+ * its own window after its driver session ended, and prints how many it closed
+ * (ADR 0309). It closes nothing when the group holds more than `max` tabs or
+ * the window holds more than one tab outside the group (the blank one it
+ * opened with), because one of them may then be the person's. The tabs are
+ * closed one by one, because closing the window would save the group.
+ */
+export function closeGroupTabsScript(window: WindowRef, session: string, max: number): string {
+  const pid = requirePositiveInteger("pid", window.pid);
+  const handle = requirePositiveInteger("window_id", window.window_id);
+  const limit = requirePositiveInteger("max", max);
+  return (
+    TAB_WINDOW_API +
+    `$p=0; $n=0; $h=[IntPtr]${handle}; $g=('Playwright '+[char]0xB7+' '+${psQuote(session)}); [void][H.T]::GetWindowThreadProcessId($h,[ref]$p); ` +
+    `if ($p -eq ${pid}) { $k=[H.T]::Own($h,$g); if ($k -ge 1 -and $k -le ${limit} -and ([H.T]::Count($h) - $k) -le 1) { ` +
+    "while ($n -lt $k -and [H.T]::CloseOne($h,$g)) { " +
+    "for ($i=0; $i -lt 12; $i++) { Start-Sleep -Milliseconds 250; [void][H.T]::Confirm($p); if ([H.T]::Own($h,$g) -lt ($k-$n)) { break } }; " +
+    "if ([H.T]::Own($h,$g) -ge ($k-$n)) { break }; $n++ } } }; $n"
   );
 }
 

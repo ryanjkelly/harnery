@@ -52,6 +52,7 @@ import type {
   DaemonStatus,
   DesktopDriver,
   DriverCallResult,
+  EndedAgentWork,
   HostInfo,
   InstallPlan,
   InstallResult,
@@ -187,8 +188,8 @@ export interface PlaywrightSession {
   typed?: boolean;
   /** Addresses the agent's own calls left a tab at, newest last (ADR 0298). */
   visited?: string[];
-  /** The agent asked for more than its first tab. */
-  more_tabs?: boolean;
+  /** Tabs the agent asked for, its first included. Absent means one. */
+  opened?: number;
   started_at: string;
 }
 
@@ -888,7 +889,13 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
       throw new Error(
         `The Playwright server did not open a session: ${raw.stderr.trim() || JSON.stringify(json ?? raw.stdout.trim()).slice(0, 300)}`,
       );
-    updateSession(host, label, () => ({ sid, started_at: new Date(now()).toISOString() }));
+    // A session opened again after the server dropped it keeps what the agent did before.
+    updateSession(host, label, (before) => ({
+      sid,
+      started_at: new Date(now()).toISOString(),
+      ...(before?.visited ? { visited: before.visited } : {}),
+      ...(before?.opened ? { opened: before.opened } : {}),
+    }));
     return sid;
   }
 
@@ -938,7 +945,7 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
       else if (READ_TOOLS.has(tool))
         updateSession(host, label, (s) => (s ? { ...s, typed: false } : s));
       if (tool === "browser_tabs" && args.action === "new")
-        updateSession(host, label, (s) => (s ? { ...s, more_tabs: true } : s));
+        updateSession(host, label, (s) => (s ? { ...s, opened: (s.opened ?? 1) + 1 } : s));
     }
     const text = renderToolResult(result);
     const address = visitedAddress(tool, args, text);
@@ -1020,15 +1027,16 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
     return undefined;
   }
 
-  function endAgentWork(host: HostInfo, label: string, window?: "open" | "gone"): string[] {
+  function endAgentWork(host: HostInfo, label: string, window?: "open" | "gone"): EndedAgentWork {
+    const none: EndedAgentWork = { lines: [], may_remain: 0 };
     try {
-      if (host.kind === "unsupported" || !host.desktopStateDir) return [];
+      if (host.kind === "unsupported" || !host.desktopStateDir) return none;
       const session = readSessions(host)[label];
-      if (!session) return [];
+      if (!session) return none;
       const record = readRecord(host);
       if (!record || !daemonStatus(host).running) {
         updateSession(host, label, () => undefined);
-        return [];
+        return none;
       }
       let closed = 0;
       let kept = 0;
@@ -1046,7 +1054,7 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
         // tab in the agent's own window is the agent's even when its page has
         // since moved to another address, as a page that asks for a sign-in does.
         const own = new Set(["about:blank", ...(session.visited ?? [])]);
-        const only = window === "open" && tabs.length === 1 && !session.more_tabs;
+        const only = window === "open" && tabs.length === 1 && (session.opened ?? 1) === 1;
         for (const { index, url } of tabs) {
           if (!own.has(url) && !only) {
             kept++;
@@ -1070,7 +1078,7 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
         // the session is forgotten either way
       }
       updateSession(host, label, () => undefined);
-      return [
+      const lines = [
         `Closed ${closed} Playwright tab${closed === 1 ? "" : "s"} and ended the Playwright session for ${label}.`,
         ...(kept > 0
           ? [
@@ -1078,8 +1086,9 @@ export function createPlaywrightDriver(deps: PlaywrightDeps = {}): DesktopDriver
             ]
           : []),
       ];
+      return { lines, may_remain: kept > 0 ? 0 : (session.opened ?? 1) };
     } catch {
-      return [];
+      return none;
     }
   }
 

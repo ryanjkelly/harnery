@@ -2713,7 +2713,7 @@ describe("computer with a background-tab driver (ADR 0276)", () => {
         : undefined;
     driver.endAgentWork = (_host, session) => {
       driver.ended.push(session);
-      return [`Closed 1 tab for ${session}.`];
+      return { lines: [`Closed 1 tab for ${session}.`], may_remain: 0 };
     };
     return driver;
   }
@@ -2815,7 +2815,7 @@ describe("an agent's own window for its first tab (ADR 0298)", () => {
       firstTab ? 0 : tool === "switch" ? 1 : undefined;
     tabs.endAgentWork = () => {
       order.push("close tabs");
-      return ["Closed 1 tab."];
+      return { lines: ["Closed 1 tab."], may_remain: 0 };
     };
     const call = tabs.call;
     tabs.call = (host, tool, args) => {
