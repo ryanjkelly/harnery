@@ -9,19 +9,22 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { UnattributedAgentsNotice } from "@/components/usage/AccountActiveAgents";
 import { UpcomingTimeline } from "@/components/usage/UpcomingTimeline";
 import { buildAgentSummaryMap } from "@/lib/agent-summary";
-import { readAgents, readInstanceIdentities } from "@/lib/coord-reader";
+import { readInstanceIdentities } from "@/lib/coord-reader";
+import { readDashboard } from "@/lib/dashboard-reader";
 import { readDevtoolsReport } from "@/lib/devtools-reader";
 import { readUsageActiveAgents } from "@/lib/usage-active-agents";
 
 export const dynamic = "force-dynamic";
 
 export default async function UsagePage() {
-  const report = await readDevtoolsReport();
+  const [report, agentsSnap] = await Promise.all([
+    readDevtoolsReport(),
+    readDashboard("agents").catch(() => undefined),
+  ]);
   const now = Date.now();
   const limitHits = activeLimitHits({ now });
-  const agentsSnap = report.tools.length > 0 ? readAgents() : undefined;
   const activeAgents =
-    report.tools.length > 0
+    report.tools.length > 0 && agentsSnap
       ? readUsageActiveAgents(report.tools, { agents: agentsSnap })
       : { byAccount: {}, unattributedByTool: {}, agentNames: [] };
   const identities = activeAgents.agentNames.length ? readInstanceIdentities() : undefined;
