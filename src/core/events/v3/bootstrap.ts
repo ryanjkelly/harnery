@@ -504,7 +504,9 @@ function initializeEventLedgerV3Locked(
   const activation = buildActivationManifestV3(activationInput(candidate, input.approvalRecordId));
 
   input.onStep?.("replacement_decided");
-  const archivedEpoch = archiveCurrentEpoch(root, createdAt, refusal);
+  const archivedEpoch = archiveCurrentEpoch(root, createdAt, refusal, {
+    carryQueue: !(approved && replacement.command === "recover"),
+  });
   publishControlFile(join(root, EVENT_V3_GENESIS_MANIFEST), candidate);
   let activated: InitializeEventLedgerV3Result;
   try {
@@ -673,11 +675,16 @@ function completeCandidateActivation(
  * leases were taken, from a witness only when it names the current storage
  * exactly and otherwise from a canonical read. A refusal leaves the epoch,
  * its queue and its control pair exactly as they were.
+ *
+ * `carryQueue` is off for a recovery: the ledger that failed cannot judge its
+ * queued rows, and the recovery receipt binds the archive to the digest taken
+ * before the move, so the queue is archived as it is.
  */
 function archiveCurrentEpoch(
   root: string,
   createdAt: string,
   refusal: (control: EventV3ControlState) => string | undefined,
+  options: { carryQueue: boolean },
 ): string | undefined {
   const current = join(root, EVENT_V3_LEDGER_RELATIVE_ROOT);
   if (!existsSync(current)) return undefined;
@@ -692,7 +699,7 @@ function archiveCurrentEpoch(
       // An incompatible runtime cannot promote through the current authority.
       // Validate the original schema explicitly and carry its ready bytes into
       // its own historical file. A failed validation leaves this epoch in place.
-      carryReadyEventHistoryV3(current);
+      if (options.carryQueue) carryReadyEventHistoryV3(current);
       const archives = eventV3ArchivesRoot(root);
       mkdirSync(archives, { recursive: true, mode: stateDirMode() });
       const stamp = createdAt.replace(/[^0-9]/g, "");

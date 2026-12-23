@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   type EventV3Fixture,
   eventV3Fixture,
@@ -11,8 +18,8 @@ import { removeDir } from "../../../../tests/helpers/remove-dir.ts";
 import { initializeEventLedgerV3 } from "./bootstrap.ts";
 import { canonicalJsonV3, sha256V3 } from "./canonical.ts";
 import type { EventV3 } from "./contract.ts";
-import { readEventV3ControlState } from "./control.ts";
-import { readLedgerV3 } from "./reader.ts";
+import { EVENT_V3_GENESIS_MANIFEST, readEventV3ControlState } from "./control.ts";
+import { digestEventV3AuthorityDirectoryV3, readLedgerV3 } from "./reader.ts";
 import { recoverInvalidEventLedgerV3 } from "./recovery.ts";
 import { eventV3RecoveryRecordsRoot } from "./recovery-record.ts";
 import { assertEventV3 } from "./validate.ts";
@@ -138,6 +145,63 @@ describe("event ledger V3 invalid-authority recovery", () => {
     const corruptReceipt = readLedgerV3(root, { authority: "active" });
     expect(corruptReceipt.complete).toBe(false);
     expect(corruptReceipt.diagnostics.map(({ code }) => code)).toContain("recovery_record_invalid");
+  });
+
+  test("recovers an epoch whose genesis event is still queued behind a foreign row", () => {
+    const root = freshRoot();
+    initializeEventLedgerV3({
+      coordRoot: root,
+      harneryBuild: "fixture-before",
+      hostBuild: "fixture-host",
+      configDigest: sha256V3("config"),
+      approvalRecordId: "fixture-initial",
+      now: () => new Date("2026-08-19T19:30:00.000Z"),
+    });
+    const initial = readEventV3ControlState(root);
+    if (initial.state !== "active") throw new Error("expected an active control state");
+    // A new epoch that stopped with its genesis manifest published, the genesis
+    // event queued, no activation, and another writer's row first in the ledger.
+    const genesisPath = join(root, EVENT_V3_GENESIS_MANIFEST);
+    const manifest = readFileSync(genesisPath, "utf8");
+    removeDir(dirname(genesisPath));
+    mkdirSync(dirname(genesisPath), { recursive: true, mode: 0o700 });
+    writeFileSync(genesisPath, manifest, { mode: 0o600 });
+    const queued = writeEventV3(root, initial.genesis.event as EventV3, { deferDrain: true });
+    const queuedBytes = readFileSync(queued.ready_path!);
+    const foreign = `${canonicalJsonV3(eventV3Fixture("command.started", 1))}\n`;
+    appendFileSync(eventV3Paths(root).active, foreign, "utf8");
+    expect(readEventV3ControlState(root)).toEqual({
+      state: "invalid",
+      reason: "ledger_integrity_failure",
+    });
+
+    const recovered = recover(root);
+
+    expect(recovered.state).toBe("recovered");
+    const archive = join(
+      root,
+      ".harnery",
+      "ledgers",
+      "v3-archives",
+      recovered.receipt.archive_directory,
+    );
+    // The failed epoch is kept as it was: nothing is carried out of its queue.
+    expect(readFileSync(join(archive, "active.ndjson"), "utf8")).toBe(foreign);
+    expect(readdirSync(join(archive, "spool"))).toEqual([basename(queued.ready_path!)]);
+    expect(readFileSync(join(archive, "spool", basename(queued.ready_path!)))).toEqual(queuedBytes);
+    expect(digestEventV3AuthorityDirectoryV3(archive)).toBe(
+      recovered.receipt.failure.authority_digest,
+    );
+    expect(readdirSync(eventV3RecoveryRecordsRoot(root))).toEqual([
+      `${recovered.receipt.recovery_id}.committed.json`,
+    ]);
+    const current = readLedgerV3(root, { authority: "active" });
+    expect(current).toMatchObject({ complete: true, diagnostics: [] });
+    expect(current.events.map(({ event }) => event.event_type)).toEqual([
+      "ledger.genesis",
+      "ledger.activated",
+    ]);
+    expect(recover(root)).toEqual({ state: "already_recovered", receipt: recovered.receipt });
   });
 });
 
