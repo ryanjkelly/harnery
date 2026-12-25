@@ -72,6 +72,7 @@ export function isConcealed(f: { type?: string; purpose?: string; value?: string
   const purpose = (f.purpose ?? "").toUpperCase();
   return (
     type === "CONCEALED" ||
+    type === "PASSWORD" ||
     type === "OTP" ||
     type === "TOTP" ||
     purpose === "PASSWORD" ||
@@ -79,6 +80,13 @@ export function isConcealed(f: { type?: string; purpose?: string; value?: string
     purpose === "TOTP" ||
     (f.value ?? "").toLowerCase().startsWith("otpauth://")
   );
+}
+
+/** The type `op` stores for a requested one; "password" and "text" are its other names. */
+function storedType(type: string | undefined): string | undefined {
+  const wanted = type?.toUpperCase();
+  if (wanted === "PASSWORD") return "CONCEALED";
+  return wanted === "TEXT" ? "STRING" : wanted;
 }
 
 /** The mask shown in place of a concealed value. */
@@ -221,7 +229,7 @@ export function buildCreateTemplate(spec: {
     } else if (login && (key === "website" || key === "url")) {
       urls.push({ href: f.value, primary: urls.length === 0 });
     } else {
-      fields.push({ label: f.label, type: (f.type ?? "STRING").toUpperCase(), value: f.value });
+      fields.push({ label: f.label, type: storedType(f.type) ?? "STRING", value: f.value });
     }
   }
   const template: Record<string, unknown> & { category?: string; fields?: OpField[] } = {
@@ -344,8 +352,7 @@ export function resolveSection(
  * closed, because changing either would be a guess.
  */
 function findWebsite(websites: OpWebsite[], label: string): OpWebsite | undefined {
-  let matches = websites.filter((site) => site.label === label);
-  if (!matches.length && label === "website") matches = websites.filter((site) => !site.label);
+  const matches = websites.filter((site) => (site.label || "website") === label);
   if (matches.length > 1) {
     throw new Error(
       `${matches.length} websites are labelled '${label}'; give each its own label in the 1Password app first`,
@@ -374,7 +381,7 @@ function verifyReturnedField(
   const matches = sectionLabel
     ? fieldsWithLabel(item, label).filter((field) => field.section?.label === sectionLabel)
     : fieldsWithLabel(item, label);
-  if (matches.length !== 1 || matches[0]?.value !== expectedValue) {
+  if (matches.length !== 1 || (matches[0]?.value ?? "") !== expectedValue) {
     throw new Error(
       `1Password edit response did not verify '${label}' (${matches.length} matching fields returned)`,
     );
@@ -680,7 +687,7 @@ export function createOpClient(config: OpHostConfig) {
         create: update.create ?? opts.create,
       });
       const value = normalizedFieldValue(update.value, update.minify);
-      const requestedType = update.type?.toUpperCase();
+      const requestedType = storedType(update.type);
       const field = requireUniqueField(item, update.field, section);
       if (field) {
         const beforeValue = field.value;
@@ -761,7 +768,7 @@ export function createOpClient(config: OpHostConfig) {
     let beforeSection: string | undefined;
     let concealed = false;
     let deduplicated = 0;
-    const requestedType = opts.type?.toUpperCase();
+    const requestedType = storedType(opts.type);
     const matching = fieldsWithLabel(item, field);
     if (matching.length > 1 && !opts.dedupe) {
       throw new Error(
@@ -772,6 +779,8 @@ export function createOpClient(config: OpHostConfig) {
     let afterType: string | undefined;
     let afterSection: string | undefined;
     if (f) {
+      // The output shows the old value too, so a field made plain stays masked.
+      const wasConcealed = isConcealed(f);
       before = f.value;
       beforeType = f.type;
       beforeSection = f.section?.id ?? f.section?.label;
@@ -780,7 +789,7 @@ export function createOpClient(config: OpHostConfig) {
       if (section) f.section = section;
       afterType = f.type;
       afterSection = f.section?.id ?? f.section?.label;
-      concealed = isConcealed(f);
+      concealed = wasConcealed || isConcealed(f);
       if (matching.length > 1) {
         let kept = false;
         item.fields = (item.fields ?? []).filter((candidate) => {
@@ -796,7 +805,7 @@ export function createOpClient(config: OpHostConfig) {
     } else if (opts.create) {
       afterType = requestedType ?? "STRING";
       afterSection = section?.id ?? section?.label;
-      concealed = afterType === "CONCEALED";
+      concealed = isConcealed({ type: afterType, value: val });
       if (!item.fields) item.fields = [];
       item.fields.push({
         label: field,

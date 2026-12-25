@@ -188,6 +188,97 @@ describe.skipIf(process.platform === "win32")("login edits through the 1Password
     );
   });
 
+  test("a save that never answers is reported as unknown, never as safe to repeat", async () => {
+    installMockOp();
+    const app = mockApp(login());
+    const hanging = client(
+      (message) =>
+        app.kinds.includes("ItemsGet") ? new Promise<string>(() => {}) : app.send(message),
+      50,
+    );
+    await expect(hanging.setTitle(t, "X")).rejects.toThrow(
+      /did not confirm the save.*read the item before running the command again/,
+    );
+    const dropped = mockApp(login());
+    let puts = 0;
+    const op = client(async (message) => {
+      const reply = await dropped.send(message);
+      if (dropped.kinds.at(-1) !== "ItemsPut") return reply;
+      puts += 1;
+      throw new Error("the daemon stopped");
+    });
+    await expect(op.setTitle(t, "X")).rejects.toThrow("did not confirm the save");
+    expect(puts).toBe(1);
+  });
+
+  test("notices a lost duplicate, a changed type, a stale title and a lost file or tag", async () => {
+    installMockOp();
+    const item = login();
+    for (const sectionId of [undefined, "extra"])
+      item.fields.push({
+        id: `pin-${sectionId}`,
+        title: "PIN",
+        fieldType: "Concealed",
+        value: "1",
+        ...(sectionId ? { sectionId } : {}),
+      });
+    item.files = [{ attributes: { id: "f1" } }];
+    const cases: Array<[(saved: SdkItem) => SdkItem, string]> = [
+      [(saved) => ({ ...saved, fields: saved.fields.slice(0, -1) }), "field 'PIN'"],
+      [
+        (saved) => ({
+          ...saved,
+          fields: saved.fields.map((f) => (f.title === "PIN" ? { ...f, fieldType: "Text" } : f)),
+        }),
+        "field 'PIN'",
+      ],
+      [(saved) => ({ ...saved, title: "NAS" }), "the title"],
+      [(saved) => ({ ...saved, files: [] }), "the attached files"],
+      [(saved) => ({ ...saved, tags: [] }), "the tags"],
+    ];
+    for (const [alter, lost] of cases) {
+      const app = mockApp(structuredClone(item));
+      app.alter = alter;
+      await expect(client(app.send).setTitle(t, "NAS 2")).rejects.toThrow(
+        `${lost} did not come back as sent`,
+      );
+    }
+  });
+
+  test("clears notes and a missing username, and refuses to conceal notes", async () => {
+    installMockOp();
+    const app = mockApp(login());
+    app.item.fields.shift();
+    const op = client(app.send);
+    await op.setField(t, "notesPlain", "");
+    await op.setField(t, "username", "");
+    expect(app.item.notes).toBe("");
+    await expect(op.setField(t, "notesPlain", "secret", { type: "concealed" })).rejects.toThrow(
+      "always plain text",
+    );
+    expect(app.item.notes).toBe("");
+  });
+
+  test("masks a field made with the password type, or made plain", async () => {
+    installMockOp();
+    const op = client(mockApp(login()).send);
+    const made = await op.setField(t, "pin", "1234", { create: true, type: "password" });
+    expect(made.concealed).toBe(true);
+    expect((await op.setField(t, "pin", "5", { type: "text" })).concealed).toBe(true);
+  });
+
+  test("a copied item keeps its fields' IDs and details", async () => {
+    const app = mockApp(login());
+    const editor = createDesktopEditor({
+      send: app.send,
+      integrationName: "Test",
+      integrationVersion: "v1",
+    });
+    const edit = await editor.open({ accountId: ACCOUNT, vaultId: "vault-1", itemId: "item-1" });
+    await edit.save({ ...structuredClone(edit.item), title: "NAS 2" });
+    expect(app.item).toEqual({ ...login(), title: "NAS 2" });
+  });
+
   test("connects again once when 1Password ended the session", async () => {
     installMockOp();
     const app = mockApp(login());
@@ -236,7 +327,7 @@ describe.skipIf(process.platform === "win32")("login edits through the 1Password
         }),
       20,
     );
-    await expect(silent.setTitle(t, "X")).rejects.toThrow("no answer from 1Password");
+    await expect(silent.setTitle(t, "X")).rejects.toThrow("nothing was changed: no answer");
     expect(stopped).toBe(true);
   });
 });

@@ -144,7 +144,7 @@ function toOpItem(raw: SdkItem): { item: OpItem; source: Map<OpField, SdkField> 
   for (const field of BUILT_IN) {
     if (!raw.fields.some((stored) => stored.id === field.id)) fields.push({ ...field });
   }
-  fields.push({ ...NOTES, ...(raw.notes ? { value: raw.notes } : {}) });
+  fields.push({ ...NOTES, value: raw.notes ?? "" });
   const urls: OpWebsite[] = raw.websites.map((site) => ({
     ...(site.label ? { label: site.label } : {}),
     href: site.url,
@@ -170,7 +170,9 @@ function applyChanges(raw: SdkItem, next: OpItem, source: Map<OpField, SdkField>
   const fields: SdkField[] = [];
   let notes: string | undefined;
   for (const field of next.fields ?? []) {
-    const stored = source.get(field);
+    // A caller that copied the fields still means the stored ones, by ID.
+    const stored =
+      source.get(field) ?? raw.fields.find((f) => f.id && f.id === field.id && !kept.has(f));
     if (stored) {
       kept.add(stored);
       const value = field.value ?? "";
@@ -185,6 +187,11 @@ function applyChanges(raw: SdkItem, next: OpItem, source: Map<OpField, SdkField>
       if (value !== stored.value || updated.fieldType !== stored.fieldType) delete updated.details;
       fields.push(updated);
     } else if (field.purpose === "NOTES") {
+      if (sdkType(field.type) !== "Text" || field.section) {
+        throw new Error(
+          "a login's notes are always plain text outside any section; store a secret in a field of its own",
+        );
+      }
       notes = field.value ?? "";
     } else if (!field.purpose || field.value) {
       fields.push({
@@ -221,11 +228,23 @@ function applyChanges(raw: SdkItem, next: OpItem, source: Map<OpField, SdkField>
 
 /** What the saved item lost or changed compared with what was sent, or null. */
 function describeLoss(sent: SdkItem, saved: SdkItem): string | null {
+  if (sent.title !== saved.title) return "the title";
+  const key = (item: SdkItem, field: SdkField) =>
+    JSON.stringify([
+      field.title,
+      field.fieldType,
+      field.value,
+      item.sections.find((s) => s.id === field.sectionId)?.title ?? "",
+    ]);
+  const returned = saved.fields.map((field) => key(saved, field));
   for (const field of sent.fields) {
-    if (!saved.fields.some((f) => f.title === field.title && f.value === field.value)) {
-      return `field '${field.title}'`;
-    }
+    const match = returned.indexOf(key(sent, field));
+    if (match < 0) return `field '${field.title}'`;
+    returned.splice(match, 1);
   }
+  const list = (item: SdkItem, name: string) => (item[name] as unknown[] | undefined) ?? [];
+  if (list(sent, "files").length !== list(saved, "files").length) return "the attached files";
+  if (JSON.stringify(list(sent, "tags")) !== JSON.stringify(list(saved, "tags"))) return "the tags";
   const sites = (item: SdkItem) =>
     JSON.stringify(item.websites.map((s) => [s.label, s.url, s.autofillBehavior]));
   if (sites(sent) !== sites(saved)) return "the websites";
@@ -259,6 +278,9 @@ const SDK_BUILD = "0060001";
 
 class SessionExpired extends Error {}
 
+/** No reply came back, so the app may or may not have acted on the message. */
+class NoReply extends Error {}
+
 /** Bind the editor to one host's connector and integration name. */
 export function createDesktopEditor(config: DesktopEditorConfig): DesktopEditor {
   const clients = new Map<string, number>();
@@ -272,16 +294,19 @@ export function createDesktopEditor(config: DesktopEditorConfig): DesktopEditor 
     });
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const noAnswer = `no answer from 1Password in ${Math.round(timeoutMs / 1000)} seconds; approve its prompt, then run the command again`;
     const expiry = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
-        reject(new Error(noAnswer));
+        reject(new NoReply(`no answer from 1Password in ${Math.round(timeoutMs / 1000)} seconds`));
         abort.abort();
       }, timeoutMs);
     });
     let reply: { success?: boolean; payload?: number[] };
     try {
       reply = JSON.parse(await Promise.race([config.send(request, abort.signal), expiry]));
+    } catch (error) {
+      const known = explain(error);
+      if (known instanceof DesktopEditorUnavailableError) throw known;
+      throw new NoReply(error instanceof Error ? error.message : String(error));
     } finally {
       clearTimeout(timer);
     }
@@ -333,6 +358,13 @@ export function createDesktopEditor(config: DesktopEditorConfig): DesktopEditor 
         return await invoke(await connect(accountId));
       }
     } catch (error) {
+      if (error instanceof NoReply) {
+        throw new Error(
+          name === "ItemsPut"
+            ? `1Password did not confirm the save (${error.message}). It may have saved the change anyway: read the item before running the command again`
+            : `nothing was changed: ${error.message}. Unlock 1Password, approve its prompt, and run the command again`,
+        );
+      }
       throw explain(error);
     }
   }

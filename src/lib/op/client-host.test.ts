@@ -393,6 +393,17 @@ describe.if(posix)("createOpClient against a fake op", () => {
         client().setWebsites({ item: "NAS" }, [{ label: "Remote", url: "https://c.example.com/" }]),
       ).rejects.toThrow("2 websites are labelled 'Remote'");
       expect(mock.calls().some((c) => c.startsWith("item edit"))).toBe(false);
+      installMockOp({
+        urls: [
+          { label: "website", href: "https://a.example.com/" },
+          { href: "https://b.example.com/" },
+        ],
+      });
+      await expect(
+        client().setWebsites({ item: "NAS" }, [
+          { label: "website", url: "https://c.example.com/" },
+        ]),
+      ).rejects.toThrow("2 websites are labelled 'website'");
     });
 
     test("fails when op's response lost or kept an address", async () => {

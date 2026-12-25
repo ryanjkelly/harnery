@@ -119,8 +119,8 @@ class CommandFailure extends Error {
 }
 
 function collect(value: string, acc: string[]): string[] {
-  acc.push(value);
-  return acc;
+  // A new array each time: Commander keeps the default one between parses.
+  return [...acc, value];
 }
 
 /** Register `op` on `program` and return it, so a host can add its own subcommands. */

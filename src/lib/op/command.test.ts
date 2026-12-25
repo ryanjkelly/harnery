@@ -267,6 +267,16 @@ describe.if(posix)("registerOpCommand", () => {
     expect(calls().length).toBe(before);
   });
 
+  test("a second parse of one program does not repeat the first one's websites", async () => {
+    mockOp({ urls: [{ label: "Portal", href: "https://example.com/" }] });
+    const h = harness();
+    const parse = (item: string, website: string) =>
+      h.op.parseAsync(["set-website", "--item", item, "--website", website], { from: "user" });
+    await parse("A", "Portal=https://example.com/");
+    await parse("B", "Portal=https://example.com/");
+    expect(h.out.data.map((d) => (d as { changes: unknown[] }).changes.length)).toEqual([1, 1]);
+  });
+
   test("delete-field requires --yes unless previewing, and errors set a nonzero exit", async () => {
     const calls = mockOp({ fields: [{ label: "f", value: "v" }] });
     const h = harness();
