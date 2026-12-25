@@ -231,6 +231,8 @@ function describeLoss(sent: SdkItem, saved: SdkItem): string | null {
   if (sent.title !== saved.title) return "the title";
   const key = (item: SdkItem, field: SdkField) =>
     JSON.stringify([
+      // 1Password may give a new field another ID, but a built-in one is known by its ID.
+      BUILT_IN.some((b) => b.id === field.id) ? field.id : "",
       field.title,
       field.fieldType,
       field.value,

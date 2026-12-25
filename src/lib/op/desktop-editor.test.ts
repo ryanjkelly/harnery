@@ -232,6 +232,13 @@ describe.skipIf(process.platform === "win32")("login edits through the 1Password
         }),
         "field 'PIN'",
       ],
+      [
+        (saved) => ({
+          ...saved,
+          fields: saved.fields.map((f) => (f.id === "password" ? { ...f, id: "other" } : f)),
+        }),
+        "field 'password'",
+      ],
       [(saved) => ({ ...saved, title: "NAS" }), "the title"],
       [(saved) => ({ ...saved, files: [] }), "the attached files"],
       [(saved) => ({ ...saved, tags: [] }), "the tags"],
