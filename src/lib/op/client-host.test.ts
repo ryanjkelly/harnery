@@ -52,6 +52,7 @@ case "$1 $2" in
     for arg in "$@"; do [[ "$prev" == "--out-file" ]] && out="$arg"; prev="$arg"; done
     cp "${work}/doc.txt" "$out" ;;
   "vault list") echo '[{"id":"v1","name":"Dev"}]' ;;
+  "item list") cat "${work}/list.json" ;;
   *) exit 90 ;;
 esac
 `,
@@ -232,6 +233,7 @@ describe.if(posix)("createOpClient against a fake op", () => {
     const attempts = [
       () => op.setField(t, "f", "x"),
       () => op.setFields(t, [{ field: "f", value: "x" }]),
+      () => op.setWebsites(t, [{ label: "website", url: "https://example.com" }]),
       () => op.setTitle(t, "x"),
       () => op.moveItem(t, "Other"),
       () => op.deleteField(t, "f"),
@@ -322,6 +324,107 @@ describe.if(posix)("createOpClient against a fake op", () => {
     expect(byLabel.api_key).toMatchObject({ type: "CONCEALED" });
     expect(byLabel.website).toBeUndefined();
     expect(template.urls).toEqual([{ href: "https://example.com", primary: true }]);
+  });
+
+  describe("websites", () => {
+    const item = () => ({
+      id: "item-1",
+      category: "LOGIN",
+      fields: [{ id: "password", label: "password", type: "CONCEALED", value: "keep" }],
+      urls: [
+        { label: "Remote", primary: true, href: "https://old.example.com/" },
+        { label: "Local", href: "http://nas:5000/" },
+        { href: "https://plain.example.com/" },
+      ],
+    });
+    const stored = (path: string) =>
+      JSON.parse(readFileSync(path, "utf8")) as ReturnType<typeof item>;
+
+    test("changes several addresses in one edit and keeps everything else", async () => {
+      const mock = installMockOp(item());
+      const result = await client().setWebsites({ item: "NAS" }, [
+        { label: "Remote", url: "https://new.example.com/" },
+        { label: "website", url: "https://plain2.example.com/" },
+      ]);
+      expect(result[0]).toEqual({
+        label: "Remote",
+        before: "https://old.example.com/",
+        after: "https://new.example.com/",
+        created: false,
+        changed: true,
+      });
+      expect(mock.calls().map((c) => c.split(" ").slice(0, 2).join(" "))).toEqual([
+        "item get",
+        "item edit",
+      ]);
+      expect(stored(mock.itemPath)).toEqual({
+        ...item(),
+        urls: [
+          { label: "Remote", primary: true, href: "https://new.example.com/" },
+          { label: "Local", href: "http://nas:5000/" },
+          { href: "https://plain2.example.com/" },
+        ],
+      });
+    });
+
+    test("adds a missing label only with create, and writes nothing when nothing changes", async () => {
+      const mock = installMockOp(item());
+      const op = client();
+      const t = { item: "NAS" };
+      const add = [{ label: "Backup", url: "https://b.example.com/" }];
+      await expect(op.setWebsites(t, add)).rejects.toThrow("pass --create to add it");
+      await op.setWebsites(t, [{ label: "Local", url: "http://nas:5000/" }]);
+      expect(mock.calls().some((c) => c.startsWith("item edit"))).toBe(false);
+      await op.setWebsites(t, add, { create: true });
+      expect(stored(mock.itemPath).urls.at(-1)).toEqual({
+        label: "Backup",
+        href: "https://b.example.com/",
+      });
+    });
+
+    test("refuses an ambiguous label", async () => {
+      const mock = installMockOp({
+        urls: [
+          { label: "Remote", href: "https://a.example.com/" },
+          { label: "Remote", href: "https://b.example.com/" },
+        ],
+      });
+      await expect(
+        client().setWebsites({ item: "NAS" }, [{ label: "Remote", url: "https://c.example.com/" }]),
+      ).rejects.toThrow("2 websites are labelled 'Remote'");
+      expect(mock.calls().some((c) => c.startsWith("item edit"))).toBe(false);
+    });
+
+    test("fails when op's response lost or kept an address", async () => {
+      const mock = installMockOp(item());
+      const path = process.env.OP_BIN as string;
+      const script = readFileSync(path, "utf8");
+      writeFileSync(path, script.replace(/cp "\$template" "[^"]+";/, ""));
+      await expect(
+        client().setWebsites({ item: "NAS" }, [
+          { label: "Remote", url: "https://new.example.com/" },
+        ]),
+      ).rejects.toThrow("did not verify the requested websites");
+      expect(stored(mock.itemPath)).toEqual(item());
+    });
+
+    test("shows an item's websites and filters a list by address", async () => {
+      installMockOp(item());
+      const op = client();
+      expect((await op.getItemFields({ item: "NAS" })).websites).toEqual(item().urls);
+      writeFileSync(
+        join(work, "list.json"),
+        JSON.stringify([
+          { id: "a", title: "NAS", urls: item().urls },
+          { id: "b", title: "Other", urls: [{ href: "https://example.org/" }] },
+          { id: "c", title: "Note" },
+        ]),
+      );
+      const found = await op.listItems({}, { website: "NAS:5000" });
+      expect(found.map((r) => r.id)).toEqual(["a"]);
+      expect(found[0]?.websites).toEqual(item().urls);
+      expect((await op.listItems()).every((r) => !("websites" in r))).toBe(true);
+    });
   });
 
   test("writes a document only to a path Git ignores inside the repository", async () => {

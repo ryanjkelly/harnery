@@ -12,7 +12,10 @@
  *    write is: get the item JSON, change it in memory, and hand `op` the whole
  *    item back, on stdin for `op.exe` or through a private template file for
  *    the native `op`. Every field the caller did not touch round-trips intact,
- *    and no secret appears in argv.
+ *    and no secret appears in argv. Two things do not survive a template
+ *    edit: `op` drops a saved passkey (it is not in the item JSON, so it
+ *    cannot be detected here; item history restores it), and it re-sorts
+ *    websites by address, keeping which one is primary.
  */
 
 import {
@@ -46,6 +49,9 @@ import type {
   OpLabelDrift,
   OpSection,
   OpTarget,
+  OpWebsite,
+  OpWebsiteUpdate,
+  OpWebsiteUpdateResult,
 } from "./types.ts";
 
 // ---------------------------------------------------------------------------
@@ -95,6 +101,7 @@ export function summarizeItem(item: OpItem, opts: { reveal?: boolean } = {}): Op
     category: item.category,
     vault: item.vault?.name,
     fields,
+    ...(item.urls?.length ? { websites: item.urls } : {}),
     duplicate_fields: Object.fromEntries([...counts].filter(([, n]) => n > 1)),
   };
 }
@@ -326,6 +333,22 @@ export function resolveSection(
   if (!item.sections) item.sections = [];
   item.sections.push(created);
   return created;
+}
+
+/**
+ * The website carrying `label`. 1Password shows a website without a label as
+ * "website", so that label also finds an unlabelled one. Two matches fail
+ * closed, because changing either would be a guess.
+ */
+function findWebsite(websites: OpWebsite[], label: string): OpWebsite | undefined {
+  let matches = websites.filter((site) => site.label === label);
+  if (!matches.length && label === "website") matches = websites.filter((site) => !site.label);
+  if (matches.length > 1) {
+    throw new Error(
+      `${matches.length} websites are labelled '${label}'; give each its own label in the 1Password app first`,
+    );
+  }
+  return matches[0];
 }
 
 function normalizedFieldValue(value: string, minify = false): string {
@@ -761,6 +784,57 @@ export function createOpClient(config: OpHostConfig) {
     };
   }
 
+  /**
+   * Change the addresses of an item's websites by label, in one get and one
+   * edit. Every update is checked before the write. With `create`, a missing
+   * label is added; an item's first website becomes its primary one. The
+   * response must show exactly the requested websites, so a website the
+   * caller did not name cannot be lost unnoticed.
+   */
+  async function setWebsites(
+    t: OpTarget,
+    updates: OpWebsiteUpdate[],
+    opts: { create?: boolean; dryRun?: boolean } = {},
+  ): Promise<OpWebsiteUpdateResult[]> {
+    assertWritable("op item edit");
+    if (!updates.length) throw new Error("a website update requires at least one website");
+    const labels = new Set<string>();
+    for (const { label, url } of updates) {
+      if (!label.trim()) throw new Error("website labels cannot be empty");
+      if (!url.trim()) throw new Error(`website '${label}' needs an address`);
+      if (labels.has(label)) throw new Error(`duplicate website update: ${label}`);
+      labels.add(label);
+    }
+
+    const item = await getItem(t);
+    const websites = (item.urls ?? []).map((site) => ({ ...site }));
+    const results = updates.map(({ label, url }): OpWebsiteUpdateResult => {
+      const site = findWebsite(websites, label);
+      if (site) {
+        const before = site.href;
+        site.href = url;
+        return { label, before, after: url, created: false, changed: before !== url };
+      }
+      if (!opts.create) {
+        throw new Error(`website not found on item: ${label} (pass --create to add it)`);
+      }
+      websites.push({ label, href: url, ...(websites.length ? {} : { primary: true }) });
+      return { label, after: url, created: true, changed: true };
+    });
+    if (!results.some((result) => result.changed)) return results;
+
+    const edited = await pipeItemEdit(t, { ...item, urls: websites }, opts.dryRun);
+    const key = (site: OpWebsite) => JSON.stringify([site.label ?? "", site.href, !!site.primary]);
+    const expected = websites.map(key).sort();
+    const actual = (edited.urls ?? []).map(key).sort();
+    if (expected.join("\n") !== actual.join("\n")) {
+      throw new Error(
+        `1Password edit response did not verify the requested websites (expected ${expected.join(", ")}; got ${actual.join(", ") || "none"})`,
+      );
+    }
+    return results;
+  }
+
   /** Rename an item. Every field and a document's files round-trip untouched. */
   async function setTitle(
     t: OpTarget,
@@ -927,8 +1001,16 @@ export function createOpClient(config: OpHostConfig) {
     return (await run(args, "op item share")).trim();
   }
 
-  /** List items, optionally within one vault. */
-  async function listItems(t: { account?: string; vault?: string } = {}): Promise<OpItemSummary[]> {
+  /**
+   * List items, optionally within one vault. With `website`, keep only items
+   * with a website address containing that text (case-insensitive) and
+   * include their websites.
+   */
+  async function listItems(
+    t: { account?: string; vault?: string } = {},
+    opts: { website?: string } = {},
+  ): Promise<OpItemSummary[]> {
+    const wanted = opts.website?.toLowerCase();
     const rows = JSON.parse(
       await run(["item", "list", ...targetArgs(t), "--format", "json"], "op item list"),
     ) as Array<{
@@ -937,13 +1019,19 @@ export function createOpClient(config: OpHostConfig) {
       vault?: { name?: string };
       category?: string;
       updated_at?: string;
+      urls?: OpWebsite[];
     }>;
-    return rows.map((r) => ({
+    const kept =
+      wanted === undefined
+        ? rows
+        : rows.filter((r) => r.urls?.some((site) => site.href.toLowerCase().includes(wanted)));
+    return kept.map((r) => ({
       id: r.id,
       title: r.title,
       vault: r.vault?.name ?? "",
       category: r.category,
       updated_at: r.updated_at,
+      ...(wanted === undefined ? {} : { websites: r.urls }),
     }));
   }
 
@@ -998,6 +1086,7 @@ export function createOpClient(config: OpHostConfig) {
     getItemFields,
     setField,
     setFields,
+    setWebsites,
     setTitle,
     moveItem,
     deleteField,

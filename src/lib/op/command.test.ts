@@ -189,7 +189,16 @@ describe.if(posix)("registerOpCommand", () => {
   test("a read-only host registers no write subcommands", () => {
     const h = harness({ writes: "refused" });
     const names = h.op.commands.map((c) => c.name());
-    for (const w of ["set", "set-many", "create", "rename", "move", "delete-field", "share"]) {
+    for (const w of [
+      "set",
+      "set-many",
+      "set-website",
+      "create",
+      "rename",
+      "move",
+      "delete-field",
+      "share",
+    ]) {
       expect(names).not.toContain(w);
     }
     expect(names).toEqual(
@@ -231,6 +240,30 @@ describe.if(posix)("registerOpCommand", () => {
     await h.run("get", "--vault", "Dev", "--item", "Mirrored", "--field", "user");
     expect(h.out.stdout).toBe("local-user");
     expect(calls()).toEqual([]);
+  });
+
+  test("set-website splits on the first equals sign and rejects a bare address", async () => {
+    const calls = mockOp({ urls: [{ label: "Portal", href: "https://example.com/?a=1" }] });
+    const h = harness();
+    await h.run("set-website", "--item", "X", "--website", "Portal=https://example.com/?a=1");
+    expect(h.out.data.at(-1)).toEqual({
+      ok: true,
+      item: "X",
+      websites: [
+        {
+          label: "Portal",
+          before: "https://example.com/?a=1",
+          after: "https://example.com/?a=1",
+          created: false,
+          changed: false,
+        },
+      ],
+      dryRun: false,
+    });
+    const before = calls().length;
+    await h.run("set-website", "--item", "X", "--website", "https://example.com/");
+    expect(h.out.errors.at(-1)?.code).toBe("bad_website");
+    expect(calls().length).toBe(before);
   });
 
   test("delete-field requires --yes unless previewing, and errors set a nonzero exit", async () => {

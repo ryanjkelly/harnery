@@ -375,11 +375,19 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
       ),
     );
 
-  accountFlags(op.command("items").description("List items (optionally within --vault)")).action(
-    guarded("op_items_failed", async (o: { account?: string; vault?: string }) => {
-      io.data({ rows: await client.listItems(scope(o)) });
-    }),
-  );
+  accountFlags(op.command("items").description("List items (optionally within --vault)"))
+    .option(
+      "--website <text>",
+      "Only items with a website address containing this text, with their websites",
+    )
+    .action(
+      guarded(
+        "op_items_failed",
+        async (o: { account?: string; vault?: string; website?: string }) => {
+          io.data({ rows: await client.listItems(scope(o), { website: o.website }) });
+        },
+      ),
+    );
 
   accountFlags(
     op.command("search").description("Search items by title substring (case-insensitive)"),
@@ -538,6 +546,43 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
           title_changed: result.titleChanged,
           dryRun: !!o.dryRun,
         });
+      },
+    ),
+  );
+
+  itemFlags(
+    op
+      .command("set-website")
+      .description("Change the address of one or more of an item's websites, in one edit")
+      .requiredOption(
+        "--website <label=url>",
+        'Website label and its new address (repeatable; an unlabelled website is "website")',
+        collect,
+        [],
+      )
+      .option("--create", "Add a website whose label the item does not have")
+      .option("--dry-run", "Preview without writing"),
+  ).action(
+    guarded(
+      "op_set_website_failed",
+      async (o: {
+        account?: string;
+        vault?: string;
+        item: string;
+        website: string[];
+        create?: boolean;
+        dryRun?: boolean;
+      }) => {
+        const updates = o.website.map((spec) => {
+          const eq = spec.indexOf("=");
+          if (eq < 0) fail("bad_website", `--website must be label=url (got: ${spec})`);
+          return { label: spec.slice(0, eq).trim(), url: spec.slice(eq + 1).trim() };
+        });
+        const websites = await client.setWebsites(target(o), updates, {
+          create: o.create,
+          dryRun: o.dryRun,
+        });
+        io.data({ ok: true, item: o.item, websites, dryRun: !!o.dryRun });
       },
     ),
   );

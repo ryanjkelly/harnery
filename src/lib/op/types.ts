@@ -109,6 +109,13 @@ export interface OpSection {
   label?: string;
 }
 
+/** One website of an item, as `op` returns it. An unlabelled website has no `label`. */
+export interface OpWebsite {
+  label?: string;
+  href: string;
+  primary?: boolean;
+}
+
 /** An item as `op item get --format json` returns it. */
 export interface OpItem {
   id?: string;
@@ -117,6 +124,7 @@ export interface OpItem {
   vault?: { id?: string; name?: string };
   fields?: OpField[];
   sections?: OpSection[];
+  urls?: OpWebsite[];
   [k: string]: unknown;
 }
 
@@ -142,6 +150,20 @@ export interface OpFieldUpdateResult {
   concealed: boolean;
 }
 
+/** One website change. `label` "website" also matches a website that has no label. */
+export interface OpWebsiteUpdate {
+  label: string;
+  url: string;
+}
+
+export interface OpWebsiteUpdateResult {
+  label: string;
+  before?: string;
+  after: string;
+  created: boolean;
+  changed: boolean;
+}
+
 /** A matched field whose stored label differs from the requested one. */
 export interface OpLabelDrift {
   id: string;
@@ -155,6 +177,8 @@ export interface OpItemSummary {
   vault: string;
   category?: string;
   updated_at?: string;
+  /** Present only when the list was filtered by website. */
+  websites?: OpWebsite[];
 }
 
 /** Item view with secrets masked unless revealed. */
@@ -164,6 +188,8 @@ export interface OpItemView {
   category?: string;
   vault?: string;
   fields: Record<string, string>;
+  /** The item's websites; absent when it has none. */
+  websites?: OpWebsite[];
   /** Labels used more than once; only one of each can appear in `fields`. */
   duplicate_fields: Record<string, number>;
 }
