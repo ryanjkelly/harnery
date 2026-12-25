@@ -249,7 +249,7 @@ describe.if(posix)("registerOpCommand", () => {
     expect(h.out.data.at(-1)).toEqual({
       ok: true,
       item: "X",
-      websites: [
+      changes: [
         {
           label: "Portal",
           before: "https://example.com/?a=1",
@@ -258,6 +258,7 @@ describe.if(posix)("registerOpCommand", () => {
           changed: false,
         },
       ],
+      websites: [{ label: "Portal", href: "https://example.com/?a=1" }],
       dryRun: false,
     });
     const before = calls().length;

@@ -346,7 +346,7 @@ describe.if(posix)("createOpClient against a fake op", () => {
         { label: "Remote", url: "https://new.example.com/" },
         { label: "website", url: "https://plain2.example.com/" },
       ]);
-      expect(result[0]).toEqual({
+      expect(result.updates[0]).toEqual({
         label: "Remote",
         before: "https://old.example.com/",
         after: "https://new.example.com/",

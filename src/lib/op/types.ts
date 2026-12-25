@@ -7,12 +7,19 @@
  * through `OpHostConfig`.
  */
 
+import type { DesktopEditor } from "./desktop-editor.ts";
+
 /** Which 1Password item an operation addresses. */
 export interface OpTarget {
   /** Sign-in address or account ID. Falls back to the host's default account. */
   account?: string;
   vault?: string;
   item: string;
+  /**
+   * Edit a login through `op` although that deletes a passkey saved on it and
+   * resets its websites' autofill settings. Only for a host with an `editor`.
+   */
+  allowPasskeyLoss?: boolean;
 }
 
 /**
@@ -80,6 +87,11 @@ export interface OpHostConfig {
   editDirPrefix: string;
   /** The host's installed forwarding helper, if it has one. */
   bridge?: BridgeResolver;
+  /**
+   * Edits logins without the losses of `op item edit` (see desktop-editor.ts).
+   * With one set, a login edit it cannot make is refused, not sent to `op`.
+   */
+  editor?: DesktopEditor;
   /** Mirrors read before a live call. Empty or absent disables local-first reads. */
   localCredentials?: LocalCredentialSource[];
   /**
@@ -114,6 +126,8 @@ export interface OpWebsite {
   label?: string;
   href: string;
   primary?: boolean;
+  /** How 1Password fills this website; known only for an item opened by the editor. */
+  autofill?: string;
 }
 
 /** An item as `op item get --format json` returns it. */

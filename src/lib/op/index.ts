@@ -3,6 +3,13 @@
 export * from "./client.ts";
 export * from "./command.ts";
 export {
+  createDesktopEditor,
+  type DesktopEditor,
+  type DesktopEditorConfig,
+  DesktopEditorUnavailableError,
+  type OpItemEdit,
+} from "./desktop-editor.ts";
+export {
   detectOp,
   isWindowsOp,
   isWslKernel,

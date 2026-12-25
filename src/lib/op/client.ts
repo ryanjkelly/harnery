@@ -12,10 +12,12 @@
  *    write is: get the item JSON, change it in memory, and hand `op` the whole
  *    item back, on stdin for `op.exe` or through a private template file for
  *    the native `op`. Every field the caller did not touch round-trips intact,
- *    and no secret appears in argv. Two things do not survive a template
- *    edit: `op` drops a saved passkey (it is not in the item JSON, so it
- *    cannot be detected here; item history restores it), and it re-sorts
- *    websites by address, keeping which one is primary.
+ *    and no secret appears in argv.
+ *
+ * A template edit still loses what the item JSON leaves out: a saved passkey,
+ * each website's autofill behavior, and the websites' order. A host that sets
+ * `editor` has its logins edited through the 1Password app instead
+ * (desktop-editor.ts); every other kind of item keeps the template path.
  */
 
 import {
@@ -30,6 +32,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { DesktopEditorUnavailableError, type OpItemEdit } from "./desktop-editor.ts";
 import {
   detectOp,
   isWindowsOp,
@@ -585,6 +588,49 @@ export function createOpClient(config: OpHostConfig) {
     return edited;
   }
 
+  /** The account ID the editor needs, from an ID, an aliased address, or `op`'s account list. */
+  async function accountIdFor(account?: string): Promise<string> {
+    const chosen = accountArg(account ?? config.defaultAccount ?? "");
+    if (/^[A-Z0-9]{26}$/.test(chosen)) return chosen;
+    const accounts = await listAccounts();
+    const matches = chosen
+      ? accounts.filter((a) => a.url === chosen || a.email === chosen || a.user_uuid === chosen)
+      : accounts;
+    if (matches.length === 1 && matches[0]) return matches[0].account_uuid;
+    throw new Error(
+      `cannot tell which 1Password account to edit; pass --account with the account_uuid from ${binName} op accounts`,
+    );
+  }
+
+  /**
+   * Open an item for editing: a login through the host's editor when it has
+   * one, anything else through `op`. A login the editor cannot reach is
+   * refused, because `op` would delete a passkey nobody can see.
+   */
+  async function openEdit(t: OpTarget): Promise<OpItemEdit> {
+    const item = await getItem(t);
+    const throughOp: OpItemEdit = {
+      item,
+      keepsWebsiteOrder: false,
+      save: (next, dryRun) => pipeItemEdit(t, next, dryRun),
+    };
+    if (!config.editor || t.allowPasskeyLoss) return throughOp;
+    if ((item.category ?? "").toUpperCase() !== "LOGIN") return throughOp;
+    if (!item.id || !item.vault?.id) throw new Error("op did not return the item's vault");
+    try {
+      return await config.editor.open({
+        accountId: await accountIdFor(t.account),
+        vaultId: item.vault.id,
+        itemId: item.id,
+      });
+    } catch (error) {
+      if (!(error instanceof DesktopEditorUnavailableError)) throw error;
+      throw new Error(
+        `login not changed: ${error.message}. The other way to edit it, through op, deletes any passkey saved on it and resets its websites' autofill settings; pass --allow-passkey-loss only when the login has no passkey`,
+      );
+    }
+  }
+
   /** Read one field's value by label. Returns "" when the field is absent. */
   async function getField(t: OpTarget, field: string): Promise<string> {
     return requireUniqueField(await getItem(t), field)?.value ?? "";
@@ -626,7 +672,8 @@ export function createOpClient(config: OpHostConfig) {
       labels.add(key);
     }
 
-    const item = await getItem(t);
+    const edit = await openEdit(t);
+    const item = edit.item;
     const results: OpFieldUpdateResult[] = [];
     for (const update of updates) {
       const section = resolveSection(item, update.section, {
@@ -674,7 +721,7 @@ export function createOpClient(config: OpHostConfig) {
 
     const titleChanged = opts.title !== undefined && item.title !== opts.title;
     if (opts.title !== undefined) item.title = opts.title;
-    const edited = await pipeItemEdit(t, item, opts.dryRun);
+    const edited = await edit.save(item, opts.dryRun);
     for (const update of updates) {
       verifyReturnedField(
         edited,
@@ -703,7 +750,8 @@ export function createOpClient(config: OpHostConfig) {
     opts: SetFieldOptions = {},
   ): Promise<SetFieldResult> {
     assertWritable("op item edit");
-    const item = await getItem(t);
+    const edit = await openEdit(t);
+    const item = edit.item;
     const section = resolveSection(item, opts.section, { create: opts.create });
     const val = normalizedFieldValue(value, opts.minify);
 
@@ -763,7 +811,7 @@ export function createOpClient(config: OpHostConfig) {
 
     const titleChanged = opts.title !== undefined && item.title !== opts.title;
     if (opts.title !== undefined) item.title = opts.title;
-    const edited = await pipeItemEdit(t, item, opts.dryRun);
+    const edited = await edit.save(item, opts.dryRun);
     verifyReturnedField(edited, field, val, opts.section);
     if (opts.title !== undefined && edited.title !== opts.title) {
       throw new Error("1Password edit response did not verify the requested title");
@@ -787,17 +835,23 @@ export function createOpClient(config: OpHostConfig) {
   /**
    * Change the addresses of an item's websites by label, in one get and one
    * edit. Every update is checked before the write. With `create`, a missing
-   * label is added; an item's first website becomes its primary one. The
-   * response must show exactly the requested websites, so a website the
-   * caller did not name cannot be lost unnoticed.
+   * label is added; an item's first website becomes its primary one. With
+   * `order`, the named websites come first in that order and the rest follow.
+   * The response must show exactly the requested websites, so a website the
+   * caller did not name cannot be lost unnoticed. `websites` is the resulting
+   * list; from the editor it is in stored order, which `op` never shows, and
+   * without the primary marker, which 1Password does not report there.
    */
   async function setWebsites(
     t: OpTarget,
     updates: OpWebsiteUpdate[],
-    opts: { create?: boolean; dryRun?: boolean } = {},
-  ): Promise<OpWebsiteUpdateResult[]> {
+    opts: { create?: boolean; dryRun?: boolean; order?: string[] } = {},
+  ): Promise<{ updates: OpWebsiteUpdateResult[]; websites: OpWebsite[] }> {
     assertWritable("op item edit");
-    if (!updates.length) throw new Error("a website update requires at least one website");
+    const order = opts.order ?? [];
+    if (new Set(order).size !== order.length) throw new Error("a website is ordered twice");
+    if (!updates.length && !order.length)
+      throw new Error("a website update requires at least one website");
     const labels = new Set<string>();
     for (const { label, url } of updates) {
       if (!label.trim()) throw new Error("website labels cannot be empty");
@@ -806,8 +860,14 @@ export function createOpClient(config: OpHostConfig) {
       labels.add(label);
     }
 
-    const item = await getItem(t);
-    const websites = (item.urls ?? []).map((site) => ({ ...site }));
+    const edit = await openEdit(t);
+    const item = edit.item;
+    if (order.length && !edit.keepsWebsiteOrder) {
+      throw new Error(
+        "op cannot store the order of websites; only a login edited through the 1Password app keeps it",
+      );
+    }
+    let websites = (item.urls ?? []).map((site) => ({ ...site }));
     const results = updates.map(({ label, url }): OpWebsiteUpdateResult => {
       const site = findWebsite(websites, label);
       if (site) {
@@ -818,21 +878,40 @@ export function createOpClient(config: OpHostConfig) {
       if (!opts.create) {
         throw new Error(`website not found on item: ${label} (pass --create to add it)`);
       }
-      websites.push({ label, href: url, ...(websites.length ? {} : { primary: true }) });
+      websites.push({
+        label,
+        href: url,
+        ...(websites.length || edit.keepsWebsiteOrder ? {} : { primary: true }),
+      });
       return { label, after: url, created: true, changed: true };
     });
-    if (!results.some((result) => result.changed)) return results;
+    if (order.length) {
+      const first = order.map((label) => {
+        const site = findWebsite(websites, label);
+        if (!site) throw new Error(`website not found on item: ${label}`);
+        return site;
+      });
+      const reordered = [...first, ...websites.filter((site) => !first.includes(site))];
+      const moved = reordered.some((site, i) => site !== websites[i]);
+      websites = reordered;
+      if (!moved && !results.some((result) => result.changed))
+        return { updates: results, websites };
+    } else if (!results.some((result) => result.changed)) return { updates: results, websites };
 
-    const edited = await pipeItemEdit(t, { ...item, urls: websites }, opts.dryRun);
+    const edited = await edit.save({ ...item, urls: websites }, opts.dryRun);
     const key = (site: OpWebsite) => JSON.stringify([site.label ?? "", site.href, !!site.primary]);
-    const expected = websites.map(key).sort();
-    const actual = (edited.urls ?? []).map(key).sort();
+    const expected = websites.map(key);
+    const actual = (edited.urls ?? []).map(key);
+    if (!edit.keepsWebsiteOrder) {
+      expected.sort();
+      actual.sort();
+    }
     if (expected.join("\n") !== actual.join("\n")) {
       throw new Error(
         `1Password edit response did not verify the requested websites (expected ${expected.join(", ")}; got ${actual.join(", ") || "none"})`,
       );
     }
-    return results;
+    return { updates: results, websites: edited.urls ?? [] };
   }
 
   /** Rename an item. Every field and a document's files round-trip untouched. */
@@ -842,9 +921,9 @@ export function createOpClient(config: OpHostConfig) {
     opts: { dryRun?: boolean } = {},
   ): Promise<void> {
     assertWritable("op item edit");
-    const item = await getItem(t);
-    item.title = title;
-    await pipeItemEdit(t, item, opts.dryRun);
+    const edit = await openEdit(t);
+    edit.item.title = title;
+    await edit.save(edit.item, opts.dryRun);
   }
 
   /** Move an item to another vault without exposing its fields. */
@@ -878,13 +957,14 @@ export function createOpClient(config: OpHostConfig) {
     opts: { dryRun?: boolean } = {},
   ): Promise<void> {
     assertWritable("op item edit");
-    const item = await getItem(t);
+    const edit = await openEdit(t);
+    const item = edit.item;
     const fields = item.fields ?? [];
     const idx = fields.findIndex((x) => x.label === field);
     if (idx < 0) throw new Error(`field not found on item: ${field}`);
     fields.splice(idx, 1);
     item.fields = fields;
-    const after = await pipeItemEdit(t, item, opts.dryRun);
+    const after = await edit.save(item, opts.dryRun);
     if (!opts.dryRun && (after.fields ?? []).some((x) => x.label === field)) {
       throw new Error(
         `field '${field}' survived deletion; is it a built-in field, or a malformed item? Try the 1Password app`,

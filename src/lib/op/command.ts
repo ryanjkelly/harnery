@@ -142,10 +142,16 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
   const resolveAccount = (account?: string): string | undefined =>
     account || fromEnv(accountEnv) || defaultAccount;
   const resolveVault = (vault?: string): string | undefined => vault || fromEnv(vaultEnv);
-  const target = (o: { account?: string; vault?: string; item: string }): OpTarget => ({
+  const target = (o: {
+    account?: string;
+    vault?: string;
+    item: string;
+    allowPasskeyLoss?: boolean;
+  }): OpTarget => ({
     account: resolveAccount(o.account),
     vault: resolveVault(o.vault),
     item: o.item,
+    ...(o.allowPasskeyLoss ? { allowPasskeyLoss: true } : {}),
   });
   const scope = (o: { account?: string; vault?: string }) => ({
     account: resolveAccount(o.account),
@@ -178,6 +184,14 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
       "--item <name|id>",
       "1Password item (name, ID, or share link)",
     );
+  /** Item flags for a command that edits one, plus the way past the login editor. */
+  const editFlags = (cmd: Command): Command =>
+    client.config.editor
+      ? itemFlags(cmd).option(
+          "--allow-passkey-loss",
+          "Edit a login through op when the 1Password app cannot do it; deletes any passkey on it",
+        )
+      : itemFlags(cmd);
   const secretFlags = (cmd: Command): Command =>
     masked
       ? cmd
@@ -432,7 +446,7 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
 
   if (!writes) return op;
 
-  itemFlags(
+  editFlags(
     op
       .command("set")
       .description(
@@ -442,7 +456,10 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
       .option("--value <v>", "Value to store (omit with --stdin)")
       .option("--stdin", "Read the value from stdin (keeps secrets out of argv)")
       .option("--create", "Create the field if it does not exist")
-      .option("--type <type>", "Field type when creating (text|concealed|email|url|...)", "text")
+      .option(
+        "--type <type>",
+        "Field type (text|concealed|email|url|...); a new field is text, an existing one keeps its type",
+      )
       .option("--minify", "If the value is JSON, store it compact")
       .option("--section <label>", "Place the field in this section (created only with --create)")
       .option("--dedupe", "Keep one matching field and remove duplicate labels during this write")
@@ -502,7 +519,7 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
     ),
   );
 
-  itemFlags(
+  editFlags(
     op
       .command("set-many")
       .description(
@@ -550,13 +567,19 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
     ),
   );
 
-  itemFlags(
+  editFlags(
     op
       .command("set-website")
-      .description("Change the address of one or more of an item's websites, in one edit")
-      .requiredOption(
+      .description("Change the address or order of an item's websites, in one edit")
+      .option(
         "--website <label=url>",
         'Website label and its new address (repeatable; an unlabelled website is "website")',
+        collect,
+        [],
+      )
+      .option(
+        "--order <label>",
+        "Put this website first; repeat to order the ones after it (logins edited through the 1Password app only)",
         collect,
         [],
       )
@@ -570,6 +593,7 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
         vault?: string;
         item: string;
         website: string[];
+        order: string[];
         create?: boolean;
         dryRun?: boolean;
       }) => {
@@ -578,11 +602,18 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
           if (eq < 0) fail("bad_website", `--website must be label=url (got: ${spec})`);
           return { label: spec.slice(0, eq).trim(), url: spec.slice(eq + 1).trim() };
         });
-        const websites = await client.setWebsites(target(o), updates, {
+        const result = await client.setWebsites(target(o), updates, {
           create: o.create,
+          order: o.order,
           dryRun: o.dryRun,
         });
-        io.data({ ok: true, item: o.item, websites, dryRun: !!o.dryRun });
+        io.data({
+          ok: true,
+          item: o.item,
+          changes: result.updates,
+          websites: result.websites,
+          dryRun: !!o.dryRun,
+        });
       },
     ),
   );
@@ -661,7 +692,7 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
     ),
   );
 
-  itemFlags(op.command("rename").description("Rename an item's title"))
+  editFlags(op.command("rename").description("Rename an item's title"))
     .requiredOption("--title <title>", "New item title")
     .option("--dry-run", "Preview without writing")
     .action(
@@ -695,7 +726,7 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
       ),
     );
 
-  itemFlags(
+  editFlags(
     op
       .command("delete-field")
       .description("Delete a custom field; other fields are untouched")
