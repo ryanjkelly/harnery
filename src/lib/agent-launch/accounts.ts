@@ -212,5 +212,7 @@ export function accountLaunchEnv(
     remove();
     throw err;
   }
-  return { env: { HOME: home }, cleanup: remove };
+  // On a Mac agy keeps its sign-in in the Keychain, which macOS looks for under
+  // HOME. Without this, every run opens a "Keychain Not Found" window and waits.
+  return { env: { HOME: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true" }, cleanup: remove };
 }

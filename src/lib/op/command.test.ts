@@ -267,6 +267,21 @@ describe.if(posix)("registerOpCommand", () => {
     expect(calls().length).toBe(before);
   });
 
+  test("masks a website address that holds a one-time-code secret", async () => {
+    const secret = "otpauth://totp/x?secret=ABC";
+    mockOp({
+      urls: [
+        { label: "Setup", href: secret },
+        { label: "Portal", href: "https://a.example.com/" },
+      ],
+    });
+    const h = harness();
+    await h.run("item", "--item", "X");
+    await h.run("set-website", "--item", "X", "--website", `Setup=${secret}`);
+    expect(h.out.data).toHaveLength(2);
+    expect(JSON.stringify(h.out.data)).not.toContain("ABC");
+  });
+
   test("a second parse of one program does not repeat the first one's websites", async () => {
     mockOp({ urls: [{ label: "Portal", href: "https://example.com/" }] });
     const h = harness();

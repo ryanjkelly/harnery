@@ -221,9 +221,20 @@ function applyChanges(raw: SdkItem, next: OpItem, source: Map<OpField, SdkField>
     websites: (next.urls ?? []).map((site) => ({
       url: site.href,
       label: site.label ?? "",
-      autofillBehavior: site.autofill ?? "AnywhereOnWebsite",
+      autofillBehavior: site.autofill ?? storedAutofill(raw, site),
     })),
   };
+}
+
+/** The autofill setting of a website given without one: its stored setting, or the default for a new one. */
+function storedAutofill(raw: SdkItem, site: OpWebsite): string {
+  const same = raw.websites.filter((s) => s.url === site.href);
+  const matches = same.length ? same : raw.websites.filter((s) => s.label === (site.label ?? ""));
+  const settings = new Set(matches.map((s) => s.autofillBehavior));
+  if (settings.size > 1) {
+    throw new Error(`cannot tell which autofill setting website '${site.label ?? ""}' has`);
+  }
+  return [...settings][0] ?? "AnywhereOnWebsite";
 }
 
 /** What the saved item lost or changed compared with what was sent, or null. */
@@ -273,6 +284,10 @@ function explain(error: unknown): Error {
     );
   }
   return new Error(`1Password app: ${message}`);
+}
+
+function unconfirmed(reason: string): string {
+  return `1Password did not confirm the save (${reason}). It may have saved the change anyway: read the item before running the command again`;
 }
 
 /** The connector's format these messages follow (1Password SDK 0.6.0). */
@@ -345,12 +360,20 @@ export function createDesktopEditor(config: DesktopEditorConfig): DesktopEditor 
   }
 
   async function call(accountId: string, name: string, parameters: unknown): Promise<SdkItem> {
-    const invoke = async (clientId: number) =>
-      JSON.parse(
-        await message(accountId, "invoke", {
-          invocation: { clientId, parameters: { name, parameters } },
-        }),
-      ) as SdkItem;
+    const invoke = async (clientId: number) => {
+      const reply = await message(accountId, "invoke", {
+        invocation: { clientId, parameters: { name, parameters } },
+      });
+      try {
+        const item = JSON.parse(reply) as SdkItem;
+        for (const part of [item.fields, item.sections, item.websites]) {
+          if (!Array.isArray(part)) throw new Error("incomplete item");
+        }
+        return item;
+      } catch {
+        throw new NoReply("its reply was not a readable item");
+      }
+    };
     try {
       try {
         return await invoke(clients.get(accountId) ?? (await connect(accountId)));
@@ -363,7 +386,7 @@ export function createDesktopEditor(config: DesktopEditorConfig): DesktopEditor 
       if (error instanceof NoReply) {
         throw new Error(
           name === "ItemsPut"
-            ? `1Password did not confirm the save (${error.message}). It may have saved the change anyway: read the item before running the command again`
+            ? unconfirmed(error.message)
             : `nothing was changed: ${error.message}. Unlock 1Password, approve its prompt, and run the command again`,
         );
       }
@@ -383,13 +406,20 @@ export function createDesktopEditor(config: DesktopEditorConfig): DesktopEditor 
           // The connector has no preview, so a dry run shows what would be sent.
           if (dryRun) return toOpItem(sent).item;
           const saved = await call(accountId, "ItemsPut", { item: sent });
-          const loss = describeLoss(sent, saved);
+          let loss: string | null;
+          let result: OpItem;
+          try {
+            loss = describeLoss(sent, saved);
+            result = toOpItem(saved).item;
+          } catch {
+            throw new Error(unconfirmed("its reply was not a readable item"));
+          }
           if (loss) {
             throw new Error(
               `1Password saved the item but ${loss} did not come back as sent; compare it with the previous version in the item's history`,
             );
           }
-          return toOpItem(saved).item;
+          return result;
         },
       };
     },

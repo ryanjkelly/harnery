@@ -74,6 +74,7 @@ describe("accountLaunchEnv", () => {
       );
       const home = launch.env.HOME;
       expect(home).toBeDefined();
+      expect(launch.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("true");
       const base = join(env.XDG_RUNTIME_DIR, "harnery-agy");
       expect(dirname(home as string)).toBe(base);
       const copy = join(home as string, ".gemini", "antigravity-cli", "antigravity-oauth-token");

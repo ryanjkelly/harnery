@@ -286,6 +286,54 @@ describe.skipIf(process.platform === "win32")("login edits through the 1Password
     expect(app.item).toEqual({ ...login(), title: "NAS 2" });
   });
 
+  test("refuses an item op gave no category for, since it may be a login", async () => {
+    const calls = installMockOp("");
+    const app = mockApp(login());
+    await expect(client(app.send).setTitle(t, "X")).rejects.toThrow("it may be a login");
+    expect(calls()).toEqual(["item get"]);
+  });
+
+  test("a website given without an autofill setting keeps the stored one", async () => {
+    const app = mockApp(login());
+    const editor = createDesktopEditor({
+      send: app.send,
+      integrationName: "Test",
+      integrationVersion: "v1",
+    });
+    const open = () => editor.open({ accountId: ACCOUNT, vaultId: "vault-1", itemId: "item-1" });
+    const edit = await open();
+    const urls = [
+      { label: "Remote", href: "https://new.example.com/" },
+      { label: "New", href: "https://n.example.com/" },
+    ];
+    await edit.save({ ...edit.item, urls });
+    expect(app.item.websites.map((s) => s.autofillBehavior)).toEqual([
+      "Never",
+      "AnywhereOnWebsite",
+    ]);
+    const twins = await open();
+    twins.item.urls = (twins.item.urls ?? []).map((site) => ({ ...site, label: "Same" }));
+    await twins.save(twins.item);
+    const last = await open();
+    await expect(
+      last.save({ ...last.item, urls: [{ label: "Same", href: "https://other.example.com/" }] }),
+    ).rejects.toThrow("cannot tell which autofill setting");
+  });
+
+  test("an unreadable reply to a save is reported as unknown", async () => {
+    installMockOp();
+    for (const text of ["", "{}", '{"title":"X","fields":[null],"sections":[],"websites":[]}']) {
+      const app = mockApp(login());
+      const op = client(async (message) => {
+        const reply = await app.send(message);
+        return app.kinds.at(-1) === "ItemsPut"
+          ? JSON.stringify({ success: true, payload: [...Buffer.from(text)] })
+          : reply;
+      });
+      await expect(op.setTitle(t, "X")).rejects.toThrow("did not confirm the save");
+    }
+  });
+
   test("connects again once when 1Password ended the session", async () => {
     installMockOp();
     const app = mockApp(login());

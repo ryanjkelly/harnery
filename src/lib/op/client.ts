@@ -92,6 +92,16 @@ function storedType(type: string | undefined): string | undefined {
 /** The mask shown in place of a concealed value. */
 export const MASK = "••••••";
 
+/** A website address for output; a one-time-code setup address holds a secret. */
+export function shownAddress(address: string): string {
+  return isConcealed({ value: address }) ? MASK : address;
+}
+
+/** Websites for output, with secret addresses masked. */
+export function shownWebsites(websites: OpWebsite[]): OpWebsite[] {
+  return websites.map((site) => ({ ...site, href: shownAddress(site.href) }));
+}
+
 /**
  * Item fields as a label-to-value map with concealed values masked unless
  * `reveal`. `duplicate_fields` counts labels used more than once, because
@@ -112,7 +122,7 @@ export function summarizeItem(item: OpItem, opts: { reveal?: boolean } = {}): Op
     category: item.category,
     vault: item.vault?.name,
     fields,
-    ...(item.urls?.length ? { websites: item.urls } : {}),
+    ...(item.urls?.length ? { websites: opts.reveal ? item.urls : shownWebsites(item.urls) } : {}),
     duplicate_fields: Object.fromEntries([...counts].filter(([, n]) => n > 1)),
   };
 }
@@ -622,7 +632,12 @@ export function createOpClient(config: OpHostConfig) {
       save: (next, dryRun) => pipeItemEdit(t, next, dryRun),
     };
     if (!config.editor || t.allowPasskeyLoss) return throughOp;
-    if ((item.category ?? "").toUpperCase() !== "LOGIN") return throughOp;
+    if (!item.category) {
+      throw new Error(
+        "op did not say what kind of item this is, so it may be a login; not changed",
+      );
+    }
+    if (item.category.toUpperCase() !== "LOGIN") return throughOp;
     if (!item.id || !item.vault?.id) throw new Error("op did not return the item's vault");
     try {
       return await config.editor.open({
@@ -909,6 +924,7 @@ export function createOpClient(config: OpHostConfig) {
 
     const edited = await edit.save({ ...item, urls: websites }, opts.dryRun);
     const key = (site: OpWebsite) => JSON.stringify([site.label ?? "", site.href, !!site.primary]);
+    const shown = (sites: OpWebsite[]) => shownWebsites(sites).map(key).join(", ") || "none";
     const expected = websites.map(key);
     const actual = (edited.urls ?? []).map(key);
     if (!edit.keepsWebsiteOrder) {
@@ -917,7 +933,7 @@ export function createOpClient(config: OpHostConfig) {
     }
     if (expected.join("\n") !== actual.join("\n")) {
       throw new Error(
-        `1Password edit response did not verify the requested websites (expected ${expected.join(", ")}; got ${actual.join(", ") || "none"})`,
+        `1Password edit response did not verify the requested websites (expected ${shown(websites)}; got ${shown(edited.urls ?? [])})`,
       );
     }
     return { updates: results, websites: edited.urls ?? [] };
@@ -1120,7 +1136,7 @@ export function createOpClient(config: OpHostConfig) {
       vault: r.vault?.name ?? "",
       category: r.category,
       updated_at: r.updated_at,
-      ...(wanted === undefined ? {} : { websites: r.urls }),
+      ...(wanted === undefined ? {} : { websites: r.urls && shownWebsites(r.urls) }),
     }));
   }
 

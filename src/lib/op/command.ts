@@ -12,7 +12,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Command } from "commander";
-import { MASK, type OpClient } from "./client.ts";
+import { MASK, type OpClient, shownAddress, shownWebsites } from "./client.ts";
 import type { LocalCredentials } from "./local-credentials.ts";
 import { readStdinText } from "./process.ts";
 import type { OpTarget } from "./types.ts";
@@ -610,8 +610,12 @@ export function registerOpCommand(program: Command, options: OpCommandOptions): 
         io.data({
           ok: true,
           item: o.item,
-          changes: result.updates,
-          websites: result.websites,
+          changes: result.updates.map((change) => ({
+            ...change,
+            ...(change.before === undefined ? {} : { before: shownAddress(change.before) }),
+            after: shownAddress(change.after),
+          })),
+          websites: shownWebsites(result.websites),
           dryRun: !!o.dryRun,
         });
       },
