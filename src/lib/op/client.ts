@@ -63,9 +63,9 @@ import type {
 
 /**
  * True for fields whose value grants access: concealed and password fields,
- * one-time-password fields, and any value that is an OTP setup URI
- * (`otpauth://`, which carries the seed) even in a plain text field. Other
- * secrets kept in plain text fields are not detected.
+ * one-time-password fields, credit card numbers, and any value that is an OTP
+ * setup URI (`otpauth://`, which carries the seed) even in a plain text field.
+ * Other secrets kept in plain text fields are not detected.
  */
 export function isConcealed(f: { type?: string; purpose?: string; value?: string }): boolean {
   const type = (f.type ?? "").toUpperCase();
@@ -75,6 +75,7 @@ export function isConcealed(f: { type?: string; purpose?: string; value?: string
     type === "PASSWORD" ||
     type === "OTP" ||
     type === "TOTP" ||
+    type === "CREDIT_CARD_NUMBER" ||
     purpose === "PASSWORD" ||
     purpose === "OTP" ||
     purpose === "TOTP" ||

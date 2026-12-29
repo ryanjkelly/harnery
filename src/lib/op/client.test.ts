@@ -170,6 +170,13 @@ describe("withRequiredPassword", () => {
   });
 });
 
+describe("credit card number protection", () => {
+  test("conceals card numbers, which 1Password does not mark concealed", () => {
+    expect(isConcealed({ type: "CREDIT_CARD_NUMBER", value: "4111111111111111" })).toBe(true);
+    expect(isConcealed({ type: "CREDIT_CARD_TYPE", value: "visa" })).toBe(false);
+  });
+});
+
 describe("OTP setup secret protection", () => {
   test("conceals OTP types, purposes and mislabeled setup URIs", () => {
     for (const field of [
