@@ -271,9 +271,9 @@ describe("revisions", () => {
   test("each skill's text and revision move together", () => {
     const body = (s: string) => s.slice(s.indexOf("-->") + 3).trim();
     expect(Object.fromEntries(SKILLS.map((s) => [s.id, pair(body(s.render("harn")))]))).toEqual({
-      "harn-computer": [2, "cc2cd264"],
-      "harn-decide": [1, "aed56091"],
-      "harn-end": [1, "93ad5d54"],
+      "harn-computer": [3, "cc2cd264"],
+      "harn-decide": [2, "aed56091"],
+      "harn-end": [2, "93ad5d54"],
     });
     for (const s of SKILLS) expect(contentRevision(s.render("harn"))).toBe(s.revision);
   });

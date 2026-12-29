@@ -660,41 +660,41 @@ export const SKILLS: SkillTemplate[] = [
   {
     id: "harn-decide",
     relPath: "harn-decide/SKILL.md",
-    revision: 1,
+    revision: 2,
     render: (binName) =>
       buildOwnedSkill({
         name: "harn-decide",
         description:
-          "File a decision into the docket instead of blocking on a human: search precedent, file it, and proceed on a reversible default; or pick up and resolve an open decision with cited evidence. Use whenever you're about to ask a human a decision-shaped question you could resolve yourself.",
+          "Settle a question through the decision docket instead of blocking on a human. Use whenever you're about to ask a human a decision-shaped question you could resolve yourself, or when picking up or resolving an open decision.",
         binName,
-        body: `${decideBody(binName).trim()}\n\n${revisionLine(1)}`,
+        body: `${decideBody(binName).trim()}\n\n${revisionLine(2)}`,
       }),
   },
   {
     id: "harn-end",
     relPath: "harn-end/SKILL.md",
-    revision: 1,
+    revision: 2,
     render: (binName) =>
       buildOwnedSkill({
         name: "harn-end",
         description:
-          "Safely finalize the current Harnery agent session with an authoritative V3 session-ended event. Use when the operator says /harn-end, asks to end or close the current session, or when all work is complete and the session should stop counting as live.",
+          "End the current Harnery agent session. Use when the operator says /harn-end, asks to end or close the current session, or when all work is complete and the session should stop counting as live.",
         binName,
-        body: `${endBody(binName).trim()}\n\n${revisionLine(1)}`,
+        body: `${endBody(binName).trim()}\n\n${revisionLine(2)}`,
       }),
   },
   {
     id: "harn-computer",
     relPath: "harn-computer/SKILL.md",
-    revision: 2,
+    revision: 3,
     optIn: "computer",
     render: (binName) =>
       buildOwnedSkill({
         name: "harn-computer",
         description:
-          "Choose how to work with web pages and desktop programs, and drive a native desktop app or a real browser through the project's three pinned drivers (agent-desktop snapshots and refs; cua tools, screenshots and isolated browser; playwright tabs of the person's running Chrome through the Playwright Extension). Covers the routing (invisible work first, results in the chat, the desktop only when a window is unavoidable), the three separate approvals, the setup check, which driver to pick, each driver's read / act / read back loop, safety rules, and the shared desktop lease.",
+          "Work in a desktop program or a person's real browser. Use before opening, reading, clicking or typing in a native desktop app or a visible browser window, when a site refuses the headless browser, when someone asks to see a page on their screen, or when you are deciding which of these a task needs. Not for reading or checking a page that a command or headless browser can open.",
         binName,
-        body: `${computerBody(binName).trim()}\n\n${revisionLine(2)}`,
+        body: `${computerBody(binName).trim()}\n\n${revisionLine(3)}`,
       }),
   },
 ];

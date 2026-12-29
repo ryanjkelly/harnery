@@ -54,9 +54,17 @@ const LOCK_STALE_MS = 60_000;
  * project rewrote.
  */
 const SHIPPED_DESCRIPTIONS: Readonly<Record<string, readonly string[]>> = {
-  "harn-decide": ["785de2bd", "9079bf83"],
-  "harn-end": ["535a6a3c", "c4143910"],
-  "harn-computer": ["b95610f4", "c2bfd2f1", "6c541764", "5e9287a3", "6495e330", "d7b13135"],
+  "harn-decide": ["785de2bd", "9079bf83", "d0a4cb13"],
+  "harn-end": ["535a6a3c", "c4143910", "00bb2049"],
+  "harn-computer": [
+    "b95610f4",
+    "c2bfd2f1",
+    "6c541764",
+    "5e9287a3",
+    "6495e330",
+    "d7b13135",
+    "8271dcfe",
+  ],
 };
 
 const SKILL_RE =
