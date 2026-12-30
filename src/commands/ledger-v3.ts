@@ -20,6 +20,7 @@ import {
 import { EVENT_V3_SCHEMA_DIGEST } from "../core/events/v3/generated.ts";
 import {
   cleanEventV3Archives,
+  compactEventV3Archives,
   initializeEventLedgerV3,
   inventoryEventV3Archives,
   readEventV3ControlState,
@@ -125,6 +126,33 @@ export function registerLedgerV3Command(
         emit.data({ rows, meta: summarizeArchiveRows(rows) });
       } catch (error) {
         emitFailure(emit, "ledger_v3_archive_cleanup_failed", error);
+      }
+    });
+
+  archives
+    .command("compact")
+    .description(
+      "Preview compressing closed epochs and removing raw hook payloads left in them; pass --yes to do it",
+    )
+    .option("--root <path>", "Explicit coordination root")
+    .option("--yes", "Compact every epoch the preview lists")
+    .action((options: { root?: string; yes?: boolean }) => {
+      try {
+        const root = resolve(options.root ?? coordRoot(context));
+        const result = compactEventV3Archives(root, inventoryEventV3Archives(root), {
+          yes: options.yes,
+        });
+        emit.data({
+          rows: result.entries,
+          meta: {
+            total: result.entries.length,
+            ...(result.blocked ? { blocked: result.blocked } : {}),
+            failed: result.entries.filter((entry) => entry.action === "failed").length,
+          },
+        });
+        if (result.entries.some((entry) => entry.action === "failed")) process.exitCode = 1;
+      } catch (error) {
+        emitFailure(emit, "ledger_v3_archive_compaction_failed", error);
       }
     });
 

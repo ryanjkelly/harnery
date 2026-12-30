@@ -23,7 +23,8 @@ whole epoch into `.harnery/ledgers/v3-archives/epoch-<stamp>/` and starts a new
 one. A busy project can rotate several times a day, so reading the active file
 alone shows a few hours of history. Archives are kept for
 `events.archive_max_age_days` (7 by default) under `events.archive_max_bytes`
-(1 GiB by default).
+(1 GiB by default). Older archives store the file compressed, as
+`active.ndjson.zst`; the commands on this page read both forms.
 
 `harn events epochs` lists every retained epoch with its first and last event
 time, event count, and size. `harn events query` reads them all as one history.
@@ -33,7 +34,7 @@ time, event count, and size. `harn events query` reads them all as one history.
 `query` lists matching events, keeping the most recent `--limit` rows (50 by
 default; `0` lists all), or counts them with `--count-by`. Every result ends
 with a coverage line naming how many epochs were searched and how far back the
-history reaches.
+history reaches. When `--since` asks for more than is kept, the line says so.
 
 | Flag | Description |
 | --- | --- |
@@ -45,7 +46,12 @@ history reaches.
 | `--count-by <field>` | `type`, `session`, `subject`, `outcome`, `day`, `hour`, or `epoch`. |
 | `--tz <zone>` | IANA zone for printed times and day or hour groups. Defaults to the machine's zone. |
 | `--epochs` | With `--json`, include the full per-epoch metadata array (omitted by default). |
-| `--json` | Emit rows or counts with `epochs_scanned` and `skipped_epochs`. |
+| `--json` | Emit rows or counts with `epochs_scanned`, `skipped_epochs`, and `coverage`. |
+
+In `--json`, `coverage.history_from` is the time of the oldest event still kept.
+`coverage.covers_since` is `false` when `--since` is earlier than that. The
+answer then says nothing about the time in between, so do not read missing rows
+as proof that nothing happened. Without `--since` it is `null`.
 
 The ledger stores commands, tool inputs, and results as fingerprints, not text,
 so `query` filters on recorded structure rather than on error messages. It reads

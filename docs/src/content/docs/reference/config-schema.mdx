@@ -302,7 +302,7 @@ Resolution: `HARNERY_ARTIFACT_RETENTION_DAYS` env â†’ this `config.jsonc` key â†
 | `archive_max_bytes` | integer | `1073741824` | Soft byte budget for complete closed epochs; valid range 64 MiB through 1 TiB |
 | `archive_max_age_days` | integer | `7` | Maximum closed-epoch age outside the newest minimum; valid range 1 through 3,650 |
 | `archive_keep_min` | integer | `2` | Newest complete epochs protected regardless of age or bytes; valid range 1 through 1,000 |
-| `archive_auto_clean` | boolean | `true` | Daily session-start execution of the same guarded plan as `ledger-v3 archives clean --yes` |
+| `archive_auto_clean` | boolean | `true` | Daily session-start run of `ledger-v3 archives compact --yes`, then of the same guarded plan as `ledger-v3 archives clean --yes` |
 
 Byte and age pressure never removes the active V3 directory, a protected newest
 epoch, an unknown directory, a symlink, or an unreadable tree. Invalid archive

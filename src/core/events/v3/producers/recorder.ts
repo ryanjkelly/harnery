@@ -45,7 +45,7 @@ import {
 import { capabilityDriftPayloadsV3, type OpenClawDeliveryTracker } from "../capability-drift.ts";
 import { markObservedClockRegressionV3 } from "../clock-order.ts";
 import type { EventV3 } from "../contract.ts";
-import { type EventV3WriteMode, readEventV3ControlState } from "../control.ts";
+import { type EventV3WriteMode, liveGenesisIdV3, readEventV3ControlState } from "../control.ts";
 import { fingerprintContextV3, readFingerprintKeyStoreV3 } from "../fingerprint-keys.ts";
 import {
   attestationIdV3,
@@ -90,7 +90,8 @@ import {
   type HookIntakeRecordV3,
   hookIntakeGroupDirV3,
   listHookIntakeGroupsV3,
-  listHookIntakeRecordsV3,
+  listHookIntakePathsV3,
+  readHookIntakeRecordV3,
   removeIntakeRecordV3,
   writeProducerDiagnosticV3,
 } from "./intake.ts";
@@ -647,7 +648,8 @@ interface OwnIntakeRecordV3 {
  * published; the loop rescans until an empty pass so appends that landed while
  * draining are still picked up. A record that throws is preserved in the
  * diagnostics spool and removed so it cannot poison the drain; the caller's
- * own record rethrows to keep today's error visibility.
+ * own record rethrows to keep today's error visibility. If the epoch is
+ * replaced meanwhile, the drain stops and leaves the rest queued.
  */
 function drainSessionIntakeLocked(
   coordRoot: string,
@@ -658,27 +660,44 @@ function drainSessionIntakeLocked(
   own?: OwnIntakeRecordV3,
 ): RecordHookSignalV3Result | undefined {
   const directory = hookIntakeGroupDirV3(coordRoot, adapter, sessionHash);
+  // A replacement moves the queue to the successor under these same paths, so
+  // a drainer that outlives its epoch must stop before it deletes any of it.
+  const epochReplaced = () =>
+    liveGenesisIdV3(coordRoot) !== control.genesis.event.payload.genesis_id;
   let ownResult: RecordHookSignalV3Result | undefined;
   for (;;) {
-    const entries = listHookIntakeRecordsV3(directory);
-    if (entries.length === 0) break;
-    for (const entry of entries) {
-      const isOwn = own !== undefined && entry.path === own.path;
+    const paths = listHookIntakePathsV3(directory);
+    if (paths.length === 0) break;
+    for (const path of paths) {
+      if (epochReplaced()) return ownResult ?? { state: "spooled" };
+      const isOwn = own !== undefined && path === own.path;
+      const record = readHookIntakeRecordV3(path);
       let result: RecordHookSignalV3Result | undefined;
-      if (!entry.record) {
-        writeProducerDiagnosticV3(coordRoot, "intake_unreadable", { path: entry.path });
-      } else if (entry.record.mode !== control.state) {
+      if (!record) {
+        // Gone, not damaged: the epoch was replaced and took the queue along.
+        if (!existsSync(path)) continue;
+        writeProducerDiagnosticV3(coordRoot, "intake_unreadable", { path });
+      } else if (record.mode === "active" && control.state === "candidate") {
+        // A replacement carried this signal into an epoch that has a genesis
+        // but is not activated yet. The next drain records it.
+        return ownResult ?? { state: "spooled" };
+      } else if (record.mode !== control.state) {
         writeProducerDiagnosticV3(coordRoot, "intake_gate_mismatch", {
           observed_gate: control.state,
-          ...entry.record,
+          ...record,
         });
       } else {
-        const recordInput = isOwn ? own.input : inputForIntakeRecord(coordRoot, entry.record);
+        const recordInput = isOwn ? own.input : inputForIntakeRecord(coordRoot, record);
         try {
           result = processHookSignalLocked(control, recordInput, sessionHash, statePath);
           // Preserve the parent start and later signals in order while the
           // child holds its lease to publish its first generation.
           if (result.state === "busy") return ownResult ?? { state: "spooled" };
+          // The writer refused the event because the epoch was replaced while
+          // it was being built. The signal now waits in the successor's queue.
+          if (result.state === "recorded" && result.durability.state === "epoch_replaced") {
+            return ownResult ?? { state: "spooled" };
+          }
           // The originating hook can bridge only a result it receives directly.
           // For another caller's queued start, this drainer owns that step.
           if (
@@ -689,16 +708,17 @@ function drainSessionIntakeLocked(
             recordDelegatedChildSessionV3(recordInput, result.event);
           }
         } catch (error) {
+          if (epochReplaced()) return ownResult ?? { state: "spooled" };
           writeProducerDiagnosticV3(coordRoot, "intake_poison", {
             error: String(error),
-            ...entry.record,
+            ...record,
           });
-          removeIntakeRecordV3(entry.path);
+          removeIntakeRecordV3(path);
           if (isOwn) throw error;
           continue;
         }
       }
-      removeIntakeRecordV3(entry.path);
+      removeIntakeRecordV3(path);
       if (isOwn) ownResult = result ?? { state: "spooled" };
     }
   }
@@ -726,7 +746,7 @@ export function drainHookIntakeSpoolV3(coordRoot: string): DrainHookIntakeSpoolV
   const control = readEventV3ControlState(coordRoot);
   if (control.state !== "candidate" && control.state !== "active") return result;
   for (const group of listHookIntakeGroupsV3(coordRoot)) {
-    if (listHookIntakeRecordsV3(group.directory).length === 0) continue;
+    if (listHookIntakePathsV3(group.directory).length === 0) continue;
     result.groups_with_records += 1;
     const statePath = producerStatePath(coordRoot, group.adapter, group.session_hash);
     const lease = acquireStateLeaseWithRetry(coordRoot, statePath, 2);
@@ -853,6 +873,19 @@ function processHookSignalLocked(
       return { state: "ignored" };
     }
     const parentSession = !state || state.terminal ? nativeParentSession(input) : undefined;
+    if (
+      parentSession &&
+      input.signal === "session-start" &&
+      input.delegated_child &&
+      readHookProducerStateV3(input.coordRoot, input.adapter, parentSession)?.generation_id !==
+        input.delegated_child.parent_generation_id
+    ) {
+      // The epoch was replaced between the parent's agent.started and this
+      // start. The parent has a new generation here and the event this link
+      // names is in the archive, so the row would wait for it forever and hold
+      // back every later event of the child.
+      input = { ...input, delegated_child: undefined };
+    }
     if (parentSession && !input.delegated_child) {
       const delegated = openDelegationForChild(input, rootFingerprintContext, parentSession);
       if (delegated) input = { ...input, delegated_child: delegated };

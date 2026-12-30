@@ -234,7 +234,19 @@ harn ledger-v3 archives clean
 harn ledger-v3 archives clean --yes
 ```
 
-The mutating command recalculates the complete plan before every removal. It
+The daily run first compacts closed epochs, so that more of them fit the budget.
+Compaction stores the event file compressed (`active.ndjson.zst`) after it has
+checked the compressed copy against the source, and removes raw hook payloads
+left in an epoch's queue. It skips the protected newest epochs, epochs changed
+within the last 24 hours, and every archive while a recovery is unfinished. To
+preview or run it by hand:
+
+```bash
+harn ledger-v3 archives compact
+harn ledger-v3 archives compact --yes
+```
+
+The mutating `clean` command recalculates the complete plan before every removal. It
 deletes only a still-complete `epoch-<timestamp>` directory whose size and last
 modification match the preview. Unknown directories, symlinks, unreadable trees,
 and the newest minimum remain untouched.

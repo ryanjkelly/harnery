@@ -165,7 +165,7 @@ import {
 } from "../core/events/v3/producers/diagnostic-summaries.ts";
 import {
   listHookIntakeGroupsV3,
-  listHookIntakeRecordsV3,
+  listHookIntakePathsV3,
 } from "../core/events/v3/producers/intake.ts";
 import {
   listHookProducerStateRecordsV3,
@@ -4016,7 +4016,7 @@ export function collectEventLedgerHealthV3(root: string, nowMs = Date.now()): Ev
     [];
   try {
     for (const group of listHookIntakeGroupsV3(root)) {
-      const count = listHookIntakeRecordsV3(group.directory).length;
+      const count = listHookIntakePathsV3(group.directory).length;
       if (count === 0) continue;
       intakeTotal += count;
       intakeGroups.push({ adapter: group.adapter, session_hash: group.session_hash, count });

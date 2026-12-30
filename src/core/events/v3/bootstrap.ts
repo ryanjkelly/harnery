@@ -37,6 +37,7 @@ import {
 import { repairEventV3ControlPair } from "./control-writer.ts";
 import { loadOrCreateFingerprintKeyStoreV3 } from "./fingerprint-keys.ts";
 import { EVENT_V3_SCHEMA_DIGEST } from "./generated.ts";
+import { carryHookIntakeV3 } from "./producers/intake.ts";
 import { reanchorArchivedHookProducersV3 } from "./producers/recorder.ts";
 import { EVENT_V3_LEDGER_RELATIVE_ROOT } from "./reader.ts";
 import { carryReadyEventHistoryV3 } from "./ready-history.ts";
@@ -516,6 +517,7 @@ function initializeEventLedgerV3Locked(
     withEventV3LedgerLease(root, {}, () => {
       const archived = archiveCurrentEpochHeldLeases(root, createdAt, refusal, {
         carryQueue: !(approved && replacement.command === "recover"),
+        privacyKeyEpoch: keys.active_epoch_id,
       });
       input.onStep?.("epoch_archived");
       publishControlFile(join(root, EVENT_V3_GENESIS_MANIFEST), candidate);
@@ -694,13 +696,14 @@ function completeCandidateActivation(
  *
  * `carryQueue` is off for a recovery: the ledger that failed cannot judge its
  * queued rows, and the recovery receipt binds the archive to the digest taken
- * before the move, so the queue is archived as it is.
+ * before the move, so the queue is archived as it is. The same holds for hook
+ * signals still in the intake queue.
  */
 function archiveCurrentEpochHeldLeases(
   root: string,
   createdAt: string,
   refusal: (control: EventV3ControlState) => string | undefined,
-  options: { carryQueue: boolean },
+  options: { carryQueue: boolean; privacyKeyEpoch: string },
 ): string | undefined {
   const current = join(root, EVENT_V3_LEDGER_RELATIVE_ROOT);
   if (!existsSync(current)) return undefined;
@@ -722,6 +725,16 @@ function archiveCurrentEpochHeldLeases(
   while (existsSync(target)) target = join(archives, `epoch-${stamp}-${++suffix}`);
   renameSync(current, target);
   fsyncParentDirectory(target);
+  // Hook signals no producer has turned into events yet belong to the next
+  // epoch. Their paths name sessions by a keyed hash, so they stay behind when
+  // the key changed; archive maintenance removes them from there.
+  if (
+    options.carryQueue &&
+    "genesis" in control &&
+    control.genesis.profile.privacy_key_epoch === options.privacyKeyEpoch
+  ) {
+    carryHookIntakeV3(target, root);
+  }
   return target;
 }
 

@@ -1,7 +1,8 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { parseDurationMs } from "../../../lib/duration.ts";
 import { eventV3ArchivesRoot } from "./archive-retention.ts";
+import { eventFileV3 } from "./event-file.ts";
 import {
   compareHistoryRowsV3,
   compareKeys,
@@ -209,6 +210,61 @@ export function queryEventHistoryV3(
   return { ...base, rows: request.limit === 0 ? rows : rows.slice(-request.limit) };
 }
 
+/** How far back one query's answer reaches. */
+export interface EventHistoryCoverageV3 {
+  /** The oldest event still retained, searched or not. Null when none is. */
+  history_from: string | null;
+  /** The requested start, resolved to an instant. Null without `--since`. */
+  since: string | null;
+  /**
+   * False when `since` is earlier than `history_from`: the answer then says
+   * nothing about the time between them. Null without `--since`.
+   */
+  covers_since: boolean | null;
+}
+
+export function eventHistoryCoverageV3(
+  coordRoot: string,
+  scan: Pick<EventHistoryScanV3, "epochs" | "skipped_epochs">,
+  since?: Date,
+): EventHistoryCoverageV3 {
+  const oldest = (epochs: readonly EventHistoryEpochV3[]) =>
+    epochs
+      .map((epoch) => epoch.first_at)
+      .filter((at): at is string => at !== null)
+      .sort()[0] ?? null;
+  let from: string | null = null;
+  if (scan.skipped_epochs > 0) {
+    // The query never opened the oldest epochs. Ask from the oldest until one
+    // names an event; an epoch left by a failed start can be empty.
+    for (const epoch of listEventHistoryEpochsV3(coordRoot).slice(0, scan.skipped_epochs)) {
+      const task = epochTask(epoch);
+      from = genesisInstant(task) ?? oldest([scanEpochV3(task, {}, { kind: "summary" }).summary]);
+      if (from) break;
+    }
+  }
+  from ??= oldest(scan.epochs);
+  return {
+    history_from: from,
+    since: since?.toISOString() ?? null,
+    covers_since: since ? from !== null && Date.parse(from) <= since.getTime() : null,
+  };
+}
+
+/** When an epoch with rows began, from its genesis manifest: its first row, without a scan. */
+function genesisInstant(task: EpochTaskV3): string | null {
+  if (task.files.length === 0) return null;
+  try {
+    const manifest = JSON.parse(readFileSync(join(task.dir, "genesis.json"), "utf8")) as {
+      event?: { time?: { recorded_at?: unknown } };
+    };
+    const at = manifest.event?.time?.recorded_at;
+    return typeof at === "string" && Number.isFinite(Date.parse(at)) ? at : null;
+  } catch {
+    return null;
+  }
+}
+
 type EpochEntryV3 = Omit<EpochTaskV3, "files">;
 
 /** The epochs a query scans, oldest first. Files are listed later, per epoch. */
@@ -361,8 +417,8 @@ function epochFiles(dir: string): string[] {
       if (name.endsWith(".ndjson")) files.push(join(segments, name));
     }
   }
-  const active = join(dir, "active.ndjson");
-  if (existsSync(active)) files.push(active);
+  const events = eventFileV3(dir);
+  if (events) files.push(events);
   return files;
 }
 

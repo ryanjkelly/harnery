@@ -104,6 +104,7 @@ function eventFamilies(): HarneryStorageFamily[] {
       roots: (context) => [
         partition(context, ".harnery/ledgers/v3-archives", "canonical", [
           "*/active.ndjson",
+          "*/active.ndjson.zst",
           "*/catalog.json",
           "*/genesis.json",
           "*/activation.json",

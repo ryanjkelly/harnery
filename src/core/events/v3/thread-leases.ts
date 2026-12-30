@@ -9,6 +9,7 @@ import {
 } from "../../storage/no-clobber-lease.ts";
 import { currentThreadId } from "../../storage/thread-identity.ts";
 import { eventV3ArchivesRoot } from "./archive-retention.ts";
+import { ARCHIVED_EPOCH_LEASE_V3 } from "./event-file.ts";
 
 // This module stays free of the ledger's reader and writer so an embedding
 // host can load it on the thread that supervises its recorder workers.
@@ -139,7 +140,7 @@ function ledgerLeaseCandidates(coordRoot: string): LeaseScanV3 {
     candidates.push({ path: leaseDir, scope: "event-v3-diagnostic-summary" });
   }
   for (const epochDir of directories(eventV3ArchivesRoot(root))) {
-    const leaseDir = join(epochDir, "ready-history-import-lease");
+    const leaseDir = join(epochDir, ARCHIVED_EPOCH_LEASE_V3);
     if (presentInScan(leaseDir, scan)) {
       candidates.push({ path: leaseDir, scope: "event-v3-ready-history-import" });
     }

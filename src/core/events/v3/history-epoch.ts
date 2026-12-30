@@ -1,4 +1,9 @@
-import { closeSync, openSync, readSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync } from "node:fs";
+import {
+  COMPRESSED_EVENT_FILE_SUFFIX_V3,
+  isCompressedEventFileV3,
+  readEventFileV3,
+} from "./event-file.ts";
 import type { EventHistoryEpochV3, EventHistoryGroupV3, EventHistoryRowV3 } from "./history.ts";
 
 /**
@@ -66,10 +71,12 @@ const CHUNK_BYTES = 64 * 1024;
  * `readFileSync(file, "utf8").split("\n")` would decode it, and return the
  * `Buffer.byteLength` of that decoded text. Lines split on the newline byte,
  * which UTF-8 never uses inside a multi-byte sequence, so decoding one line
- * at a time matches decoding the whole file.
+ * at a time matches decoding the whole file. A compressed file is expanded in
+ * memory first (one epoch, bounded by the rotation size) and reports its
+ * expanded bytes, so a scan's result does not depend on how the epoch is stored.
  */
 function forEachLine(file: string, onLine: (line: string) => void): number {
-  const fd = openSync(file, "r");
+  const source = openLineSource(file);
   let buffer = Buffer.allocUnsafe(CHUNK_BYTES);
   let carry = 0;
   let bytes = 0;
@@ -87,7 +94,7 @@ function forEachLine(file: string, onLine: (line: string) => void): number {
         buffer.copy(grown, 0, 0, carry);
         buffer = grown;
       }
-      const read = readSync(fd, buffer, carry, buffer.length - carry, null);
+      const read = source.read(buffer, carry);
       const end = carry + read;
       if (read === 0) {
         emit(0, end);
@@ -105,8 +112,42 @@ function forEachLine(file: string, onLine: (line: string) => void): number {
       carry = end - start;
     }
   } finally {
-    closeSync(fd);
+    source.close();
   }
+}
+
+interface LineSource {
+  /** Fill `buffer` from `offset` and return the bytes read; 0 at the end. */
+  read(buffer: Buffer, offset: number): number;
+  close(): void;
+}
+
+function openLineSource(file: string): LineSource {
+  if (isCompressedEventFileV3(file)) {
+    const expanded = readEventFileV3(file);
+    let position = 0;
+    return {
+      read(buffer, offset) {
+        const copied = expanded.copy(buffer, offset, position);
+        position += copied;
+        return copied;
+      },
+      close() {},
+    };
+  }
+  let fd: number;
+  try {
+    fd = openSync(file, "r");
+  } catch (error) {
+    // Compaction can replace the file between the plan and this read.
+    const compressed = `${file}${COMPRESSED_EVENT_FILE_SUFFIX_V3}`;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !existsSync(compressed)) throw error;
+    return openLineSource(compressed);
+  }
+  return {
+    read: (buffer, offset) => readSync(fd, buffer, offset, buffer.length - offset, null),
+    close: () => closeSync(fd),
+  };
 }
 
 /** Scan one epoch into its summary and the requested sink. */

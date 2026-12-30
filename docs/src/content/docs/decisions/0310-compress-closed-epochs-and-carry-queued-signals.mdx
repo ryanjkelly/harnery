@@ -1,0 +1,91 @@
+---
+title: "ADR 0310: Compress closed epochs and carry queued signals"
+description: "ADR: closed event epochs are stored compressed, and hook signals still queued when an epoch is replaced move to the next epoch instead of staying in the archive."
+sidebar:
+  order: 310
+---
+
+**Date:** 2026-12-29
+
+**Status:** Accepted. Amends [ADR 0137](/decisions/0137-bounded-event-ledger-epochs/) and [ADR 0150](/decisions/0150-bound-local-coordination-storage/).
+
+## Context
+
+A busy project closes several event epochs a day. In one of them, 39 closed
+epochs took 1.8 GB. The project asked to keep 30 days under a 2 GiB budget, and
+the budget removed epochs after 14. Two things filled it:
+
+- **Plain event files.** They were 1,276 MB. Rows repeat the same field names
+  and identifiers, so zstd stored them in 86 MB, and one 32 MiB epoch expands in
+  about 0.02 seconds.
+- **Raw hook payloads.** They were 278 MB in 2,942 files. A hook queues its
+  payload on disk before it records an event, and the queue drains one signal at
+  a time per session. A session that ran dozens of subagents fell minutes
+  behind. When the epoch was replaced, the whole directory moved to the archive
+  with the queue in it. Nothing reads a queue there, so those signals never
+  became events, and raw tool output stayed on disk for as long as the archive.
+
+`events query --json` also gave no sign of either limit. Its text output named
+the oldest event searched; the JSON did not, so a caller could take deleted
+history for an absence of events.
+
+## Decision
+
+1. **An epoch replacement carries the hook queue.** Under the replacement's
+   leases, before the new epoch has a genesis, every queued signal moves to the
+   new epoch's queue under the same name. No hook can drain the new queue until
+   then, so a carried signal stays ahead of the ones its session sends next.
+2. **A drainer that outlives its epoch stops.** The queue keeps its paths across
+   a replacement, so an old drainer would otherwise delete carried signals. It
+   checks the genesis before each signal and leaves the rest queued.
+3. **Queued files are published by rename.** A drainer could read a large
+   payload while it was still being written, and discard it as unreadable.
+4. **Three cases do not carry.** Recovery binds the archive to a digest of every
+   file, so it moves nothing. A changed privacy key changes the session names
+   the queue is filed under, so those signals stay behind. The new epoch holds
+   no state for a session that already ended, so a late signal would reopen it.
+   Such a session keeps only what a queued restart opens.
+5. **A subagent start drops a parent link from the replaced epoch.** The parent
+   has a new generation in the new epoch, and the event the link names is in the
+   archive. A row with that link waits for its parent forever and holds back
+   every later row of the child. This could happen before, whenever an epoch was
+   replaced between the two starts.
+6. **The daily archive run compacts before it deletes.** For each closed epoch
+   it stores `active.ndjson` as `active.ndjson.zst` and removes any hook queue
+   left inside. It leaves the protected newest epochs, any epoch changed within
+   24 hours, any recovered epoch, because the recovery receipt binds every file
+   in it, and every archive while a recovery is unfinished. The compressed
+   bytes are read back from disk and compared with the source before the source
+   is removed. Compaction and `events recover-ready` share one lease per epoch,
+   so an import cannot append to a file that is being replaced. Modification
+   times are kept, because retention ages an epoch by them.
+7. **Readers accept both forms.** History search expands one epoch at a time.
+   `events recover-ready` stores the file plain again before it appends rows.
+8. **Query JSON states its reach.** `coverage` holds the oldest retained event,
+   the requested start, and whether the history covers it.
+
+## Alternatives rejected
+
+- **Drain the queue before archiving.** The largest one held 1,813 signals.
+  Recording them would have held the replacement, and every agent, for minutes.
+- **Only delete the leftovers.** That frees the space and still loses the
+  signals.
+- **Compress indefinitely instead of deleting.** ADR 0150 rejected this because
+  compression changes the growth rate and not the bound. Age and byte limits
+  still apply.
+- **Pack or delete the small support files too.** They are most of an archive's
+  files and, once events are compressed, most of its bytes.
+  [ADR 0131](/decisions/0131-event-v3-support-state-packs/) already defines a
+  lossless pack for them and keeps the step that replaces the sources disabled
+  until eligibility is proven. A second format, or deletion by age, would bypass
+  that proof. Retention stats every one of these files, so the daily run now
+  rechecks only the epoch it is about to delete, not the whole archive.
+
+## Consequences
+
+A signal that is recorded just as its epoch is replaced can be recorded again in
+the new epoch. The alternative at that instant is to lose it.
+
+Carried signals keep the time they were observed when their adapter supplied it.
+Tools that read `active.ndjson` in an archive directly must accept the
+compressed name; `events query` is the supported reader.

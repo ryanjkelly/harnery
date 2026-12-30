@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { type EventLedgerArchivePolicy, eventLedgerArchivePolicy } from "../../config.ts";
+import { compactEventV3Archives } from "./archive-compaction.ts";
 
 export type EventV3ArchiveClassification =
   | "retained"
@@ -37,6 +38,9 @@ export interface EventV3ArchiveAutoCleanResult {
   reason: "swept" | "disabled" | "fresh" | "no-root";
   deleted: number;
   bytes: number;
+  /** Closed epochs compacted by this run. Absent when it did not run. */
+  compacted?: number;
+  compaction_failures?: string[];
 }
 
 const ARCHIVE_PATTERN = /^epoch-[0-9]+(?:-[0-9]+)?$/;
@@ -103,16 +107,28 @@ export function cleanEventV3Archives(
   if (!opts.yes) return rows;
   return rows.map((entry) => {
     if (entry.action !== "would-delete") return entry;
-    const current = inventoryEventV3Archives(repoRoot, opts).find((row) => row.path === entry.path);
-    if (!current) {
+    // Recheck this epoch alone. Another inventory of every archive per deletion
+    // costs a stat of every file they hold, and time and sizes only move the
+    // others further past their limits.
+    if (!existsSync(entry.path)) {
       return { ...entry, classification: "unknown", reason: "entry disappeared", action: "keep" };
     }
+    const measured = classifyArchive(repoRoot, entry.path);
+    const current: EventV3ArchiveEntry =
+      measured.classification === "retained"
+        ? {
+            ...measured,
+            classification: entry.classification,
+            reason: entry.reason,
+            action: entry.action,
+          }
+        : measured;
     if (
       current.action !== "would-delete" ||
       current.bytes !== entry.bytes ||
       current.last_modified_at !== entry.last_modified_at
     ) {
-      return current;
+      return { ...current, action: "keep" };
     }
     try {
       const stat = lstatSync(current.path);
@@ -160,6 +176,12 @@ export function autoCleanEventV3Archives(
   }
   mkdirSync(join(resolve(repoRoot), ".harnery"), { recursive: true });
   writeFileSync(stampPath, `${JSON.stringify({ last_run_at: now.toISOString() }, null, 2)}\n`);
+  // Compact first: a smaller epoch may fit the budget it would have exceeded.
+  const compaction = compactEventV3Archives(
+    repoRoot,
+    inventoryEventV3Archives(repoRoot, { now, policy }),
+    { yes: true, now },
+  );
   const rows = cleanEventV3Archives(repoRoot, { yes: true, now, policy });
   const deletedRows = rows.filter((row) => row.action === "deleted");
   const result = {
@@ -167,6 +189,10 @@ export function autoCleanEventV3Archives(
     reason: "swept" as const,
     deleted: deletedRows.length,
     bytes: deletedRows.reduce((sum, row) => sum + (row.bytes ?? 0), 0),
+    compacted: compaction.entries.filter((entry) => entry.action === "compacted").length,
+    compaction_failures: compaction.entries
+      .filter((entry) => entry.action === "failed")
+      .map(({ name, error }) => `${name}: ${error}`),
   };
   writeFileSync(
     stampPath,

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -10,16 +9,19 @@ import {
   truncateSync,
   writeSync,
 } from "node:fs";
-import { hostname } from "node:os";
 import { join, resolve } from "node:path";
-import { processMayBeAlive } from "../../../lib/process-alive.ts";
 import { fsyncParentDirectory } from "../../storage/durable-record.ts";
 import { stateFileMode } from "../../storage/modes.ts";
-import { acquireNoClobberLease } from "../../storage/no-clobber-lease.ts";
 import { eventV3ArchivesRoot } from "./archive-retention.ts";
 import { canonicalJsonV3, sha256V3 } from "./canonical.ts";
 import { verifyRetainedSealedSegmentsV3 } from "./catalog.ts";
 import type { EventV3 } from "./contract.ts";
+import {
+  eventFileV3,
+  expandEventFileV3,
+  readEventFileV3,
+  withArchivedEpochLeaseV3,
+} from "./event-file.ts";
 import { type LedgerFrameV3, readLedgerFramesV3 } from "./reader.ts";
 import { admitRowsV3, applyRowV3, createRowValidationStateV3 } from "./row-validation.ts";
 import { schemaGroupForDigestV3 } from "./schema-lineage.ts";
@@ -64,19 +66,7 @@ export function importArchivedReadyEventsV3(
     };
   };
   if (!options.yes) return run();
-  const lease = acquireNoClobberLease({
-    path: join(dir, "ready-history-import-lease"),
-    scope: "event-v3-ready-history-import",
-    authoritySha256: createHash("sha256").update(dir).digest("hex"),
-    staleAfterMs: 5000,
-    validateStaleOwner: (owner) => owner.host === hostname() && !processMayBeAlive(owner.pid),
-    recoverAbandonedOwnThread: true,
-  });
-  try {
-    return run();
-  } finally {
-    lease.release();
-  }
+  return withArchivedEpochLeaseV3(dir, run);
 }
 
 /**
@@ -158,13 +148,13 @@ function prepareReadyHistoryV3(dir: string, maxEvents: number, mode: ReadyHistor
     segmentFiles: files,
     requireRegularFile: regularFile,
   });
-  const active = join(dir, "active.ndjson");
+  const active = eventFileV3(dir) ?? join(dir, "active.ndjson");
   files.push(active);
   let activeBytes = 0;
   let tail = "";
   for (const [index, file] of files.entries()) {
     regularFile(file);
-    const text = readFileSync(file, "utf8");
+    const text = readEventFileV3(file).toString("utf8");
     const last = text.lastIndexOf("\n") + 1;
     if (file !== active && last !== text.length) throw new Error("incomplete sealed history frame");
     if (file === active) {
@@ -248,7 +238,7 @@ function prepareReadyHistoryV3(dir: string, maxEvents: number, mode: ReadyHistor
 
 function appendReadyHistoryV3(dir: string, plan: Plan): void {
   if (plan.rows.length === 0) return;
-  const active = join(dir, "active.ndjson");
+  const active = expandEventFileV3(dir);
   // Retry repairs only a partial frame proven to be a prefix of a durable row.
   truncateSync(active, plan.activeBytes);
   const fd = openSync(active, "a", stateFileMode());

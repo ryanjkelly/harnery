@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { zstdCompressSync } from "node:zlib";
 import { removeDir } from "../../../../tests/helpers/remove-dir.ts";
 import type { EmitContext } from "../../../commander.ts";
 import { createHarneryProgram } from "../../../commander.ts";
 import {
   attachToolFailureDetailsV3,
   countEventHistoryV3,
+  eventHistoryCoverageV3,
   listEventHistoryEpochsV3,
   parseHistoryInstantV3,
   scanEventHistoryV3,
@@ -142,6 +144,33 @@ describe("event history across epochs", () => {
     expect(scan.rows.map(({ event_id }) => event_id)).toEqual(["e3", "e4", "e5"]);
   });
 
+  test("says how far back history goes, also when old epochs were skipped", () => {
+    const root = historyRoot();
+    const reach = (since?: string) => {
+      const date = since ? new Date(since) : undefined;
+      return eventHistoryCoverageV3(root, scanEventHistoryV3(root, { since: date }), date);
+    };
+    const history_from = "2026-11-01T10:00:00.000Z";
+    expect(reach()).toEqual({ history_from, since: null, covers_since: null });
+    expect(reach("2026-10-01T00:00:00.000Z")).toMatchObject({ history_from, covers_since: false });
+    // The archive closed before this instant, so the scan never opened it.
+    expect(reach("2026-11-03T00:00:00.000Z")).toMatchObject({ history_from, covers_since: true });
+  });
+
+  test("reads a compressed epoch exactly as it read the plain one", () => {
+    const root = historyRoot();
+    const plain = scanEventHistoryV3(root);
+    const file = join(root, plain.epochs[0]!.relative_path, "active.ndjson");
+    writeFileSync(`${file}.zst`, zstdCompressSync(readFileSync(file)));
+    // Both files are present for a moment while an epoch is compressed.
+    expect(scanEventHistoryV3(root)).toEqual(plain);
+    unlinkSync(file);
+    const compressed = scanEventHistoryV3(root);
+    expect(compressed.epochs[0]!.files).toEqual(["active.ndjson.zst"]);
+    expect(compressed.rows).toEqual(plain.rows);
+    expect({ ...compressed.epochs[0], files: [] }).toEqual({ ...plain.epochs[0]!, files: [] });
+  });
+
   test("parses relative and absolute times", () => {
     const now = new Date("2026-11-05T00:00:00.000Z");
     expect(parseHistoryInstantV3("2d", now).toISOString()).toBe("2026-11-03T00:00:00.000Z");
@@ -180,6 +209,33 @@ describe("event history across epochs", () => {
       { from: "user" },
     );
     expect(out).toContain("2 matching events. Searched 2 epochs back to 2026-11-01 10:00:00.");
+  });
+
+  test("the query command reports its coverage in JSON", async () => {
+    const data: unknown[] = [];
+    const emit = {
+      config: () => {},
+      data: (value: unknown) => data.push(value),
+      rows: () => {},
+      text: () => {},
+      file: () => {},
+      error: () => {},
+      log: () => {},
+      setExitCode: () => {},
+    } as unknown as EmitContext;
+    const root = historyRoot();
+    for (const extra of [[], ["--count-by", "type"]]) {
+      await createHarneryProgram({ emit }).parseAsync(
+        ["events", "query", "--root", root, "--since", "2026-08-01", "--json", ...extra],
+        { from: "user" },
+      );
+    }
+    expect(data).toHaveLength(2);
+    for (const answer of data) {
+      expect(answer).toMatchObject({
+        coverage: { history_from: "2026-11-01T10:00:00.000Z", covers_since: false },
+      });
+    }
   });
 
   test("the query command lists which call failed and why", async () => {

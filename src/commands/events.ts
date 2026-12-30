@@ -5,8 +5,10 @@ import { readLiveCoordinationRows } from "../core/agents/state/live-coordination
 import { resolveBinName } from "../core/config.ts";
 import {
   attachToolFailureDetailsV3,
+  type EventHistoryCoverageV3,
   type EventHistoryGroupV3,
   type EventHistoryRowV3,
+  eventHistoryCoverageV3,
   localStamp,
   parseHistoryInstantV3,
   queryEventHistoryV3,
@@ -290,10 +292,11 @@ export function registerEventsCommand(
           throw new Error("--limit must be a whole number");
         const now = new Date();
         const sessionFilter = resolveSessionFilter(root, options.session);
+        const since = options.since ? parseHistoryInstantV3(options.since, now) : undefined;
         const scan = queryEventHistoryV3(
           root,
           {
-            since: options.since ? parseHistoryInstantV3(options.since, now) : undefined,
+            since,
             until: options.until ? parseHistoryInstantV3(options.until, now) : undefined,
             types: options.type,
             session: sessionFilter,
@@ -302,7 +305,8 @@ export function registerEventsCommand(
           },
           { countBy, timeZone: options.tz, limit },
         );
-        const coverage = coverageLine(scan.epochs, scan.skipped_epochs, options.tz);
+        const reach = eventHistoryCoverageV3(root, scan, since);
+        const coverage = coverageLine(scan.epochs, scan.skipped_epochs, reach, options.tz);
         if (countBy) {
           const counts = scan.counts ?? [];
           if (options.json) {
@@ -314,6 +318,7 @@ export function registerEventsCommand(
               counts,
               epochs_scanned: scan.epochs.length,
               skipped_epochs: scan.skipped_epochs,
+              coverage: reach,
               ...(options.epochs ? { epochs: scan.epochs } : {}),
             });
             return;
@@ -335,6 +340,7 @@ export function registerEventsCommand(
             rows: shown,
             epochs_scanned: scan.epochs.length,
             skipped_epochs: scan.skipped_epochs,
+            coverage: reach,
             ...(options.epochs ? { epochs: scan.epochs } : {}),
           });
           return;
@@ -357,6 +363,7 @@ export function registerEventsCommand(
 function coverageLine(
   epochs: ReturnType<typeof scanEventHistoryV3>["epochs"],
   skipped: number,
+  reach: EventHistoryCoverageV3,
   timeZone?: string,
 ): string {
   const first = epochs
@@ -365,7 +372,11 @@ function coverageLine(
     .sort()[0];
   const span = first ? ` back to ${localStamp(first, timeZone)}` : "";
   const skippedNote = skipped > 0 ? `; ${skipped} older epochs skipped by --since` : "";
-  return `Searched ${epochs.length} epochs${span}${skippedNote}.`;
+  const gap =
+    reach.covers_since === false
+      ? ` No history is kept from before ${reach.history_from ? localStamp(reach.history_from, timeZone) : "now"}, so this does not cover all of --since.`
+      : "";
+  return `Searched ${epochs.length} epochs${span}${skippedNote}.${gap}`;
 }
 
 function renderHistoryRows(rows: EventHistoryRowV3[], timeZone?: string): string {

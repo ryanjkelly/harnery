@@ -9,10 +9,12 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  unlinkSync,
+  renameSync,
+  rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { ParsedPayload } from "../../../hooks/adapter/parse.ts";
 import { fsyncParentDirectory } from "../../../storage/durable-record.ts";
 import { stateDirMode, stateFileMode, stateModeTooOpen } from "../../../storage/modes.ts";
@@ -41,6 +43,8 @@ import type { TurnRitualEvidenceV3 } from "./hook-base.ts";
 
 const INTAKE_FORMAT = "harnery-v3-hook-intake" as const;
 const INTAKE_VERSION = 1 as const;
+const PARTIAL_SUFFIX = ".partial";
+const PARTIAL_LIVE_MS = 60_000;
 const HOOK_SIGNALS: ReadonlySet<string> = new Set([
   "session-start",
   "session-end",
@@ -119,13 +123,6 @@ export interface HookIntakeGroupV3 {
   directory: string;
 }
 
-export interface HookIntakeEntryV3 {
-  path: string;
-  name: string;
-  /** Undefined when the file is unreadable or fails shape validation. */
-  record: HookIntakeRecordV3 | undefined;
-}
-
 function intakeRoot(coordRoot: string): string {
   return join(resolve(coordRoot), EVENT_V3_LEDGER_RELATIVE_ROOT, "intake", "hook");
 }
@@ -158,6 +155,12 @@ function ensureOwnerOnlyDirectory(path: string): void {
 }
 
 function writeOwnerOnlyFileDurably(path: string, contents: string): void {
+  writeOwnerOnlyFile(path, contents);
+  fsyncParentDirectory(path);
+}
+
+/** The file's bytes are synced; its name is durable once its directory is. */
+function writeOwnerOnlyFile(path: string, contents: string): void {
   let fd: number | undefined;
   try {
     fd = openSync(path, "wx", stateFileMode());
@@ -165,7 +168,6 @@ function writeOwnerOnlyFileDurably(path: string, contents: string): void {
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
-    fsyncParentDirectory(path);
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
@@ -180,12 +182,116 @@ export function appendHookIntakeRecordV3(
   ensureOwnerOnlyDirectory(join(intakeRoot(coordRoot), record.adapter));
   ensureOwnerOnlyDirectory(directory);
   const path = join(directory, `${intakeOrderKey()}.json`);
-  writeOwnerOnlyFileDurably(path, `${JSON.stringify(record)}\n`);
+  const contents = `${JSON.stringify(record)}\n`;
+  try {
+    publishIntakeRecord(path, contents);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    // An epoch replacement moved the queue away under this write. The same
+    // path now belongs to the successor, which carries queued signals forward.
+    ensureOwnerOnlyDirectory(join(intakeRoot(coordRoot), record.adapter));
+    ensureOwnerOnlyDirectory(directory);
+    rmSync(`${path}${PARTIAL_SUFFIX}`, { force: true });
+    if (!existsSync(path)) publishIntakeRecord(path, contents);
+  }
   return path;
 }
 
+/**
+ * Another process may be draining this directory now. Publish by rename so it
+ * never reads a half-written record and discards the signal.
+ */
+function publishIntakeRecord(path: string, contents: string): void {
+  const partial = `${path}${PARTIAL_SUFFIX}`;
+  writeOwnerOnlyFile(partial, contents);
+  renameSync(partial, path);
+  fsyncParentDirectory(path);
+}
+
+/**
+ * Move every hook signal still queued in a just-archived epoch into its
+ * successor's queue, keeping file names and therefore append order. The queue
+ * holds signals that never became events, so leaving them in the archive would
+ * lose them and keep their raw payloads for as long as the archive lives.
+ *
+ * The epoch replacement calls this under its leases, before the successor has
+ * a genesis. No hook can drain the successor until then, so a carried signal
+ * always precedes the ones its session sends to the new epoch. The caller
+ * confirms both epochs share a privacy key epoch: the session hash in the path
+ * is derived from it.
+ *
+ * A session that already ended keeps only what a queued restart opens. The
+ * successor holds no state for it, so any other late signal would reopen it.
+ * Those signals stay in the archive, where maintenance removes them.
+ */
+export function carryHookIntakeV3(archivedEpochDir: string, coordRoot: string): number {
+  const from = join(resolve(archivedEpochDir), "intake", "hook");
+  if (!existsSync(from)) return 0;
+  const to = intakeRoot(coordRoot);
+  let carried = 0;
+  let leftBehind = false;
+  for (const group of intakeGroupsUnder(from)) {
+    let names = readdirSync(group.directory)
+      .filter((name) => name.endsWith(".json") || livePartial(join(group.directory, name)))
+      .sort();
+    if (sessionEndedIn(archivedEpochDir, group)) {
+      const restart = names.findIndex(
+        (name) => readHookIntakeRecordV3(join(group.directory, name))?.signal === "session-start",
+      );
+      names = restart === -1 ? [] : names.slice(restart);
+      leftBehind = true;
+    }
+    if (names.length === 0) continue;
+    const target = hookIntakeGroupDirV3(coordRoot, group.adapter, group.session_hash);
+    ensureOwnerOnlyDirectory(join(to, group.adapter));
+    ensureOwnerOnlyDirectory(target);
+    for (const name of names) {
+      try {
+        renameSync(join(group.directory, name), join(target, name));
+      } catch (error) {
+        // Its writer published or removed it between the listing and the move.
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
+      if (name.endsWith(".json")) carried += 1;
+    }
+    fsyncParentDirectory(join(target, names[0]!));
+  }
+  if (!leftBehind) {
+    rmSync(join(resolve(archivedEpochDir), "intake"), { recursive: true, force: true });
+  }
+  return carried;
+}
+
+function sessionEndedIn(epochDir: string, group: HookIntakeGroupV3): boolean {
+  const state = join(
+    resolve(epochDir),
+    "private-producers",
+    group.adapter,
+    `${group.session_hash}.json`,
+  );
+  try {
+    return (JSON.parse(readFileSync(state, "utf8")) as { terminal?: unknown }).terminal === true;
+  } catch {
+    return false;
+  }
+}
+
+/** A record some process is still writing, as opposed to one a crash left behind. */
+function livePartial(path: string): boolean {
+  if (!path.endsWith(PARTIAL_SUFFIX)) return false;
+  try {
+    return Date.now() - statSync(path).mtimeMs < PARTIAL_LIVE_MS;
+  } catch {
+    return false;
+  }
+}
+
 export function listHookIntakeGroupsV3(coordRoot: string): HookIntakeGroupV3[] {
-  const root = intakeRoot(coordRoot);
+  return intakeGroupsUnder(intakeRoot(coordRoot));
+}
+
+function intakeGroupsUnder(root: string): HookIntakeGroupV3[] {
   if (!existsSync(root)) return [];
   const groups: HookIntakeGroupV3[] = [];
   for (const adapter of EVENT_ADAPTER_IDS_V3) {
@@ -208,35 +314,35 @@ export function listHookIntakeGroupsV3(coordRoot: string): HookIntakeGroupV3[] {
   return groups;
 }
 
-export function listHookIntakeRecordsV3(directory: string): HookIntakeEntryV3[] {
+/**
+ * The queued records' paths in append order. A record can hold megabytes of
+ * tool output, so callers that count or walk the queue do not parse it all.
+ */
+export function listHookIntakePathsV3(directory: string): string[] {
   if (!existsSync(directory)) return [];
   const metadata = lstatSync(directory);
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
     throw new Error("V3 intake directory is unsafe");
   }
-  const entries: HookIntakeEntryV3[] = [];
-  for (const name of readdirSync(directory)
+  return readdirSync(directory)
     .filter((entry) => entry.endsWith(".json"))
-    .sort()) {
-    const path = join(directory, name);
-    entries.push({ path, name, record: readIntakeRecord(path) });
-  }
-  return entries;
+    .sort()
+    .map((name) => join(directory, name));
 }
 
 export function removeIntakeRecordV3(path: string): void {
-  if (existsSync(path)) {
-    unlinkSync(path);
-  } else if (!existsSync(dirname(path))) {
-    // Epoch rotation atomically moves the complete intake tree into the
-    // archive. A producer that was already draining the old path has nothing
-    // left to remove or fsync in the successor.
-    return;
+  // Epoch rotation moves the complete intake tree into the archive, so both
+  // the record and its directory can disappear at any point here.
+  rmSync(path, { force: true });
+  try {
+    fsyncParentDirectory(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  fsyncParentDirectory(path);
 }
 
-function readIntakeRecord(path: string): HookIntakeRecordV3 | undefined {
+/** Undefined when the file is unreadable or fails shape validation. */
+export function readHookIntakeRecordV3(path: string): HookIntakeRecordV3 | undefined {
   let parsed: unknown;
   try {
     const metadata = lstatSync(path);

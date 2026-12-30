@@ -3,6 +3,7 @@ export {
   type SchemaAdvanceEligibilityV3,
   validateAdditiveSchemaAdvanceV3,
 } from "./advance.ts";
+export { compactEventV3Archives } from "./archive-compaction.ts";
 export {
   autoCleanEventV3Archives,
   cleanEventV3Archives,
@@ -132,6 +133,7 @@ export {
   type TokenTotalsV3,
   type TurnEconomicsV3,
 } from "./economics.ts";
+export { eventFileV3, readEventFileV3 } from "./event-file.ts";
 export {
   EVENT_V3_FINALIZATION_VIEW_VERSION,
   type FinalizationScopeV3,

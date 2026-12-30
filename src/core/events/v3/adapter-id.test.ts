@@ -8,7 +8,8 @@ import { ensureEventLedgerV3 } from "./bootstrap.ts";
 import {
   appendHookIntakeRecordV3,
   listHookIntakeGroupsV3,
-  listHookIntakeRecordsV3,
+  listHookIntakePathsV3,
+  readHookIntakeRecordV3,
 } from "./producers/intake.ts";
 import { readHookProducerStateV3, recordHookSignalV3 } from "./producers/recorder.ts";
 
@@ -63,7 +64,9 @@ describe("Event Ledger V3 adapter ids", () => {
     const groups = listHookIntakeGroupsV3(root);
     expect(groups.map((group) => group.adapter)).toEqual([...EVENT_ADAPTER_IDS_V3]);
     for (const group of groups) {
-      expect(listHookIntakeRecordsV3(group.directory)[0]?.record?.adapter).toBe(group.adapter);
+      expect(readHookIntakeRecordV3(listHookIntakePathsV3(group.directory)[0]!)?.adapter).toBe(
+        group.adapter,
+      );
     }
   });
 });
