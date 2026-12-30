@@ -1,3 +1,4 @@
+import { version as harneryVersion } from "../../package.json" with { type: "json" };
 import {
   ensureEventLedgerV3,
   rotateOversizedEventLedgerV3,
@@ -113,6 +114,8 @@ export function createRecordWorkerProcessor(
         // A gateway can leave thousands of idle sessions open. Reopening each
         // one here would hold up the queue until it dropped new signals.
         reanchor: "open_turns",
+        // The installed bundle has no checkout or Harnery manifest beside it.
+        harneryBuild: `npm-${harneryVersion}`,
       });
       if (result.state === "rotated" || result.state === "refused") {
         log(`ledger_${result.state}`, {

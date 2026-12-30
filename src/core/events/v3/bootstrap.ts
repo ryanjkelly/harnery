@@ -357,6 +357,8 @@ export function rotateOversizedEventLedgerV3(
     thresholdBytes?: number;
     /** Sessions reopened at the boundary; every live one unless narrowed. */
     reanchor?: ReanchorArchivedHookProducersV3Input["scope"];
+    /** Build of a bundled caller, which has no Harnery checkout or manifest to read. */
+    harneryBuild?: string;
   } & Pick<InitializeEventLedgerV3Input, "onStep"> = {},
 ): RotateOversizedEventLedgerV3Result {
   const root = resolve(coordRoot);
@@ -385,11 +387,12 @@ export function rotateOversizedEventLedgerV3(
       return { state: "not_active", active_bytes: activeBytes, threshold_bytes: threshold };
     }
     const configPath = join(root, ".harnery", "config.jsonc");
+    const harneryBuild = options.harneryBuild ?? currentHarneryRuntimeBuild();
     let initialized: InitializeEventLedgerV3Result;
     try {
       initialized = initializeEventLedgerV3Locked({
         coordRoot: root,
-        harneryBuild: currentHarneryRuntimeBuild(),
+        harneryBuild,
         hostBuild: repositoryBuild(root),
         configDigest: sha256V3(
           existsSync(configPath) ? readFileSync(configPath) : Buffer.from("{}\n"),
@@ -416,7 +419,7 @@ export function rotateOversizedEventLedgerV3(
         coordRoot: root,
         archivedEpoch: initialized.archived_epoch,
         mode: initialized.control.state,
-        build_id: liveEventV3BuildId(currentHarneryRuntimeBuild()),
+        build_id: liveEventV3BuildId(harneryBuild),
         platform: livePlatformV3(),
         scope: options.reanchor,
       });

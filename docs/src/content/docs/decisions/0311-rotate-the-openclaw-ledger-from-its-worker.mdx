@@ -49,6 +49,9 @@ Calling the existing rotation from the worker was not enough:
    signal.** `ensureEventLedgerV3` now finishes an epoch that a replacement left
    half made, as the live route does. A deliberate candidate still needs its
    approved command.
+6. **The plugin names the Harnery version it was built from.** A new epoch records
+   its Harnery build, which is otherwise read from the checkout or package around
+   the running code. An installed plugin has neither, so its rotation failed.
 
 ## Alternatives rejected
 

@@ -16,6 +16,9 @@ import { removeDir } from "../../tests/helpers/remove-dir.ts";
 
 const roots: string[] = [];
 const harneryRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const harneryVersion = (
+  JSON.parse(readFileSync(join(harneryRoot, "package.json"), "utf8")) as { version: string }
+).version;
 const nodeVersion = execFileSync("node", ["--version"], { encoding: "utf8" }).trim();
 const node24Test = /^v24\./.test(nodeVersion) ? test : test.skip;
 
@@ -162,6 +165,86 @@ writeFileSync("record-result.json", JSON.stringify({ id: plugin.id, node: proces
       expect(persisted).not.toContain(privateText);
     }
   });
+
+  // Outside a checkout there is no Git commit or Harnery manifest to read.
+  node24Test(
+    "the installed artifact rotates its ledger without a Harnery checkout",
+    () => {
+      const pluginRoot = buildPluginFixture();
+      const ledgerRoot = join(pluginRoot, "runtime-root");
+      const logRoot = join(pluginRoot, "runtime-logs");
+      mkdirSync(join(ledgerRoot, ".harnery"), { recursive: true });
+      writeFileSync(
+        join(ledgerRoot, ".harnery", "config.jsonc"),
+        `${JSON.stringify({ events: { rotate_active_bytes: 1 } })}\n`,
+      );
+      writeFileSync(
+        join(pluginRoot, "rotate.mjs"),
+        `
+import { readFileSync } from "node:fs";
+import plugin from "./index.js";
+const handlers = new Map();
+let service;
+plugin.register({
+  pluginConfig: {
+    mode: "record",
+    ledgerRoot: ${JSON.stringify(ledgerRoot)},
+    logRoot: ${JSON.stringify(logRoot)},
+    agents: ["main"],
+    debug: true,
+    queueCapacity: 32
+  },
+  on(hook, handler) { handlers.set(hook, handler); },
+  registerService(value) { service = value; }
+});
+const rotations = () => {
+  try {
+    return readFileSync(${JSON.stringify(join(logRoot, "debug.jsonl"))}, "utf8").split('"ledger_rotat').length - 1;
+  } catch { return 0; }
+};
+for (const name of ["first", "second"]) {
+  const before = rotations();
+  const context = { sessionKey: name, runId: name + "-run", agentId: "main" };
+  handlers.get("session_start")({}, context);
+  handlers.get("before_prompt_build")({ prompt: "go" }, context);
+  handlers.get("agent_end")({}, context);
+  // Rotated or failed: either way the worker has reached its size check.
+  for (let i = 0; i < 400 && rotations() === before; i++) await new Promise(r => setTimeout(r, 50));
+}
+await service.stop();
+`,
+      );
+      execFileSync("node", ["rotate.mjs"], {
+        cwd: pluginRoot,
+        stdio: "pipe",
+        timeout: 60_000,
+      });
+
+      const log = readFileSync(join(logRoot, "debug.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { event: string; reason?: string });
+      expect(log.filter((row) => row.event === "ledger_rotation_failed")).toEqual([]);
+      expect(log.some((row) => row.event === "ledger_rotated")).toBe(true);
+      const ledgers = join(ledgerRoot, ".harnery", "ledgers");
+      const genesis = JSON.parse(readFileSync(join(ledgers, "v3", "genesis.json"), "utf8"));
+      expect(JSON.stringify(genesis)).toContain(`npm-${harneryVersion}`);
+      const epochs = [
+        ...readdirSync(join(ledgers, "v3-archives")).map((name) =>
+          join(ledgers, "v3-archives", name),
+        ),
+        join(ledgers, "v3"),
+      ];
+      const prompts = epochs
+        .flatMap((epoch) => readFileSync(join(epoch, "active.ndjson"), "utf8").trim().split("\n"))
+        .map(
+          (line) => JSON.parse(line) as { event_type: string; provenance: { attestation: string } },
+        )
+        .filter((e) => e.event_type === "turn.started" && e.provenance.attestation === "native");
+      expect(prompts).toHaveLength(2);
+    },
+    60_000,
+  );
 });
 
 function buildPluginFixture(): string {
