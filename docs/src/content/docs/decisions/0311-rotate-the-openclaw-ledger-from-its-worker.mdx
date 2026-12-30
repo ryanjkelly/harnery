@@ -1,0 +1,69 @@
+---
+title: "ADR 0311: Rotate the OpenClaw ledger from its worker"
+description: "ADR: the OpenClaw record worker starts a new event epoch between turns, reopens only sessions with an open turn, and finishes an epoch change that failed part-way."
+sidebar:
+  order: 311
+---
+
+**Date:** 2026-12-29
+
+**Status:** Accepted. Amends [ADR 0137](/decisions/0137-bounded-event-ledger-epochs/).
+
+## Context
+
+ADR 0137 starts a new event epoch when `active.ndjson` reaches 32 MiB. The check
+runs where a hook process resolves the live ledger route. The OpenClaw plugin
+has no hook process: its worker thread calls the recorder directly. One gateway's
+ledger grew to 68 MB in a single epoch, and archive retention never saw it.
+
+Calling the existing rotation from the worker was not enough:
+
+- **Reopened sessions were stuck.** A rotation opens each live session again in
+  the new epoch. It always wrote that first event as `prd_agent-hook`. The
+  writer checks sequence numbers per producer, so when the plugin went on as
+  `prd_openclaw-plugin` at number 2 or 3, every later event of the session
+  waited in the queue forever.
+- **Reopening every session would take minutes.** That gateway had 2,413 sessions
+  that OpenClaw never ended, and each costs several flushed writes. Meanwhile the
+  worker's queue holds 128 messages by default and drops new ones when it is full.
+- **A failed rotation could stop recording.** The worker checks the ledger once at
+  startup. A rotation that failed after archiving the old epoch left nothing
+  that the recorder would accept.
+
+## Decision
+
+1. **The worker checks the size after a session or turn signal.** It does so in
+   a later event loop turn, when it has answered every delivered message, so no
+   signal is half recorded. Shutdown cancels a check that has not run.
+2. **It waits until no turn is open.** A tool call then stays in one epoch. At
+   twice the limit it rotates anyway, because a turn whose end never arrives
+   would otherwise block rotation. An open turn continues in the new epoch.
+3. **Only sessions with an open turn are reopened at the boundary.** The next
+   prompt of an idle session opens it, as it does for a session whose start was
+   missed. If its next signal is its end, the recorder reads the newest archived
+   state of that session, reopens it, and records the end. A session that had
+   already ended stays closed. Other adapters still reopen every live session.
+4. **Each adapter names the producer of its hook events.** A reopened session is
+   written under that name.
+5. **After a failed rotation, the worker checks the ledger again before the next
+   signal.** `ensureEventLedgerV3` now finishes an epoch that a replacement left
+   half made, as the live route does. A deliberate candidate still needs its
+   approved command.
+
+## Alternatives rejected
+
+- **Resolve the full live route for every signal.** The route also replaces an
+  epoch after a runtime change, without reopening any session. The worker needs
+  only the size limit and the repair.
+- **Rotate only at worker startup.** A gateway can run for weeks.
+- **Reopen sessions used within a set time.** The recorder would still need a
+  rule for the older ones, and that rule covers the recent ones too.
+
+## Consequences
+
+The gateway keeps running during a rotation, and new signals wait in the
+worker's queue. In a rehearsal on a 68 MB ledger with 33,166 events and 2,413 open sessions, the old
+file was kept byte for byte and peak memory did not rise.
+
+The plugin does not run archive retention. A host that wants closed epochs
+compressed or deleted must run `harn ledger-v3 archives` against the ledger root.

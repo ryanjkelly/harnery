@@ -47,6 +47,9 @@ export interface AdapterBehavior {
   readonly promptPresenceDetection: boolean;
   readonly promptContextNudges: PromptContextNudges;
 
+  /** Producer that writes this adapter's hook events; sequences are counted per producer. */
+  readonly hookProducerId: `prd_${string}`;
+
   // ── Turn correlation in the V3 producer ─────────────────────────────────
   /** Hook event that carries the completed assistant reply, when stop lacks it. */
   readonly completedResponseEvent: string | undefined;

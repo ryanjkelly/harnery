@@ -14,6 +14,7 @@ export const claudeCodeBehavior: AdapterBehavior = {
     statusFooterNudge: false,
     turnRitualNudge: "claude-code",
   },
+  hookProducerId: "prd_agent-hook",
   completedResponseEvent: undefined,
   sessionIdentityOnStartOnly: false,
   nativeTurnIdOptional: false,

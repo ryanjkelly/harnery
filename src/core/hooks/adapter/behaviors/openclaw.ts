@@ -17,6 +17,7 @@ export const openclawBehavior: AdapterBehavior = {
     statusFooterNudge: false,
     turnRitualNudge: undefined,
   },
+  hookProducerId: "prd_openclaw-plugin",
   completedResponseEvent: undefined,
   sessionIdentityOnStartOnly: false,
   nativeTurnIdOptional: false,

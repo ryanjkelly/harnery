@@ -1,11 +1,16 @@
-import { ensureEventLedgerV3 } from "../../src/core/events/v3/bootstrap.ts";
+import {
+  ensureEventLedgerV3,
+  rotateOversizedEventLedgerV3,
+} from "../../src/core/events/v3/bootstrap.ts";
 import { OpenClawDeliveryTracker } from "../../src/core/events/v3/capability-drift.ts";
 import {
   type RecordHookSignalV3Input,
   type RecordHookSignalV3Result,
   recordHookSignalV3,
 } from "../../src/core/events/v3/producers/recorder.ts";
+import { resolveEventLedgerRotateActiveBytesV3 } from "../../src/core/events/v3/rotation-config.ts";
 import { drainReadyEventsV3 } from "../../src/core/events/v3/writer.ts";
+import { openclawBehavior } from "../../src/core/hooks/adapter/behaviors/openclaw.ts";
 import { appendJsonLine, writeBootRow } from "./log.ts";
 import { rejectionReason } from "./rejection-reason.ts";
 import type { OpenClawHookName, OpenClawTranslation } from "./types.ts";
@@ -17,6 +22,7 @@ type EnsureLedger = (coordRoot: string, approvalRecordId?: string) => unknown;
 export interface RecordWorkerRuntimeDependencies {
   recordSignal?: RecordSignal;
   ensureLedger?: EnsureLedger;
+  rotateLedger?: typeof rotateOversizedEventLedgerV3;
   appendDebug?: (row: Record<string, unknown>) => void;
   appendBoot?: (row: Record<string, unknown>) => void;
 }
@@ -57,6 +63,7 @@ export function createRecordWorkerProcessor(
 ): RecordWorkerProcessor {
   const recordSignal = dependencies.recordSignal ?? recordHookSignalV3;
   const ensureLedger = dependencies.ensureLedger ?? ensureEventLedgerV3;
+  const rotateLedger = dependencies.rotateLedger ?? rotateOversizedEventLedgerV3;
   const debugPath = `${data.config.logRoot}/debug.jsonl`;
   const bootPath = `${data.config.logRoot}/boot.jsonl`;
   const appendDebug =
@@ -90,6 +97,46 @@ export function createRecordWorkerProcessor(
     }
   };
 
+  // No hook process resolves this ledger's route, so the worker bounds the
+  // active epoch itself. It does so between event loop turns, after replying
+  // to every delivered message, and never while it is recording a signal.
+  const openTurns = new Set<string | undefined>();
+  let pendingRotation: ReturnType<typeof setImmediate> | undefined;
+  const rotate = (): void => {
+    pendingRotation = undefined;
+    try {
+      const limit = resolveEventLedgerRotateActiveBytesV3(data.config.ledgerRoot);
+      // Wait for open turns, so that a tool call is not split across epochs.
+      // A turn whose end never arrives must not hold rotation back for good.
+      const result = rotateLedger(data.config.ledgerRoot, {
+        thresholdBytes: openTurns.size === 0 ? limit : limit * 2,
+        // A gateway can leave thousands of idle sessions open. Reopening each
+        // one here would hold up the queue until it dropped new signals.
+        reanchor: "open_turns",
+      });
+      if (result.state === "rotated" || result.state === "refused") {
+        log(`ledger_${result.state}`, {
+          active_bytes: result.active_bytes,
+          ...(result.reason ? { reason: result.reason } : {}),
+        });
+      }
+    } catch (error) {
+      // The failure may have left a half-made epoch. The next signal finishes
+      // or replaces it before recording, and a later turn retries the rotation.
+      initialized = false;
+      log("ledger_rotation_failed", { reason: rejectionReason(error) });
+    }
+  };
+  const noteTurn = ({ signal, payload }: OpenClawTranslation): void => {
+    if (signal === "stop" || signal === "stop-failure" || signal === "session-end") {
+      openTurns.delete(payload.session_id);
+    } else if (signal !== "session-start") {
+      openTurns.add(payload.session_id);
+    }
+    if (signal === "pre-tool-use" || signal.startsWith("post-tool-use")) return;
+    pendingRotation ??= setImmediate(rotate);
+  };
+
   const record = (
     hook: OpenClawHookName,
     translation: OpenClawTranslation,
@@ -100,6 +147,7 @@ export function createRecordWorkerProcessor(
         ensureLedger(data.config.ledgerRoot, "openclaw-plugin-v3");
         initialized = true;
       }
+      noteTurn(translation);
       const ending = translation.signal === "session-end";
       if (!ending) drain();
       const result = recordSignal({
@@ -109,7 +157,7 @@ export function createRecordWorkerProcessor(
         payload: translation.payload,
         adapter: "openclaw",
         instance_id: data.instanceId as `inst_${string}`,
-        producer_id: "prd_openclaw-plugin",
+        producer_id: openclawBehavior.hookProducerId,
         build_id: `build_${safeBuildId(data.packageVersion)}`,
         platform: eventPlatform(),
         adapterVersion: data.packageVersion,
@@ -158,8 +206,11 @@ export function createRecordWorkerProcessor(
       case "boot":
         appendBoot(message.row);
         return { ok: true };
-      case "flush":
       case "shutdown":
+        // No lease may be taken once the worker has reported that it is done.
+        if (pendingRotation) clearImmediate(pendingRotation);
+        return drain();
+      case "flush":
         return drain();
     }
   };

@@ -110,3 +110,16 @@ The status summary includes `openclaw` when that root contains an OpenClaw
 producer state. Event files remain under
 `<ledgerRoot>/.harnery/ledgers/v3/` and use the same validation and privacy
 rules as other V3 producers.
+
+## Ledger size
+
+The worker starts a new epoch when the active event file reaches 32 MiB and no
+turn is open, or at twice that size even if one is. The closed epoch moves whole
+to `<ledgerRoot>/.harnery/ledgers/v3-archives/`. To change the limit, set
+`events.rotate_active_bytes` in `<ledgerRoot>/.harnery/config.jsonc`; `0` turns
+rotation off. With `debug` on, the debug log records each `ledger_rotated` or
+`ledger_rotation_failed`. After a failure the worker keeps recording and tries
+again later.
+
+The plugin never compresses or deletes a closed epoch. See
+[ADR 0311](/decisions/0311-rotate-the-openclaw-ledger-from-its-worker/).

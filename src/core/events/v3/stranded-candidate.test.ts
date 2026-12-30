@@ -15,6 +15,7 @@ import { removeDir } from "../../../../tests/helpers/remove-dir.ts";
 import { acquireNoClobberLease } from "../../storage/no-clobber-lease.ts";
 import {
   EVENT_V3_STRANDED_CANDIDATE_APPROVAL_RECORD_ID,
+  ensureEventLedgerV3,
   initializeEventLedgerV3,
   repairStrandedEventLedgerV3Candidate,
   rotateOversizedEventLedgerV3,
@@ -82,6 +83,22 @@ describe("event ledger V3 stranded candidate epochs", () => {
 
     expect(resolveLiveEventLedgerRouteV3(root)).toMatchObject({ state: "v3", mode: "active" });
     expect(readEventV3ControlState(root).state).toBe("active");
+  });
+
+  test("a producer that only ensures the ledger finishes a half-made epoch", () => {
+    for (const damage of ["activation missing", "genesis event missing"]) {
+      const root = freshRoot();
+      initialize(root, "2026-09-02T09:57:40.996Z");
+      const genesis = liveGenesisIdV3(root);
+      if (damage === "genesis event missing") {
+        writeFileSync(eventV3Paths(root).active, "", "utf8");
+        unlinkSync(join(root, EVENT_V3_ACTIVATION_MANIFEST));
+      } else strandActivation(root);
+
+      expect(ensureEventLedgerV3(root).state).toBe("active");
+      expect(liveGenesisIdV3(root)).toBe(genesis!);
+      expect(archives(root)).toEqual([]);
+    }
   });
 
   test("initialization resumes a stranded candidate without an explicit flag", () => {

@@ -5,8 +5,11 @@ import { basename, join } from "node:path";
 import { eventV3Fixture } from "../../../../tests/helpers/event-v3.ts";
 import { removeDir } from "../../../../tests/helpers/remove-dir.ts";
 import { reconcileSessionFinalizationV3 } from "../../agents/session-finalizer-v3.ts";
+import { adapterBehavior } from "../../hooks/adapter/behaviors/index.ts";
+import { EVENT_ADAPTER_IDS_V3, type EventAdapterIdV3 } from "./adapter-id.ts";
 import { initializeEventLedgerV3, rotateOversizedEventLedgerV3 } from "./bootstrap.ts";
 import { sha256V3 } from "./canonical.ts";
+import { adapterSignalSupportV3 } from "./capabilities.ts";
 import type { EventV3 } from "./contract.ts";
 import { liveGenesisIdV3 } from "./control.ts";
 import { readCoordinationViewV3 } from "./coordination-view.ts";
@@ -213,6 +216,37 @@ describe("event ledger V3 size rotation", () => {
     reconcileSessionFinalizationV3(root, { archive_observations: [] });
     expect(readHookProducerStateV3(root, "claude-code", child)?.terminal).toBeTrue();
     expect(readHookProducerStateV3(root, "claude-code", parent)?.terminal).toBeFalse();
+    expect(readLedgerV3(root)).toMatchObject({ complete: true, diagnostics: [] });
+  }, 30_000);
+
+  test("signals after a rotation commit for every adapter's own producer", () => {
+    const root = activeRoot();
+    const control = resolveLiveEventLedgerRouteV3(root);
+    if (control.state !== "v3") throw new Error("expected V3 route");
+    const record = (adapter: EventAdapterIdV3, signal: "session-start" | "session-end") =>
+      recordHookSignalV3({
+        coordRoot: root,
+        mode: "active",
+        signal,
+        payload: { session_id: `native-${adapter}`, raw: {} },
+        adapter,
+        instance_id: `inst_${adapter}`,
+        producer_id: adapterBehavior(adapter).hookProducerId,
+        build_id: control.build_id,
+        platform: "linux",
+      });
+    const adapters = EVENT_ADAPTER_IDS_V3.filter(
+      (adapter) => adapterSignalSupportV3(adapter, "session_end") !== "unsupported",
+    );
+    expect(adapters).toContain("openclaw");
+    for (const adapter of adapters) expect(record(adapter, "session-start").state).toBe("recorded");
+    expect(rotateOversizedEventLedgerV3(root, { thresholdBytes: 1 }).state).toBe("rotated");
+    for (const adapter of adapters) {
+      expect([adapter, record(adapter, "session-end")]).toMatchObject([
+        adapter,
+        { state: "recorded", durability: { state: "committed" } },
+      ]);
+    }
     expect(readLedgerV3(root)).toMatchObject({ complete: true, diagnostics: [] });
   }, 30_000);
 

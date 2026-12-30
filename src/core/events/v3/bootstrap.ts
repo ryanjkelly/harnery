@@ -38,7 +38,10 @@ import { repairEventV3ControlPair } from "./control-writer.ts";
 import { loadOrCreateFingerprintKeyStoreV3 } from "./fingerprint-keys.ts";
 import { EVENT_V3_SCHEMA_DIGEST } from "./generated.ts";
 import { carryHookIntakeV3 } from "./producers/intake.ts";
-import { reanchorArchivedHookProducersV3 } from "./producers/recorder.ts";
+import {
+  type ReanchorArchivedHookProducersV3Input,
+  reanchorArchivedHookProducersV3,
+} from "./producers/recorder.ts";
 import { EVENT_V3_LEDGER_RELATIVE_ROOT } from "./reader.ts";
 import { carryReadyEventHistoryV3 } from "./ready-history.ts";
 import { resolveEventLedgerRotateActiveBytesV3 } from "./rotation-config.ts";
@@ -167,15 +170,21 @@ const bootstrapSleepCell = new Int32Array(new SharedArrayBuffer(4));
 
 /**
  * Ensure programmatic Harnery entry points have the same universal V3
- * boundary as `harn init`. Only a genuinely absent control pair is created;
- * candidate, damaged, or incompatible state still fails closed.
+ * boundary as `harn init`. Only a genuinely absent control pair is created.
+ * An epoch a crashed or failed replacement left half made is finished, as the
+ * live route does, for producers that never resolve that route. A deliberate
+ * candidate and damaged or incompatible state still fail closed.
  */
 export function ensureEventLedgerV3(
   coordRoot: string,
   approvalRecordId = "harnery-runtime-v3-universal",
 ): Extract<EventV3ControlState, { state: "active" }> {
   const root = resolve(coordRoot);
-  const current = readEventV3ControlState(root);
+  let current = readEventV3ControlState(root);
+  if (current.state === "repairable") current = repairEventV3ControlPair(root);
+  if (current.state === "candidate") {
+    current = repairStrandedEventLedgerV3Candidate(root).control;
+  }
   if (current.state === "active") return current;
   if (current.state !== "closed") {
     throw new Error(`event_v3_control_unavailable:${current.state}`);
@@ -344,7 +353,11 @@ export interface RotateOversizedEventLedgerV3Result {
  */
 export function rotateOversizedEventLedgerV3(
   coordRoot: string,
-  options: { thresholdBytes?: number } & Pick<InitializeEventLedgerV3Input, "onStep"> = {},
+  options: {
+    thresholdBytes?: number;
+    /** Sessions reopened at the boundary; every live one unless narrowed. */
+    reanchor?: ReanchorArchivedHookProducersV3Input["scope"];
+  } & Pick<InitializeEventLedgerV3Input, "onStep"> = {},
 ): RotateOversizedEventLedgerV3Result {
   const root = resolve(coordRoot);
   const threshold = options.thresholdBytes ?? resolveEventLedgerRotateActiveBytesV3(root);
@@ -405,6 +418,7 @@ export function rotateOversizedEventLedgerV3(
         mode: initialized.control.state,
         build_id: liveEventV3BuildId(currentHarneryRuntimeBuild()),
         platform: livePlatformV3(),
+        scope: options.reanchor,
       });
     }
     return {

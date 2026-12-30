@@ -821,6 +821,28 @@ function processHookSignalLocked(
       // below exactly as it does after an automatic epoch refresh.
       state = undefined;
     }
+    if (!state && input.signal === "session-end") {
+      // The epoch was replaced while this session was idle, and nothing opened
+      // it again. Its end needs the open generation that the archive remembers.
+      const archived = openArchivedProducerState(input.coordRoot, input.adapter, sessionHash);
+      if (archived) {
+        state = reanchorSessionLocked(
+          {
+            coordRoot: input.coordRoot,
+            mode: input.mode,
+            build_id: input.build_id,
+            platform: input.platform,
+            observed_at: signalClock(input).observed_at,
+            rootId,
+            epochId,
+            genesisId,
+            boundaryEventId: boundaryEventId as `evt_${string}`,
+          },
+          archived,
+          path,
+        );
+      }
+    }
     if (
       state &&
       (state.adapter !== input.adapter ||
@@ -4107,6 +4129,12 @@ export interface ReanchorArchivedHookProducersV3Input {
   build_id: `build_${string}`;
   platform: "linux" | "windows" | "macos" | "unknown";
   observed_at?: string;
+  /**
+   * `live` re-anchors every session that has not ended. `open_turns` leaves an
+   * idle session in the archive: its next signal opens it again, so the cost
+   * of a rotation does not grow with sessions an adapter never ends.
+   */
+  scope?: "live" | "open_turns";
 }
 
 export interface ReanchorArchivedHookProducersV3Result {
@@ -4138,13 +4166,21 @@ export function reanchorArchivedHookProducersV3(
     control.state === "candidate"
       ? control.genesis.event.event_id
       : control.activation.event.event_id;
-  const observedAt = input.observed_at ?? new Date().toISOString();
+  const context: ReanchorContextV3 = {
+    ...input,
+    observed_at: input.observed_at ?? new Date().toISOString(),
+    rootId,
+    epochId,
+    genesisId,
+    boundaryEventId: boundaryEventId as `evt_${string}`,
+  };
   let sessions = 0;
   let turns = 0;
 
   for (const archived of listArchivedHookProducerStatesV3(input.archivedEpoch)) {
     const previous = archived.state;
     if (previous.terminal || !previous.started_event_id) continue;
+    if (input.scope === "open_turns" && !previous.current_turn_id) continue;
     const path = producerStatePath(input.coordRoot, previous.adapter, archived.sessionHash);
     const lease = acquireStateLeaseWithRetry(input.coordRoot, path, 40);
     if (!lease) {
@@ -4155,70 +4191,116 @@ export function reanchorArchivedHookProducersV3(
         const current = readProducerState(path);
         if (current.epoch_genesis_id === genesisId) continue;
       }
-      const sourceEvent = `${previous.adapter}.epoch-rotation-reanchor`;
-      const rotationInput: RecordHookSignalV3Input = {
-        coordRoot: input.coordRoot,
-        mode: input.mode,
-        signal: "session-start",
-        payload: {
-          raw: {},
-          ...(previous.current_native_turn_id ? { turn_id: previous.current_native_turn_id } : {}),
-          ...(adapterBehavior(previous.adapter).tracksExecutionMode && previous.cursor_mode
-            ? { cursor_mode: previous.cursor_mode }
-            : {}),
-        },
-        adapter: previous.adapter,
-        instance_id: previous.instance_id,
-        producer_id: "prd_agent-hook",
-        build_id: input.build_id,
-        platform: input.platform,
-        observed_at: observedAt,
-        writerOptions: { expectedGenesisId: genesisId },
-      };
-      const state = newProducerState(
-        rotationInput,
-        previous.session_id,
-        epochId,
-        boundaryEventId as `evt_${string}`,
-        genesisId,
-        previous.parent_session_id,
-      );
-      const sessionStart = buildMidFlightSessionStart(rotationInput, state, rootId);
-      if (sessionStart.event_type !== "session.started") {
-        throw new Error("rotation re-anchor session start could not be normalized");
-      }
-      sessionStart.provenance = {
-        ...sessionStart.provenance,
-        source_event: sourceEvent,
-        attestation: "derived",
-        confidence: "high",
-        attribution: {
-          method: "session_env",
-          state: "verified",
-          subject_instance_id: state.instance_id,
-        },
-      };
-      sessionStart.payload.resume = {
-        state: "unknown",
-        reason: "epoch_rotation_reanchor",
-      };
-      assertEventV3(sessionStart);
-      commitEventLocked(rotationInput, state, path, sessionStart);
+      const reanchored = reanchorSessionLocked(context, previous, path);
       sessions += 1;
-
-      if (previous.current_turn_id && previous.current_turn_span) {
-        commitMidFlightTurnStart(rotationInput, state, path, rootId, {
-          source_event: sourceEvent,
-          confidence: "high",
-          attribution_method: "session_env",
-        });
-        turns += 1;
-      }
+      if (reanchored.current_turn_id) turns += 1;
     } finally {
       lease.release();
     }
   }
   return { sessions, turns };
+}
+
+interface ReanchorContextV3 {
+  coordRoot: string;
+  mode: EventV3WriteMode;
+  build_id: `build_${string}`;
+  platform: "linux" | "windows" | "macos" | "unknown";
+  observed_at: string;
+  rootId: `root_${string}`;
+  epochId: `pep_${string}`;
+  genesisId: `gex_${string}`;
+  boundaryEventId: `evt_${string}`;
+}
+
+/** Open one archived session in the live epoch. Requires the session's state lease. */
+function reanchorSessionLocked(
+  context: ReanchorContextV3,
+  previous: HookProducerStateV3,
+  path: string,
+): HookProducerStateV3 {
+  const sourceEvent = `${previous.adapter}.epoch-rotation-reanchor`;
+  const rotationInput: RecordHookSignalV3Input = {
+    coordRoot: context.coordRoot,
+    mode: context.mode,
+    signal: "session-start",
+    payload: {
+      raw: {},
+      ...(previous.current_native_turn_id ? { turn_id: previous.current_native_turn_id } : {}),
+      ...(adapterBehavior(previous.adapter).tracksExecutionMode && previous.cursor_mode
+        ? { cursor_mode: previous.cursor_mode }
+        : {}),
+    },
+    adapter: previous.adapter,
+    instance_id: previous.instance_id,
+    // The session's later signals continue this boot's sequence, and the
+    // writer counts a sequence per producer. Under another producer's name
+    // every later row would wait forever for its predecessors.
+    producer_id: adapterBehavior(previous.adapter).hookProducerId,
+    build_id: context.build_id,
+    platform: context.platform,
+    observed_at: context.observed_at,
+    writerOptions: { expectedGenesisId: context.genesisId },
+  };
+  const state = newProducerState(
+    rotationInput,
+    previous.session_id,
+    context.epochId,
+    context.boundaryEventId,
+    context.genesisId,
+    previous.parent_session_id,
+  );
+  const sessionStart = buildMidFlightSessionStart(rotationInput, state, context.rootId);
+  if (sessionStart.event_type !== "session.started") {
+    throw new Error("rotation re-anchor session start could not be normalized");
+  }
+  sessionStart.provenance = {
+    ...sessionStart.provenance,
+    source_event: sourceEvent,
+    attestation: "derived",
+    confidence: "high",
+    attribution: {
+      method: "session_env",
+      state: "verified",
+      subject_instance_id: state.instance_id,
+    },
+  };
+  sessionStart.payload.resume = {
+    state: "unknown",
+    reason: "epoch_rotation_reanchor",
+  };
+  assertEventV3(sessionStart);
+  commitEventLocked(rotationInput, state, path, sessionStart);
+
+  if (previous.current_turn_id && previous.current_turn_span) {
+    commitMidFlightTurnStart(rotationInput, state, path, context.rootId, {
+      source_event: sourceEvent,
+      confidence: "high",
+      attribution_method: "session_env",
+    });
+  }
+  return state;
+}
+
+/**
+ * Newest closed-epoch state of a session, unless that session had ended there.
+ * Archive names start with a fixed-width UTC stamp, so names sort by age.
+ */
+function openArchivedProducerState(
+  coordRoot: string,
+  adapter: EventAdapterIdV3,
+  sessionHash: `hid_${string}`,
+): HookProducerStateV3 | undefined {
+  const archives = eventV3ArchivesRoot(coordRoot);
+  if (!existsSync(archives)) return undefined;
+  for (const epoch of readdirSync(archives).sort().reverse()) {
+    if (!epoch.startsWith("epoch-")) continue;
+    const path = join(archives, epoch, "private-producers", adapter, `${sessionHash}.json`);
+    if (!existsSync(path)) continue;
+    const state = readProducerState(path);
+    return state.terminal || !state.started_event_id ? undefined : state;
+  }
+  return undefined;
 }
 
 function listArchivedHookProducerStatesV3(

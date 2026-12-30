@@ -21,6 +21,7 @@ export const antigravityBehavior: AdapterBehavior = {
     statusFooterNudge: false,
     turnRitualNudge: "antigravity",
   },
+  hookProducerId: "prd_agent-hook",
   completedResponseEvent: undefined,
   sessionIdentityOnStartOnly: false,
   nativeTurnIdOptional: true,

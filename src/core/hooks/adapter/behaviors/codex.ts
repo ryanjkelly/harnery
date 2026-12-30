@@ -64,6 +64,7 @@ export const codexBehavior: AdapterBehavior = {
     statusFooterNudge: true,
     turnRitualNudge: undefined,
   },
+  hookProducerId: "prd_agent-hook",
   completedResponseEvent: undefined,
   sessionIdentityOnStartOnly: false,
   nativeTurnIdOptional: false,

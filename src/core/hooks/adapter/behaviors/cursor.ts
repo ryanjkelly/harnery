@@ -17,6 +17,7 @@ export const cursorBehavior: AdapterBehavior = {
     statusFooterNudge: false,
     turnRitualNudge: undefined,
   },
+  hookProducerId: "prd_agent-hook",
   completedResponseEvent: "after-agent-response",
   sessionIdentityOnStartOnly: true,
   nativeTurnIdOptional: true,
