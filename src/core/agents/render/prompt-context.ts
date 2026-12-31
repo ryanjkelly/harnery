@@ -106,10 +106,11 @@ export interface PromptContextOpts {
   /** When true, append the non-deduplicated Codex status-footer reminder.
    * The caller enables this only for human-facing Codex sessions. */
   statusFooterNudge?: boolean;
-  /** Adapter id whose Stop hook ENFORCES the end-of-turn ritual (task_set +
-   * status check). When set, append a reminder of that contract on the
-   * session's first prompt, after a context compaction, and after a turn the
-   * Stop hook bounced (see `markTurnRitualBounced`). */
+  /** Adapter id that gets the end-of-turn ritual reminder (task_set + status
+   * check). Where the Stop hook enforces the ritual, the reminder appears on
+   * the session's first prompt, after a context compaction, and after a turn
+   * the Stop hook bounced (see `markTurnRitualBounced`). OpenCode gets it on
+   * every prompt. */
   turnRitualNudge?: string;
   /** The client environment used to pick the session's title surface.
    * Defaults to this process's environment. */
@@ -185,6 +186,8 @@ export function renderPromptContext(opts: PromptContextOpts): string {
   // it is news: on the session's first prompt, after a context compaction,
   // and after a turn the Stop hook bounced. The Stop hook keeps enforcing on
   // every turn, so a missed ritual still costs one retry and re-arms this.
+  // OpenCode has neither property (nothing enforces, and prompt context lasts
+  // one turn), so it gets the reminder on every prompt.
   if (turnRitualNudge) {
     const ritualMsg = renderTurnRitualReminder(coordRoot, instanceId, sessionId, turnRitualNudge);
     if (ritualMsg) sections.push(ritualMsg);
@@ -293,16 +296,24 @@ function renderTurnRitualReminder(
   const key = `context-generation=${generation}`;
   const statePath = turnRitualStatePath(coordRoot, selfInstanceId);
   const previous = safeRead(statePath);
-  if (previous === key) return "";
+  // OpenCode carries prompt context in the system prompt of one turn only, so
+  // an earlier reminder is gone by the next prompt.
+  const observeOnly = adapter === "opencode";
+  if (previous === key && !observeOnly) return "";
   writeHashFile(statePath, key);
   const bounced =
-    previous === TURN_RITUAL_BOUNCED ? "The Stop hook refused your previous turn. " : "";
+    previous !== TURN_RITUAL_BOUNCED
+      ? ""
+      : observeOnly
+        ? "Your previous turn ended with a closing step missing. "
+        : "The Stop hook refused your previous turn. ";
 
   const bin = resolveBinName(coordRoot);
   const statusCommand = endOfTurnStatusCommand(coordRoot);
-  // Claude Code, Cursor, and Antigravity can enforce completed assistant reply text.
+  // Claude Code, Cursor, and Antigravity can enforce completed assistant reply
+  // text; OpenCode can only observe it.
   const paste =
-    adapter === "claude-code" || adapter === "cursor" || adapter === "antigravity"
+    adapter === "claude-code" || adapter === "cursor" || adapter === "antigravity" || observeOnly
       ? ". Write your whole answer after that call, as one final reply, and paste its output verbatim in a fenced code block at the end of that reply. Never put the answer before the status call and finish with the status block alone: some surfaces show only the last message and fold everything earlier away"
       : "";
   // The Stop hook heals a missing status, paste, or repeated task itself
@@ -310,7 +321,9 @@ function renderTurnRitualReminder(
   const enforcement =
     adapter === "claude-code" || adapter === "cursor" || adapter === "antigravity"
       ? " A status in your reply is the only display every surface shows. If you skip a step, the Stop hook runs the check or carries your task forward itself. It still refuses to end a turn while your work is not committed and pushed, or while this session has never declared a task."
-      : "";
+      : observeOnly
+        ? " If the status command refuses, commit and push your own work and run it again. OpenCode cannot hold a turn open, so nothing does these steps for you: finish them before you write the final reply."
+        : "";
   return (
     bounced +
     `Turn ritual: on any turn that uses tools, run \`${bin} agents set-task "<short focus>"\` during the turn (every turn, even when the focus is unchanged; pass an empty string when there is no meaningful focus), then make \`${statusCommand}\` your final tool call${paste}.` +

@@ -18,7 +18,8 @@ describe("adapter behaviors", () => {
       expect(b.journalMaintenance).toBe(hasHostEffects);
       expect(b.sessionTelemetrySync).toBe(hasHostEffects);
       expect(b.promptPresenceDetection).toBe(hasHostEffects);
-      expect(b.promptContextNudges.turnRitualNudge).toBe(hasHostEffects ? id : undefined);
+      const hasRitual = hasHostEffects || id === "opencode";
+      expect(b.promptContextNudges.turnRitualNudge).toBe(hasRitual ? id : undefined);
     }
   });
 
@@ -39,7 +40,7 @@ describe("adapter behaviors", () => {
       taskNudge: false,
       hostPromptReminder: false,
       statusFooterNudge: false,
-      turnRitualNudge: undefined,
+      turnRitualNudge: "opencode",
     });
     expect(adapterBehavior("antigravity").promptContextNudges).toEqual({
       taskNudge: false,

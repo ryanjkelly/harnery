@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { sessionNameDisplayBlock } from "../../session-name-display.ts";
 import type { CompletedToolCall, TitleSurfaceContext } from "../types.ts";
-import { isT3ThreadUpdateTool, T3_DELEGATED_THREAD_PREFIX, t3CodeSurface } from "./t3-code.ts";
+import {
+  isT3ThreadUpdateTool,
+  T3_DELEGATED_THREAD_PREFIX,
+  T3_SUBAGENT_THREAD_PREFIX,
+  t3CodeSurface,
+  t3OpenCodeServerName,
+} from "./t3-code.ts";
 
 const THREAD = "946f87f7-79bf-437b-8651-cc7fb936ab41";
 const TITLE = "Agent Orion - T3 thread title API";
@@ -437,5 +443,102 @@ describe("agent name change request", () => {
     expect(confirm("Agent Vela - Portal build")).toBeNull();
     expect(confirm("Portal build")).toBeNull();
     expect(confirm("Agent Orion - Hand edited", claude)).toBeNull();
+  });
+});
+
+describe("OpenCode", () => {
+  const SERVER = "t3-code-666ff6ccaa5b3c07";
+  const OC_THREAD = "11111111-2222-3333-4444-555555555555";
+  const opencode: TitleSurfaceContext = { adapter: "opencode", env: {}, clientThreadId: OC_THREAD };
+
+  /** Run the script from an instruction the way OpenCode's `execute` tool does. */
+  async function runScript(text: string, currentTitle: string) {
+    const code = /```js\n([\s\S]*?)\n```/.exec(text)?.[1] ?? "";
+    const calls: Array<{ tool: string; input: Record<string, unknown> }> = [];
+    const tools = {
+      [SERVER]: {
+        t3_thread_read: async (input: Record<string, unknown>) => {
+          calls.push({ tool: "read", input });
+          return { thread: { title: currentTitle } };
+        },
+        t3_thread_update: async (input: Record<string, unknown>) => {
+          calls.push({ tool: "update", input });
+          return { threadId: OC_THREAD, ...input };
+        },
+      },
+    };
+    const run = new Function("tools", `return (async () => {${code}})();`) as (
+      t: typeof tools,
+    ) => Promise<unknown>;
+    return { result: await run(tools), calls };
+  }
+
+  test("uses only the resolved thread id, never the server's environment", () => {
+    expect(t3CodeSurface.detect(opencode)).toBe(true);
+    expect(t3CodeSurface.detect({ adapter: "opencode", env: { T3CODE_THREAD_ID: THREAD } })).toBe(
+      false,
+    );
+    for (const prefix of [T3_DELEGATED_THREAD_PREFIX, T3_SUBAGENT_THREAD_PREFIX]) {
+      expect(t3CodeSurface.detect({ ...opencode, clientThreadId: `${prefix}abc` })).toBe(false);
+    }
+  });
+
+  test("derives T3's per-thread server name", () => {
+    expect(t3OpenCodeServerName(OC_THREAD)).toBe(SERVER);
+  });
+
+  test("the start script renames the thread to the exact title", async () => {
+    const title = 'Agent Orion - Quote "this" and `that`';
+    const text = t3CodeSurface.instruction(title, opencode);
+    const { calls } = await runScript(text, "New thread");
+    expect(calls).toEqual([{ tool: "update", input: { action: "rename", title } }]);
+    expect(text).toContain(sessionNameDisplayBlock(title));
+    // OpenCode's hook lets calls through, so the text must not claim otherwise.
+    expect(text).not.toContain("reject");
+  });
+
+  test("the done script prefixes the thread's current title once", async () => {
+    const text = t3CodeSurface.instruction(`[DONE] ${TITLE}`, { ...opencode, appliedTitle: TITLE });
+    const edited = await runScript(text, "My own title");
+    expect(edited.calls).toEqual([
+      { tool: "read", input: { threadId: OC_THREAD, limit: 1, maxCharsPerItem: 1 } },
+      { tool: "update", input: { action: "rename", title: "[DONE] My own title" } },
+    ]);
+    const already = await runScript(text, "[DONE] My own title");
+    expect(already.calls.at(-1)?.input.title).toBe("[DONE] My own title");
+  });
+
+  test("the name-change script replaces only the agent name", async () => {
+    const text = t3CodeSurface.instruction("Agent Vega - T3 thread title API", {
+      ...opencode,
+      appliedTitle: TITLE,
+    });
+    const renamed = await runScript(text, "[DONE] Agent Orion - Edited - by hand");
+    expect(renamed.calls.at(-1)?.input.title).toBe("[DONE] Agent Vega - Edited - by hand");
+    const foreign = await runScript(text, "A title without a name");
+    expect(foreign.calls.map((call) => call.tool)).toEqual(["read"]);
+  });
+
+  test("allows the rename script while the title is pending, and nothing else", () => {
+    const allows = (code: string, accepted = [TITLE]) =>
+      t3CodeSurface.allowsWhilePending?.(
+        { toolName: "Execute", toolInput: { code } },
+        accepted,
+        opencode,
+      );
+    expect(allows(`return tools["${SERVER}"].t3_thread_update({})`)).toBe(true);
+    expect(allows("return 1")).toBe(false);
+  });
+
+  test("confirms the inner rename call from its result", () => {
+    const input = { action: "rename", title: TITLE };
+    const response = JSON.stringify({ threadId: OC_THREAD, ...input });
+    expect(t3CodeSurface.confirmFromTool?.(done(CC_TOOL, input, response), [TITLE], opencode)).toBe(
+      TITLE,
+    );
+    expect(
+      t3CodeSurface.confirmFromTool?.(done(CC_TOOL, input, "rename refused"), [TITLE], opencode) ??
+        null,
+    ).toBeNull();
   });
 });

@@ -42,7 +42,12 @@ OpenCode auto-discovers `.opencode/plugins/harnery/`, so `opencode.json` is neve
 
 - **Standalone npm installs:** The plugin spawns `agent-hook` from inside OpenCode's shared background service, so `agent-hook` must be on the `PATH` that service started with. Restart the OpenCode service after installing Harnery. Projects that embed Harnery directly receive a repo-relative launcher and need nothing on `PATH`.
 - **Tool shell PATH:** Because GUI-launched OpenCode services often inherit a minimal `PATH`, the plugin prepends the project's `bin/` directory and whichever Bun install directory exists to every tool shell's `PATH`.
-- **After-the-fact turn completion:** The plugin observes turn completion after execution finishes, so the end-of-turn ritual is recorded rather than re-prompted on OpenCode.
+- **After-the-fact turn completion:** The plugin observes turn completion after execution finishes, so Harnery cannot hold an OpenCode turn open. Every prompt therefore carries the end-of-turn ritual reminder, `stop` records whether the closing reply contained the status box, and the next prompt mentions a missed step.
+- **Tool messages:** Text Harnery returns for a tool call is added to that tool's result under the line `[Harnery notice, not part of the tool output]`. Text for calls made inside an `execute` script is added to the script's result.
+
+## Session titles in T3 Code
+
+An OpenCode session hosted as a T3 Code thread renames its own thread, like the other adapters. T3 Code runs all its OpenCode threads through one server, so Harnery finds the thread in T3 Code's local store (read-only) instead of `T3CODE_THREAD_ID`. The agent receives an exact script for the `execute` tool. Outside T3 Code, in a delegated thread, or when the store cannot be read, the agent prints the name block instead.
 
 ## Instructions and skills
 

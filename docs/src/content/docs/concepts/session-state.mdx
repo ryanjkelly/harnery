@@ -152,7 +152,7 @@ a title onto it. Each surface declares one of three deliveries:
 | Delivery | How the title gets there | Surfaces |
 | --- | --- | --- |
 | `display` | The agent prints the copyable name block and a person copies it into the client's title field. | `name-block`, the default for every client |
-| `agent-tool` | The agent calls a rename tool the client gave it, and a hook confirms the call. | `t3-code`, for Claude Code and Codex sessions hosted as T3 Code threads, excluding delegated child threads |
+| `agent-tool` | The agent calls a rename tool the client gave it, and a hook confirms the call. | `t3-code`, for Claude Code, Codex, Antigravity and OpenCode sessions hosted as T3 Code threads, excluding delegated child threads |
 | `direct` | Harnery's hook process calls a client command or API itself. | None yet |
 
 Harnery resolves the surface when it mints the name, in `agents set-task`.

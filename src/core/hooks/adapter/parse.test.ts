@@ -211,6 +211,20 @@ describe("parsePayload antigravity", () => {
     expect(payload?.raw.invocationNum).toBe(1);
   });
 
+  test("reports OpenCode's per-thread T3 tools under the canonical MCP name", () => {
+    const name = (tool: string, adapter: "opencode" | "claude-code" = "opencode") =>
+      parsePayload(JSON.stringify({ session_id: "ses_1", tool_name: tool }), adapter)?.tool_name;
+    expect(name("T3-code-666ff6ccaa5b3c07_t3_thread_update")).toBe(
+      "mcp__t3-code__t3_thread_update",
+    );
+    expect(name("t3-code-666ff6ccaa5b3c07_schedule_task")).toBe("mcp__t3-code__schedule_task");
+    expect(name("Execute")).toBe("Execute");
+    expect(name("T3-code-notes_search")).toBe("T3-code-notes_search");
+    expect(name("T3-code-666ff6ccaa5b3c07_t3_thread_update", "claude-code")).toBe(
+      "T3-code-666ff6ccaa5b3c07_t3_thread_update",
+    );
+  });
+
   test("normalizes Antigravity tool names and arguments to canonical Harnery shapes", () => {
     const shell = parsePayload(
       JSON.stringify({

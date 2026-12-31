@@ -1,4 +1,5 @@
 import type { Adapter } from "../../adapter.ts";
+import { t3ThreadIdForOpenCodeSession } from "../../hooks/effects/t3-store.ts";
 import { nameBlockSurface } from "./surfaces/name-block.ts";
 import { t3CodeSurface } from "./surfaces/t3-code.ts";
 import type { SessionTitleState, SessionTitleSurface, TitleSurfaceContext } from "./types.ts";
@@ -32,10 +33,19 @@ export function resolveTitleSurface(
 export function titleSurfaceContext(
   adapter: Adapter | null,
   env: Readonly<Record<string, string | undefined>>,
-  row?: SessionTitleState | null,
+  row?: (SessionTitleState & { session_id?: string; native_session_id?: string }) | null,
+  openCodeThread: (sessionId: string) => string | undefined = t3ThreadIdForOpenCodeSession,
 ): TitleSurfaceContext {
   const ctx: TitleSurfaceContext = { adapter, env };
-  const thread = row?.session_title_client_thread;
+  let thread = row?.session_title_client_thread;
+  // OpenCode's shared server cannot carry a per-thread variable, so the thread
+  // comes from T3's own record. Once a surface is stored the answer is final.
+  // A live coordination row's `session_id` is a hashed ledger id, so the native
+  // id is preferred whenever the row has one.
+  const nativeSession = row?.native_session_id ?? row?.session_id;
+  if (!thread && adapter === "opencode" && nativeSession && !row?.session_title_surface) {
+    thread = openCodeThread(nativeSession);
+  }
   if (thread) ctx.clientThreadId = thread;
   const applied = row?.session_title_applied_for;
   if (applied) ctx.appliedTitle = applied;

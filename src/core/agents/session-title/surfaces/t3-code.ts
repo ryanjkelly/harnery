@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { sessionNameDisplayBlock } from "../../session-name-display.ts";
 import { DONE_TITLE_PREFIX, isAgentNameChange, parseAgentTitle } from "../policy.ts";
 import {
@@ -9,10 +10,16 @@ import {
 } from "../types.ts";
 
 /**
- * T3 Code hosts Claude Code and Codex sessions as threads and gives the agent
- * a `t3_thread_update` tool that renames its own thread (ADR 0247). Harnery
+ * T3 Code hosts agent sessions as threads and gives the agent a
+ * `t3_thread_update` tool that renames its own thread (ADR 0247). Harnery
  * cannot call T3 itself, so this surface instructs the agent to make the call
  * and confirms it from the PostToolUse payload.
+ *
+ * OpenCode differs in two ways. T3 runs all its OpenCode threads through one
+ * shared server, so `T3CODE_THREAD_ID` never names the thread; the registry
+ * resolves it from T3's store instead. And OpenCode reaches MCP tools from
+ * JavaScript passed to its `execute` tool, on a server named after the thread.
+ * It fires hooks for the inner calls too, so confirmation works unchanged.
  *
  * At done, the operator may have typed their own title into the thread during
  * the session. Harnery's hooks cannot read the client's title, but the agent
@@ -28,12 +35,16 @@ import {
  */
 export const T3_DELEGATED_THREAD_PREFIX = "thread:delegated-task:";
 
+/** T3 projects a provider's own subagents as threads with this id prefix. */
+export const T3_SUBAGENT_THREAD_PREFIX = "thread:subagent:";
+
 /** The environment variable T3 sets in the agent's shell. */
 export const T3_THREAD_ID_ENV = "T3CODE_THREAD_ID";
 
 /**
  * Claude Code reports `mcp__t3-code__…`, Codex `mcp__t3_code__…`, and
- * Antigravity `mcp_t3-code_…`.
+ * Antigravity `mcp_t3-code_…`. The hook parser gives OpenCode's per-thread
+ * tool names the Claude Code spelling.
  */
 const T3_THREAD_UPDATE_TOOL = /^mcp_{1,2}t3[-_]code_{1,2}t3_thread_update$/;
 const T3_THREAD_READ_TOOL = /^mcp_{1,2}t3[-_]code_{1,2}t3_thread_read$/;
@@ -53,6 +64,14 @@ const ANTIGRAVITY_READ_TOOL_NAME = "mcp_t3-code_t3_thread_read";
 const TOOL_SEARCH_QUERY = `select:${CLAUDE_CODE_TOOL_NAME}`;
 const DONE_TOOL_SEARCH_QUERY = `select:${CLAUDE_CODE_READ_TOOL_NAME},${CLAUDE_CODE_TOOL_NAME}`;
 
+/** OpenCode's code-mode tool, as the Harnery plugin names it. */
+const OPENCODE_CODE_MODE_TOOL = "Execute";
+
+/** The MCP server name T3 registers in OpenCode for one thread. */
+export function t3OpenCodeServerName(threadId: string): string {
+  return `t3-code-${createHash("sha256").update(threadId).digest("hex").slice(0, 16)}`;
+}
+
 /** Bounds the response walk; real payloads nest two or three levels deep. */
 const MAX_RESPONSE_DEPTH = 8;
 
@@ -61,16 +80,30 @@ export function isT3ThreadUpdateTool(name: string | undefined): boolean {
 }
 
 function threadIdFor(ctx: TitleSurfaceContext): string | undefined {
-  const id = ctx.clientThreadId ?? ctx.env[T3_THREAD_ID_ENV];
+  // An OpenCode server started from another agent's shell inherits that
+  // agent's thread id, so for OpenCode only the resolved id counts.
+  const id =
+    ctx.adapter === "opencode"
+      ? ctx.clientThreadId
+      : (ctx.clientThreadId ?? ctx.env[T3_THREAD_ID_ENV]);
   return typeof id === "string" && id.length > 0 ? id : undefined;
 }
 
 function detect(ctx: TitleSurfaceContext): boolean {
-  if (ctx.adapter !== "claude-code" && ctx.adapter !== "codex" && ctx.adapter !== "antigravity") {
+  if (
+    ctx.adapter !== "claude-code" &&
+    ctx.adapter !== "codex" &&
+    ctx.adapter !== "antigravity" &&
+    ctx.adapter !== "opencode"
+  ) {
     return false;
   }
   const id = threadIdFor(ctx);
-  return id !== undefined && !id.startsWith(T3_DELEGATED_THREAD_PREFIX);
+  return (
+    id !== undefined &&
+    !id.startsWith(T3_DELEGATED_THREAD_PREFIX) &&
+    !id.startsWith(T3_SUBAGENT_THREAD_PREFIX)
+  );
 }
 
 function toolNameFor(ctx: TitleSurfaceContext): string {
@@ -194,6 +227,75 @@ function renameSucceeded(response: unknown, title: string): boolean {
   return responseCarriesRename(response, title, new Set<object>(), 0);
 }
 
+/** The JavaScript an OpenCode agent passes to `execute` to deliver a title. */
+function openCodeScript(title: string, ctx: TitleSurfaceContext): string {
+  const threadId = threadIdFor(ctx) ?? "";
+  const server = `const t3 = tools[${JSON.stringify(t3OpenCodeServerName(threadId))}];`;
+  const agentName = nameChangeTarget([title], ctx);
+  if (agentName === null && !isDoneTitle(title)) {
+    return [
+      server,
+      `return await t3.t3_thread_update({ action: "rename", title: ${JSON.stringify(title)} });`,
+    ].join("\n");
+  }
+  const rewrite =
+    agentName !== null
+      ? [
+          "const parts = /^((?:\\[DONE\\] )?Agent ).+?( - .+)$/.exec(thread.title);",
+          'if (!parts) return "This title has no agent name; do not rename the thread.";',
+          `const title = parts[1] + ${JSON.stringify(agentName)} + parts[2];`,
+        ]
+      : [
+          `const done = ${JSON.stringify(DONE_TITLE_PREFIX)};`,
+          "const title = thread.title.startsWith(done) ? thread.title : done + thread.title;",
+        ];
+  return [
+    server,
+    `const { thread } = await t3.t3_thread_read({ threadId: ${JSON.stringify(threadId)}, limit: 1, maxCharsPerItem: 1 });`,
+    ...rewrite,
+    'return await t3.t3_thread_update({ action: "rename", title });',
+  ].join("\n");
+}
+
+function openCodeInstruction(title: string, ctx: TitleSurfaceContext): string {
+  const agentName = nameChangeTarget([title], ctx);
+  const why =
+    agentName !== null
+      ? `An earlier session titled this thread, and this session's agent name is \`${agentName}\`. The script below changes only the agent name in the thread's current title.`
+      : isDoneTitle(title)
+        ? `This session is marked done. The script below puts \`${DONE_TITLE_PREFIX}\` in front of the thread's current title.`
+        : "The script below gives this T3 Code thread its title.";
+  return [
+    "Session title required.",
+    `${why} Make this your next tool call, before any prose: call the \`execute\` tool with exactly this \`code\`:`,
+    "",
+    "```js",
+    openCodeScript(title, ctx),
+    "```",
+    "",
+    "When the rename succeeds, do not print a name block.",
+    "If the call fails or does not rename the thread, send this exact fenced block as your next assistant text instead:",
+    "",
+    sessionNameDisplayBlock(title),
+    "",
+    'Never use `action: "regenerate_title"`.',
+    "After this rename, leave the thread title alone for the rest of the session. Do not rename or regenerate it yourself unless the operator asks for it, or Harnery asks again when the session is marked done.",
+  ].join("\n");
+}
+
+function openCodeReminder(title: string, ctx: TitleSurfaceContext): string {
+  return [
+    "Session title still pending.",
+    "If you have not already renamed this T3 Code thread, make this your next tool call, before any prose: call the `execute` tool with exactly this `code`:",
+    "",
+    "```js",
+    openCodeScript(title, ctx),
+    "```",
+    "",
+    "If you already ran it and the rename succeeded, do nothing.",
+  ].join("\n");
+}
+
 function startInstruction(title: string, ctx: TitleSurfaceContext): string {
   const toolName = toolNameFor(ctx);
   const lines = [
@@ -308,6 +410,7 @@ function nameChangeInstruction(title: string, agentName: string, ctx: TitleSurfa
 }
 
 function instruction(title: string, ctx: TitleSurfaceContext): string {
+  if (ctx.adapter === "opencode") return openCodeInstruction(title, ctx);
   const agentName = nameChangeTarget([title], ctx);
   if (agentName) return nameChangeInstruction(title, agentName, ctx);
   return isDoneTitle(title) ? doneInstruction(title, ctx) : startInstruction(title, ctx);
@@ -337,6 +440,7 @@ function doneReminder(owed: string, ctx: TitleSurfaceContext): string {
 }
 
 function reminder(title: string, ctx: TitleSurfaceContext): string {
+  if (ctx.adapter === "opencode") return openCodeReminder(title, ctx);
   const agentName = nameChangeTarget([title], ctx);
   if (agentName) return nameChangeReminder(title, agentName, ctx);
   if (isDoneTitle(title)) return doneReminder(title, ctx);
@@ -372,6 +476,12 @@ export const t3CodeSurface: SessionTitleSurface = {
       const query = asRecord(call.toolInput)?.query;
       if (typeof query !== "string") return false;
       return query.includes("t3_thread_update") || (reads && query.includes("t3_thread_read"));
+    }
+    // Each call the script makes fires its own PreToolUse and is judged there.
+    if (ctx.adapter === "opencode" && call.toolName === OPENCODE_CODE_MODE_TOOL) {
+      const code = asRecord(call.toolInput)?.code;
+      if (typeof code !== "string") return false;
+      return code.includes("t3_thread_update") || (reads && code.includes("t3_thread_read"));
     }
     if (reads && readsOwnThread(call, ctx)) return true;
     const title = renameTitleFor(call, ctx);

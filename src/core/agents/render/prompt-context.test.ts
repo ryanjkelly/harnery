@@ -90,6 +90,20 @@ describe("renderPromptContext on the V3 coordination projection", () => {
     expect(cursor).toContain("paste its output verbatim in a fenced code block");
   });
 
+  test("OpenCode gets the turn ritual on every prompt and is told nothing enforces it", () => {
+    const first = render({ turnRitualNudge: "opencode" });
+    expect(first).toContain("Turn ritual:");
+    expect(first).toContain("paste its output verbatim");
+    expect(first).toContain("OpenCode cannot hold a turn open");
+    expect(first).not.toContain("Stop hook");
+    expect(render({ turnRitualNudge: "opencode" })).toBe(first);
+    markTurnRitualBounced(root, "self");
+    expect(render({ turnRitualNudge: "opencode" })).toContain(
+      "Your previous turn ended with a closing step missing.",
+    );
+    expect(render({ turnRitualNudge: "opencode" })).toBe(first);
+  });
+
   test("the turn ritual reminder appears only when it is news", () => {
     expect(render({ turnRitualNudge: "claude-code" })).toContain("Turn ritual:");
     expect(render({ turnRitualNudge: "claude-code" })).toBe("");

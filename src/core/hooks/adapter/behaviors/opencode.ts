@@ -2,7 +2,9 @@ import type { AdapterBehavior } from "./types.ts";
 
 /**
  * OpenCode: events arrive through the Harnery plugin bridging to agent-hook.
- * No host-side effects, no exit-code enforcement, no effort dial.
+ * No host-side effects, no exit-code enforcement, no effort dial. A turn end
+ * cannot be refused, so the prompt-time ritual reminder is the only request
+ * for the closing status box.
  */
 export const opencodeBehavior: AdapterBehavior = {
   id: "opencode",
@@ -15,7 +17,7 @@ export const opencodeBehavior: AdapterBehavior = {
     taskNudge: false,
     hostPromptReminder: false,
     statusFooterNudge: false,
-    turnRitualNudge: undefined,
+    turnRitualNudge: "opencode",
   },
   hookProducerId: "prd_agent-hook",
   completedResponseEvent: undefined,

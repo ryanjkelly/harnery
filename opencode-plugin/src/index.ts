@@ -22,7 +22,8 @@
  * Event map (OpenCode → agent-hook subcommand), kept in sync with
  * `OPENCODE_EVENTS` in `src/core/hooks/adapter/events.ts`:
  *   event session.created                 → session-start (child → sub-agent-start)
- *   session.hook("prompt")                → user-prompt-submit
+ *   session.hook("prompt")                → user-prompt-submit (session-start first when
+ *                                           this plugin instance has not seen the session)
  *   tool.hook("execute.before")           → pre-tool-use (deny → throw)
  *   tool.hook("execute.after")            → post-tool-use | post-tool-use-failure
  *   permission.hook("evaluate")           → permission-request
@@ -32,6 +33,12 @@
  *   event session.execution.interrupted   → stop-failure (child → sub-agent-stop)
  *   event session.deleted                 → session-end
  *   shell.hook("create.before")           → stamps OPENCODE_SESSION_ID into the tool shell
+ *
+ * Context returned for a tool event is appended to that tool's result, so the
+ * model reads it with the output and it stays in the conversation. A script run
+ * by the `execute` tool makes tool calls of its own; their context goes on the
+ * `execute` result, because the inner results go to the script. The `stop`
+ * payload carries the turn's last reply, which is how the status box is seen.
  */
 
 import { spawn } from "node:child_process";
@@ -47,6 +54,8 @@ export const HARNERY_OPENCODE_CONFIG_SCHEMA = "harnery-opencode-plugin/v1";
 export const OPENCODE_SESSION_ENV = "OPENCODE_SESSION_ID";
 const ADAPTER = "opencode";
 const DEFAULT_TIMEOUT_MS = 20_000;
+/** OpenCode's tool that runs a script which calls other tools. */
+const CODE_MODE_TOOL = "execute";
 const CONTEXT_DESCRIPTION = "Harnery coordination context";
 
 // ── OpenCode plugin API (the subset this plugin touches) ─────────────────────
@@ -126,6 +135,9 @@ export interface OpenCodePluginContext {
   readonly session: {
     hook: Hook<OpenCodeSessionPrompt | OpenCodeSessionRequest>;
     synthetic(input: { sessionID: string; text: string; description?: string }): Promise<unknown>;
+    /** The session's messages since its last compaction, oldest first. */
+    context?(input: { sessionID: string }): Promise<unknown>;
+    get?(input: { sessionID: string }): Promise<unknown>;
   };
   readonly tool: { hook: Hook<OpenCodeToolBefore | OpenCodeToolAfter> };
   readonly permission: { hook: Hook<OpenCodePermissionEvaluation> };
@@ -394,6 +406,7 @@ export function turnEndPayload(
   data: Record<string, unknown>,
   cwd: string,
   child: boolean,
+  lastAssistantMessage?: string,
 ): { subcommand: "stop" | "stop-failure" | "sub-agent-stop"; payload: HookPayload } {
   const ok = type === "session.execution.succeeded";
   const status = ok ? "ok" : type === "session.execution.failed" ? "error" : "interrupted";
@@ -418,6 +431,7 @@ export function turnEndPayload(
         session_id: data.sessionID,
         cwd,
         stop_hook_active: false,
+        ...(lastAssistantMessage ? { last_assistant_message: lastAssistantMessage } : {}),
       },
     };
   }
@@ -430,6 +444,56 @@ export function turnEndPayload(
       ...(reason ? { reason } : {}),
     },
   };
+}
+
+/**
+ * The reply that closed the turn: the text of the newest assistant message.
+ * `before` is when the turn ended, so a message from a newer turn is skipped.
+ * A turn that ended on a tool call has no closing reply.
+ */
+export function lastAssistantText(messages: unknown, before?: number): string | undefined {
+  if (!Array.isArray(messages)) return undefined;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i] as
+      | { type?: unknown; content?: unknown; time?: { created?: unknown } }
+      | null
+      | undefined;
+    const created = message?.time?.created;
+    if (before !== undefined && typeof created === "number" && created > before) continue;
+    if (message?.type === "user") return undefined;
+    if (message?.type !== "assistant" || !Array.isArray(message.content)) continue;
+    const text = (message.content as Array<{ type?: unknown; text?: unknown } | null>)
+      .filter((part) => part?.type === "text" && typeof part.text === "string")
+      .map((part) => part?.text as string)
+      .join("\n\n");
+    return text || undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Append Harnery's text to a completed tool result. Returns false for a result
+ * shape this plugin does not know, which the caller then delivers another way.
+ */
+export function appendToToolResult(event: { result?: unknown }, text: string): boolean {
+  const note = `[Harnery notice, not part of the tool output]\n${text}`;
+  const result = event.result;
+  if (typeof result === "string") {
+    event.result = `${result}\n\n${note}`;
+    return true;
+  }
+  if (!result || typeof result !== "object") return false;
+  const { content, output } = result as { content?: unknown; output?: unknown };
+  const own = Array.isArray(content)
+    ? content
+    : typeof content === "string"
+      ? [{ type: "text", text: content }]
+      : typeof output === "string"
+        ? [{ type: "text", text: output }]
+        : null;
+  if (!own) return false;
+  event.result = { ...result, content: [...own, { type: "text", text: note }] };
+  return true;
 }
 
 export function sessionEndPayload(data: Record<string, unknown>, cwd: string): HookPayload {
@@ -595,8 +659,14 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
       const bridge = deps.bridge ?? createAgentHookBridge(config);
       /** Child (subagent) sessions seen on the bus, so turn ends map to sub-agent-stop. */
       const children = new Set<string>();
+      /** Session starts sent by this plugin instance, so each session starts once. */
+      const starts = new Map<string, Promise<HookOutcome>>();
       /** Per-turn context agent-hook asked to inject, pushed into every model call's system prompt. */
       const turnContext = new Map<string, string>();
+      /** Context from tool events that has not reached the model yet, per session. */
+      const toolContext = new Map<string, string[]>();
+      /** `execute` calls in flight per session; their inner tool calls run inside them. */
+      const openScripts = new Map<string, number>();
       /** shell command → session id, so the shell hook (which carries no session) can stamp the env. */
       const pendingShells = new Map<string, string>();
       let lastToolSession: string | undefined;
@@ -620,6 +690,70 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
           log("stop_verdict_observed", { subcommand, stderr: result.stderr.slice(0, 2000) });
         }
         return interpretHookStdout(result.stdout);
+      };
+
+      const queueToolContext = (sessionID: string, text: string | undefined): void => {
+        if (text) toolContext.set(sessionID, [...(toolContext.get(sessionID) ?? []), text]);
+      };
+      const takeToolContext = (sessionID: string): string | undefined => {
+        const texts = toolContext.get(sessionID);
+        toolContext.delete(sessionID);
+        return texts?.join("\n\n");
+      };
+      const forgetTurn = (sessionID: string): void => {
+        turnContext.delete(sessionID);
+        toolContext.delete(sessionID);
+        openScripts.delete(sessionID);
+      };
+
+      /** Best effort: without the reply, `stop` still records the turn. */
+      const closingReply = async (event: OpenCodeBusEvent, sessionID: string) => {
+        if (!ctx.session.context) return undefined;
+        try {
+          return lastAssistantText(await ctx.session.context({ sessionID }), event.created);
+        } catch (error) {
+          log("closing_reply_unavailable", { session_id: sessionID, error: errorText(error) });
+          return undefined;
+        }
+      };
+
+      const startSession = (data: Record<string, unknown>): Promise<HookOutcome> => {
+        const sessionID = str(data.sessionID) ?? "";
+        const known = starts.get(sessionID);
+        if (known) return known;
+        const started = run("session-start", sessionStartPayload(data, cwd));
+        starts.set(sessionID, started);
+        return started;
+      };
+      /**
+       * OpenCode loads this plugin with the first session of a directory and
+       * may reload it later, so `session.created` can precede the subscription.
+       * Harnery records nothing for a session it never saw start.
+       */
+      const startMissedSession = async (sessionID: string): Promise<string | undefined> => {
+        if (starts.has(sessionID)) {
+          await starts.get(sessionID);
+          return undefined;
+        }
+        if (children.has(sessionID) || !ctx.session.get) return undefined;
+        let info: Record<string, unknown>;
+        try {
+          info = ((await ctx.session.get({ sessionID })) ?? {}) as Record<string, unknown>;
+        } catch (error) {
+          log("session_lookup_failure", { session_id: sessionID, error: errorText(error) });
+          return undefined;
+        }
+        if (str(info.parentID)) {
+          children.add(sessionID);
+          return undefined;
+        }
+        const location = info.location as { directory?: unknown } | undefined;
+        const outcome = await startSession({
+          sessionID,
+          directory: location?.directory,
+          model: info.model,
+        });
+        return outcome.context;
       };
 
       const inject = async (sessionID: string, text: string): Promise<void> => {
@@ -653,8 +787,10 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
         ctx.session.hook as Hook<OpenCodeSessionPrompt>,
         "prompt",
         async (event) => {
+          const startContext = await startMissedSession(event.sessionID);
           const outcome = await run("user-prompt-submit", promptPayload(event, cwd));
-          if (outcome.context) turnContext.set(event.sessionID, outcome.context);
+          const text = [startContext, outcome.context].filter(Boolean).join("\n\n");
+          if (text) turnContext.set(event.sessionID, text);
           else turnContext.delete(event.sessionID);
         },
       );
@@ -662,8 +798,12 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
         ctx.session.hook as Hook<OpenCodeSessionRequest>,
         "context",
         (event) => {
+          if (!Array.isArray(event.system)) return;
           const text = turnContext.get(event.sessionID);
-          if (text && Array.isArray(event.system)) event.system.push({ type: "text", text });
+          if (text) event.system.push({ type: "text", text });
+          // Left over from a failed tool, whose result cannot be extended.
+          const late = takeToolContext(event.sessionID);
+          if (late) event.system.push({ type: "text", text: late });
         },
       );
       await register<OpenCodeSessionRequest>(
@@ -685,6 +825,10 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
           if (typeof command === "string") pendingShells.set(command, event.sessionID);
           const outcome = await run("pre-tool-use", toolBeforePayload(event, cwd));
           if (outcome.deny) throw new HarneryDeny(outcome.deny);
+          queueToolContext(event.sessionID, outcome.context);
+          if (event.tool === CODE_MODE_TOOL) {
+            openScripts.set(event.sessionID, (openScripts.get(event.sessionID) ?? 0) + 1);
+          }
         },
       );
       await register<OpenCodeToolAfter>(
@@ -692,7 +836,14 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
         "execute.after",
         async (event) => {
           const { subcommand, payload } = toolAfterPayload(event, cwd);
-          await run(subcommand, payload);
+          const outcome = await run(subcommand, payload);
+          queueToolContext(event.sessionID, outcome.context);
+          const open = openScripts.get(event.sessionID) ?? 0;
+          const stillOpen = event.tool === CODE_MODE_TOOL ? Math.max(0, open - 1) : open;
+          openScripts.set(event.sessionID, stillOpen);
+          if (stillOpen > 0 || event.status !== "completed") return;
+          const text = takeToolContext(event.sessionID);
+          if (text && !appendToToolResult(event, text)) queueToolContext(event.sessionID, text);
         },
       );
       await register<OpenCodePermissionEvaluation>(
@@ -734,26 +885,27 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
               if (outcome.context) await inject(sessionID, outcome.context);
               return;
             }
-            const outcome = await run("session-start", sessionStartPayload(data, cwd));
+            const outcome = await startSession(data);
             if (outcome.context) await inject(sessionID, outcome.context);
             return;
           }
           case "session.execution.succeeded":
           case "session.execution.failed":
           case "session.execution.interrupted": {
-            turnContext.delete(sessionID);
-            const { subcommand, payload } = turnEndPayload(
-              event.type,
-              data,
-              cwd,
-              children.has(sessionID),
-            );
+            forgetTurn(sessionID);
+            const child = children.has(sessionID);
+            const reply =
+              event.type === "session.execution.succeeded" && !child
+                ? await closingReply(event, sessionID)
+                : undefined;
+            const { subcommand, payload } = turnEndPayload(event.type, data, cwd, child, reply);
             await run(subcommand, payload);
             return;
           }
           case "session.deleted": {
-            turnContext.delete(sessionID);
+            forgetTurn(sessionID);
             children.delete(sessionID);
+            starts.delete(sessionID);
             await run("session-end", sessionEndPayload(data, cwd));
             return;
           }

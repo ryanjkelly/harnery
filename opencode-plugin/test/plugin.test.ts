@@ -5,6 +5,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { removeDir } from "../../tests/helpers/remove-dir.ts";
 import {
   agentHookArgv,
+  appendToToolResult,
   type Bridge,
   type BridgeResult,
   createHarneryOpenCodePlugin,
@@ -12,6 +13,7 @@ import {
   type HookPayload,
   harneryToolName,
   interpretHookStdout,
+  lastAssistantText,
   loadHarneryOpenCodeConfig,
   OPENCODE_SESSION_ENV,
   type OpenCodeBusEvent,
@@ -89,6 +91,58 @@ describe("pure translation helpers", () => {
       "--adapter",
       "opencode",
     ]);
+  });
+
+  test("reads the closing reply from the newest assistant message", () => {
+    const assistant = (created: number, ...content: unknown[]) => ({
+      type: "assistant",
+      time: { created },
+      content,
+    });
+    const text = (value: string) => ({ type: "text", text: value });
+    const user = { type: "user", time: { created: 1 }, text: "hi" };
+    const turn = [
+      user,
+      assistant(2, text("Working on it."), { type: "tool", name: "shell" }),
+      assistant(3, { type: "reasoning", text: "hidden" }, text("Answer."), text("box")),
+    ];
+    expect(lastAssistantText(turn)).toBe("Answer.\n\nbox");
+    // A newer turn that has already started does not replace this one's reply.
+    expect(
+      lastAssistantText(
+        [...turn, { type: "user", time: { created: 5 } }, assistant(6, text("next"))],
+        4,
+      ),
+    ).toBe("Answer.\n\nbox");
+    // An earlier message is not the closing reply of a turn that ended on a tool.
+    expect(
+      lastAssistantText([user, assistant(2, text("a")), assistant(3, { type: "tool" })]),
+    ).toBeUndefined();
+    expect(lastAssistantText([assistant(1, text("old")), user])).toBeUndefined();
+    expect(lastAssistantText(undefined)).toBeUndefined();
+  });
+
+  test("appends a labeled notice to every known result shape", () => {
+    const note = "[Harnery notice, not part of the tool output]\nnote";
+    const append = (result: unknown) => {
+      const event = { result };
+      return { ok: appendToToolResult(event, "note"), result: event.result };
+    };
+    expect(append("raw")).toEqual({ ok: true, result: `raw\n\n${note}` });
+    const added = { type: "text", text: note };
+    expect(append({ content: [{ type: "text", text: "a" }], metadata: { exit: 0 } })).toEqual({
+      ok: true,
+      result: { content: [{ type: "text", text: "a" }, added], metadata: { exit: 0 } },
+    });
+    expect(append({ content: "a" }).result).toEqual({
+      content: [{ type: "text", text: "a" }, added],
+    });
+    expect(append({ output: "a" }).result).toEqual({
+      output: "a",
+      content: [{ type: "text", text: "a" }, added],
+    });
+    expect(append({ other: 1 })).toEqual({ ok: false, result: { other: 1 } });
+    expect(append(undefined).ok).toBe(false);
   });
 
   test("loads harnery.json beside the plugin and derives the project root", () => {
@@ -217,6 +271,113 @@ describe("Harnery OpenCode plugin", () => {
       tool_response: "exit 1",
       reason: "exit 1",
     });
+  });
+
+  test("tool context reaches the model on the result of the tool that produced it", async () => {
+    const h = await harness({
+      "pre-tool-use": ok(context("PreToolUse", "before")),
+      "post-tool-use": ok(context("PostToolUse", "after")),
+    });
+    const call = { tool: "shell", sessionID: "ses_1", id: "c1", input: { command: "ls" } };
+    await h.fire("tool:execute.before", call);
+    const event = { ...call, status: "completed", result: { output: "files" } };
+    await h.fire("tool:execute.after", event);
+    expect(toolResultText(event.result)).toContain("files");
+    expect(JSON.stringify(event.result)).toContain("before\\n\\nafter");
+    // Delivered once: the next model call carries no copy.
+    const request = { sessionID: "ses_1", system: [] as unknown[] };
+    await h.fire("session:context", request);
+    expect(request.system).toEqual([]);
+  });
+
+  test("context from calls inside an execute script lands on the script's own result", async () => {
+    const h = await harness({ "post-tool-use": ok(context("PostToolUse", "note")) });
+    const script = { tool: "execute", sessionID: "ses_1", id: "c1", input: { code: "x" } };
+    const inner = { tool: "t3-code-666ff6ccaa5b3c07_x", sessionID: "ses_1", id: "c2", input: {} };
+    await h.fire("tool:execute.before", script);
+    await h.fire("tool:execute.before", inner);
+    const innerDone = { ...inner, status: "completed", result: { output: "{}" } };
+    await h.fire("tool:execute.after", innerDone);
+    expect(innerDone.result).toEqual({ output: "{}" });
+    const scriptDone = { ...script, status: "completed", result: { output: "ok" } };
+    await h.fire("tool:execute.after", scriptDone);
+    expect(JSON.stringify(scriptDone.result)).toContain("note\\n\\nnote");
+  });
+
+  test("context from a failed tool goes into the next model call once", async () => {
+    const h = await harness({ "post-tool-use-failure": ok(context("PostToolUse", "fallback")) });
+    await h.fire("tool:execute.after", {
+      tool: "shell",
+      sessionID: "ses_1",
+      id: "c1",
+      input: {},
+      status: "error",
+      error: new Error("exit 1"),
+    });
+    const first = { sessionID: "ses_1", system: [] as unknown[] };
+    await h.fire("session:context", first);
+    expect(first.system).toEqual([{ type: "text", text: "fallback" }]);
+    const second = { sessionID: "ses_1", system: [] as unknown[] };
+    await h.fire("session:context", second);
+    expect(second.system).toEqual([]);
+  });
+
+  test("stop carries the turn's closing reply, and only for a turn that succeeded", async () => {
+    const h = await harness({}, undefined, {
+      context: async () => [
+        { type: "user", time: { created: 1 } },
+        { type: "assistant", time: { created: 2 }, content: [{ type: "text", text: "Answer." }] },
+      ],
+    });
+    await h.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+    await h.bus({ type: "session.execution.failed", data: { sessionID: "ses_1" } });
+    expect(h.calls[0]).toMatchObject({
+      subcommand: "stop",
+      payload: { last_assistant_message: "Answer." },
+    });
+    expect(h.calls[1]!.payload).not.toHaveProperty("last_assistant_message");
+  });
+
+  test("an unreadable conversation still records the turn, without a reply", async () => {
+    const h = await harness({}, undefined, {
+      context: async () => {
+        throw new Error("gone");
+      },
+    });
+    await h.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+    expect(h.calls.map((c) => c.subcommand)).toEqual(["stop"]);
+    expect(h.calls[0]!.payload).not.toHaveProperty("last_assistant_message");
+    expect(h.logs.map((l) => l.event)).toContain("closing_reply_unavailable");
+  });
+
+  test("a session created before the plugin loaded is started at its first prompt, once", async () => {
+    const h = await harness(
+      { "session-start": ok(context("SessionStart", "You are agent-Damon.")) },
+      undefined,
+      { get: async () => ({ id: "ses_1", location: { directory: "/repo/sub" } }) },
+    );
+    const prompt = { sessionID: "ses_1", prompt: { text: "hi" } };
+    await h.fire("session:prompt", prompt);
+    const request = { sessionID: "ses_1", system: [] as unknown[] };
+    await h.fire("session:context", request);
+    expect(request.system).toEqual([{ type: "text", text: "You are agent-Damon." }]);
+    await h.fire("session:prompt", prompt);
+    await h.bus({ type: "session.created", data: { sessionID: "ses_1" } });
+    expect(h.calls.map((c) => c.subcommand)).toEqual([
+      "session-start",
+      "user-prompt-submit",
+      "user-prompt-submit",
+    ]);
+    expect(h.calls[0]!.payload).toMatchObject({ session_id: "ses_1", cwd: "/repo/sub" });
+  });
+
+  test("a child session's first prompt never starts it as a session of its own", async () => {
+    const h = await harness({}, undefined, {
+      get: async () => ({ id: "ses_child", parentID: "ses_parent" }),
+    });
+    await h.fire("session:prompt", { sessionID: "ses_child", prompt: { text: "hi" } });
+    await h.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_child" } });
+    expect(h.calls.map((c) => c.subcommand)).toEqual(["user-prompt-submit", "sub-agent-stop"]);
   });
 
   test("permission.evaluate bridges permission-request without changing the decision", async () => {
@@ -455,6 +616,7 @@ function deny(reason: string): string {
 async function harness(
   responses: Record<string, BridgeResult> = {},
   fallback: BridgeResult = ok(""),
+  session: Pick<OpenCodePluginContext["session"], "context" | "get"> = {},
 ): Promise<{
   hooks: Map<string, Handler>;
   calls: Array<{ subcommand: string; payload: HookPayload }>;
@@ -491,6 +653,7 @@ async function harness(
   const ctx = {
     location: { directory: CWD },
     session: {
+      ...session,
       hook: register("session"),
       synthetic: async (input: { sessionID: string; text: string; description?: string }) =>
         void synthetic.push(input),

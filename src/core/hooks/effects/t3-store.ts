@@ -102,9 +102,60 @@ WHERE thread_id = ?
 LIMIT 1
 `;
 
-export interface T3ThreadTitleOptions {
+export interface T3StoreOptions {
   homeDir?: string;
   dbPath?: string;
+}
+
+/** The first row of a read-only query, or undefined for any missing piece. */
+function readT3StoreRow(
+  sql: string,
+  param: string,
+  options: T3StoreOptions,
+): Record<string, unknown> | undefined {
+  const dbPath = options.dbPath ?? t3CodeStorePath({ homeDir: options.homeDir ?? homedir() });
+  try {
+    if (!existsSync(dbPath) || !statSync(dbPath).isFile()) return undefined;
+  } catch {
+    return undefined;
+  }
+  const open = loadT3StoreReader();
+  if (!open) return undefined;
+  let handle: T3StoreHandle | undefined;
+  try {
+    handle = open(dbPath);
+    return handle.get(sql, param);
+  } catch {
+    return undefined;
+  } finally {
+    try {
+      handle?.close();
+    } catch {
+      // Closing a read-only handle is best-effort.
+    }
+  }
+}
+
+const OPENCODE_THREAD_SQL = `
+SELECT thread_id
+FROM orchestration_v2_projection_provider_threads
+WHERE driver = 'opencode' AND json_extract(payload_json, '$.nativeThreadRef.nativeId') = ?
+ORDER BY updated_at DESC
+LIMIT 1
+`;
+
+/**
+ * The T3 Code thread that hosts an OpenCode session, or undefined. T3 runs
+ * every OpenCode thread through one shared server, so no environment variable
+ * names the thread; T3's own record of the native session does. Never throws.
+ */
+export function t3ThreadIdForOpenCodeSession(
+  sessionId: string | undefined,
+  options: T3StoreOptions = {},
+): string | undefined {
+  if (!sessionId) return undefined;
+  const threadId = readT3StoreRow(OPENCODE_THREAD_SQL, sessionId, options)?.thread_id;
+  return typeof threadId === "string" && threadId.length > 0 ? threadId : undefined;
 }
 
 /**
@@ -119,32 +170,11 @@ export interface T3ThreadTitleOptions {
  */
 export function renamedT3ThreadTitle(
   threadId: string | undefined,
-  options: T3ThreadTitleOptions = {},
+  options: T3StoreOptions = {},
 ): string | undefined {
   if (!threadId) return undefined;
-  const dbPath = options.dbPath ?? t3CodeStorePath({ homeDir: options.homeDir ?? homedir() });
-  try {
-    if (!existsSync(dbPath) || !statSync(dbPath).isFile()) return undefined;
-  } catch {
-    return undefined;
-  }
-  const open = loadT3StoreReader();
-  if (!open) return undefined;
-  let handle: T3StoreHandle | undefined;
-  try {
-    handle = open(dbPath);
-    const row = handle.get(RENAMED_THREAD_TITLE_SQL, threadId);
-    const renamed = row?.title_renamed;
-    const title = row?.title;
-    if (renamed !== 1 && renamed !== true) return undefined;
-    return typeof title === "string" && title.trim().length > 0 ? title : undefined;
-  } catch {
-    return undefined;
-  } finally {
-    try {
-      handle?.close();
-    } catch {
-      // Closing a read-only handle is best-effort.
-    }
-  }
+  const row = readT3StoreRow(RENAMED_THREAD_TITLE_SQL, threadId, options);
+  if (row?.title_renamed !== 1 && row?.title_renamed !== true) return undefined;
+  const title = row.title;
+  return typeof title === "string" && title.trim().length > 0 ? title : undefined;
 }

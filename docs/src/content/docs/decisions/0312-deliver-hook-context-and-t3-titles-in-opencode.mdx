@@ -1,0 +1,94 @@
+---
+title: "ADR 0312: Deliver hook context and T3 Code titles in OpenCode"
+description: "ADR: the OpenCode plugin puts tool-event context on the tool's result and sends the closing reply with stop, OpenCode sessions get the turn ritual on every prompt, and T3 Code threads they run in are found in T3 Code's store."
+sidebar:
+  order: 312
+---
+
+**Date:** 2026-12-31
+
+**Status:** Accepted. Amends [ADR 0189](/decisions/0189-opencode-adapter/) and
+[ADR 0247](/decisions/0247-set-the-session-title-on-the-client/).
+
+## Context
+
+An OpenCode session in a T3 Code thread never put its agent name in the thread
+title and never closed a turn with its status box. Six separate gaps caused
+this:
+
+| Gap | Effect |
+|---|---|
+| The `t3-code` title surface excluded OpenCode. | The session was asked for a name block, never a rename. |
+| OpenCode names T3 Code's tools `t3-code-<hash>_<tool>`. | No Harnery rule that matches a T3 Code tool by name matched. |
+| The plugin discarded context returned for tool events. | The title request, which is sent after `set-task`, never reached the model. |
+| OpenCode had no turn ritual reminder. | Nothing asked for the status box. |
+| The `stop` payload carried no reply text. | Harnery recorded the status box as absent on every turn. |
+| The plugin missed `session.created` for a session that existed before it loaded. | Harnery never registered the session, so `set-task` and `status` failed. |
+
+T3 Code runs all its OpenCode threads through one shared server. That server's
+environment names no thread, so `T3CODE_THREAD_ID` cannot identify the session's
+thread. OpenCode also runs tools from a connected server through its `execute`
+tool, which takes a script. The hooks fire for `execute` and again for each
+tool the script calls.
+
+## Decision
+
+**Tool context goes on the tool's result.** The plugin appends text returned by
+`pre-tool-use` and `post-tool-use` to that tool's result, under a line that says
+it is not tool output. Text from calls inside an `execute` script waits for the
+script's own result, because the inner results go to the script and not to the
+model. A failed call's result cannot be extended, so its text goes into the next
+model call's system prompt.
+
+**The thread comes from T3 Code's store.** Harnery already reads that store,
+read-only, for thread titles. It now also looks up which thread hosts an
+OpenCode session. The environment variable is ignored for OpenCode, since a
+server started from another agent's shell would inherit that agent's thread.
+Delegated and subagent threads keep the name block. If the store cannot be
+read, so does every other thread.
+
+**The rename request is a script.** The request gives the exact `execute` code
+for the start, done and name-change titles. The confirmation is unchanged: it
+comes from the hook for the inner rename call.
+
+**The hook parser restores the standard tool name.** OpenCode's per-thread names
+are reported as `mcp__t3-code__<tool>`, so rules written for Claude Code's names
+apply.
+
+**The ritual is requested on every prompt.** Prompt context lasts one turn in
+OpenCode, so a reminder shown only on the first prompt would be gone by the
+second. The text says that OpenCode cannot hold a turn open. A turn that missed
+a step is mentioned on the next prompt.
+
+**`stop` carries the closing reply.** The plugin reads the newest assistant
+message and sends its text. The status box is recorded as present only when that
+text contains it.
+
+**A missed start is sent at the first prompt.** When the plugin has not seen a
+session start, it sends `session-start` before `user-prompt-submit`. Child
+sessions are skipped.
+
+## Alternatives
+
+**Send a follow-up message when the status box is missing.** Rejected. It would
+start a new turn after the answer, which can bury the answer.
+
+**Print the status box from the plugin.** Rejected. The record would then show a
+step the agent did not take.
+
+**Read the thread id from the tool name's hash.** Rejected. The hash cannot be
+reversed, and it is known only after the first T3 Code tool call.
+
+## Result
+
+A run against OpenCode 2.3.2 with a scripted model and a stand-in T3 Code server
+renamed the thread at the start, added `[DONE] ` at the end, and recorded the
+status box as present only on the turns that printed it. A refused rename fell
+back to the name block. A delegated thread kept its title, and a child session
+got neither request.
+
+Harnery still cannot make an OpenCode agent finish the ritual. An agent that
+ignores the reminder ends its turn without the box, and the record says so.
+
+A session that already chose the name block keeps it. The rename applies to
+sessions named after the upgrade.

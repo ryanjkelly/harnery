@@ -78,7 +78,9 @@ export function parsePayload(raw: string, adapter: Adapter): ParsedPayload | nul
       ? antigravity.toolName
       : cursorShellHook
         ? "Shell"
-        : pickStr(json, "tool_name"),
+        : adapter === "opencode"
+          ? canonicalOpenCodeToolName(pickStr(json, "tool_name"))
+          : pickStr(json, "tool_name"),
     antigravity !== null ? antigravity.toolInput : normalizeToolInput(json.tool_input, adapter),
   );
   const normalizedToolInput = proxied.toolInput;
@@ -334,6 +336,19 @@ const ANTIGRAVITY_MCP_DISPATCH = "call_mcp_tool";
  * `mcp_t3-code_`).
  */
 const T3_PROXY_CALL = /^(mcp_{1,2}t3[-_]code_{1,2})tool_call$/;
+
+/**
+ * OpenCode names an MCP tool `<server>_<tool>`, and T3 Code registers its
+ * server there as `t3-code-` plus sixteen hex digits that differ per thread.
+ * The plugin capitalizes the first letter. Report these tools under the name
+ * Claude Code uses, so every consumer that matches a T3 tool by name works.
+ */
+const OPENCODE_T3_TOOL = /^[Tt]3-code-[0-9a-f]{16}_(.+)$/;
+
+function canonicalOpenCodeToolName(name: string | undefined): string | undefined {
+  const tool = name ? OPENCODE_T3_TOOL.exec(name)?.[1] : undefined;
+  return tool ? `mcp__t3-code__${tool}` : name;
+}
 
 function asObject(value: unknown): Record<string, unknown> | null {
   let parsed = value;

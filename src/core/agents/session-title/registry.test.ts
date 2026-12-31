@@ -35,6 +35,42 @@ describe("registry", () => {
     expect(resolveTitleSurface(titleSurfaceContext("cursor", T3_ENV))).toBe(nameBlockSurface);
     expect(resolveTitleSurface(titleSurfaceContext("opencode", T3_ENV))).toBe(nameBlockSurface);
   });
+  test("finds the T3 thread of an OpenCode session by its native id", () => {
+    const threads: Record<string, string> = {
+      ses_1: "thread-1",
+      ses_child: "thread:delegated-task:abc",
+    };
+    const asked: string[] = [];
+    const lookup = (sessionId: string) => {
+      asked.push(sessionId);
+      return threads[sessionId];
+    };
+    const surfaceFor = (row: Parameters<typeof titleSurfaceContext>[2]) =>
+      resolveTitleSurface(titleSurfaceContext("opencode", T3_ENV, row, lookup), row);
+
+    expect(surfaceFor({ session_id: "ses_1" })).toBe(t3CodeSurface);
+    // A live coordination row carries a hashed ledger id beside the native one.
+    expect(surfaceFor({ session_id: "sess_hash", native_session_id: "ses_1" })).toBe(t3CodeSurface);
+    expect(surfaceFor({ session_id: "ses_child" })).toBe(nameBlockSurface);
+    expect(surfaceFor({ session_id: "ses_standalone" })).toBe(nameBlockSurface);
+    expect(asked).toEqual(["ses_1", "ses_1", "ses_child", "ses_standalone"]);
+  });
+  test("looks up no thread for other adapters or once a surface is stored", () => {
+    const lookup = () => {
+      throw new Error("unexpected lookup");
+    };
+    titleSurfaceContext("codex", T3_ENV, { session_id: "ses_1" }, lookup);
+    titleSurfaceContext("opencode", {}, null, lookup);
+    const stored = { session_id: "ses_1", session_title_surface: T3_CODE_SURFACE_ID };
+    titleSurfaceContext("opencode", {}, stored, lookup);
+    const ctx = titleSurfaceContext(
+      "opencode",
+      {},
+      { ...stored, session_title_client_thread: "thread-1" },
+      lookup,
+    );
+    expect(ctx.clientThreadId).toBe("thread-1");
+  });
   test("excludes delegated child threads", () => {
     const env = { T3CODE_THREAD_ID: "thread:delegated-task:abc" };
     expect(resolveTitleSurface(titleSurfaceContext("codex", env))).toBe(nameBlockSurface);
