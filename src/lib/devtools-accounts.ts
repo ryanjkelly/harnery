@@ -9,7 +9,8 @@ import {
   statSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { accountLaunchEnv } from "./agent-launch/accounts.ts";
 import type { UsageTool } from "./usage/types.ts";
 
 /**
@@ -26,8 +27,9 @@ import type { UsageTool } from "./usage/types.ts";
  * access token has expired.
  *
  * Also hosts the CLI Proxy API client (configuration resolution, the
- * management `auth-files` listing and `api-call`) and the Codex `app-server`
- * runner, the fallback usage sources the chain in `devtools.ts` uses.
+ * management `auth-files` listing and `api-call`), the Codex `app-server`
+ * runner and the `agy usage` runner, the fallback usage sources the chain in
+ * `devtools.ts` uses.
  *
  * Pure toolkit tier: depends only on `node:*` (plus a lazily-required
  * `bun:sqlite`), never on `src/core/`.
@@ -1289,4 +1291,82 @@ function isDir(p: string): boolean {
   } catch {
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity's own usage command
+// ---------------------------------------------------------------------------
+
+export type AgyUsageOutcome = { ok: true; result: unknown } | { ok: false; reason: string };
+
+/** `agy` on PATH, else its default install location (a dashboard's PATH can lack it). */
+function agyCommand(): string {
+  const installed = join(homedir(), ".local", "bin", "agy");
+  const onPath = (process.env.PATH ?? "")
+    .split(process.platform === "win32" ? ";" : ":")
+    .some((d) => d && (existsSync(join(d, "agy")) || existsSync(join(d, "agy.exe"))));
+  return !onPath && existsSync(installed) ? installed : "agy";
+}
+
+/**
+ * Ask Antigravity itself for an account's quota: `agy usage --json`, run in a
+ * temporary home holding a copy of the sign-in at `storeDir`. `agy` refreshes
+ * the copy's access token with its own code, so this answers for a standalone
+ * sign-in, which has no `acp_token.json` to refresh with (ADR 0273). The copy
+ * ties the answer to this account and leaves the real sign-in untouched.
+ */
+export function runAgyUsage(
+  storeDir: string,
+  opts: { timeoutMs?: number; command?: string } = {},
+): Promise<AgyUsageOutcome> {
+  const timeoutMs = opts.timeoutMs ?? 20_000;
+  // `<home>/antigravity-acp`, or `<home>/.gemini/antigravity-cli`.
+  const home =
+    basename(storeDir) === "antigravity-cli" ? dirname(dirname(storeDir)) : dirname(storeDir);
+  return new Promise((resolvePromise) => {
+    let launch: ReturnType<typeof accountLaunchEnv>;
+    try {
+      launch = accountLaunchEnv("antigravity", { home }, { readOnly: true });
+    } catch (err) {
+      resolvePromise({ ok: false, reason: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    let out = "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = (o: AgyUsageOutcome) => {
+      clearTimeout(timer);
+      launch.cleanup();
+      resolvePromise(o);
+    };
+    let proc: ReturnType<typeof spawn>;
+    try {
+      proc = spawn(opts.command ?? agyCommand(), ["usage", "--json"], {
+        env: { ...process.env, ...launch.env },
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
+      });
+    } catch (err) {
+      done({ ok: false, reason: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    timer = setTimeout(() => {
+      proc.kill("SIGKILL");
+      done({ ok: false, reason: "agy usage timed out" });
+    }, timeoutMs);
+    proc.stdout?.on("data", (chunk: Buffer) => {
+      out += chunk.toString("utf8");
+    });
+    proc.on("error", (err) =>
+      done({
+        ok: false,
+        reason: (err as NodeJS.ErrnoException).code === "ENOENT" ? "agy not on PATH" : err.message,
+      }),
+    );
+    proc.on("close", (code) => {
+      const result = code === 0 ? safeJson(out) : null;
+      done(
+        result ? { ok: true, result } : { ok: false, reason: `agy usage gave no answer (${code})` },
+      );
+    });
+  });
 }

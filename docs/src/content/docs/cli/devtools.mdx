@@ -60,12 +60,16 @@ that answers. The account's `source` field names it.
 2. **`oauth-refresh`** (Antigravity only): when the 1-hour access token has
    expired, mints a short-lived in-memory access token via Google's non-rotating
    OAuth2 refresh token (never written to disk) and queries Cloud Code Assist.
-3. **`codex-app-server`** (Codex only): `codex app-server` with `CODEX_HOME` set
+3. **`agy-usage`** (Antigravity only): `agy usage --json`, run in a temporary home
+   holding a copy of the account's sign-in. It answers for a standalone `agy`
+   sign-in, which does not store the OAuth client details step 2 needs. `agy`
+   refreshes the copy, and the original is only read.
+4. **`codex-app-server`** (Codex only): `codex app-server` with `CODEX_HOME` set
    to the account's store, asked `account/rateLimits/read` over JSON-RPC. Codex
    refreshes its own token here with its own code.
-4. **`cliproxy`**: CLI Proxy's management `api-call`, which makes the vendor
+5. **`cliproxy`**: CLI Proxy's management `api-call`, which makes the vendor
    request with the token the proxy holds for that account.
-5. **`snapshot`** (Codex only): the rate limits the newest local session
+6. **`snapshot`** (Codex only): the rate limits the newest local session
    recorded, shown with its time and marked `stale`. A last-known-good cached
    answer is used instead when it is newer.
 

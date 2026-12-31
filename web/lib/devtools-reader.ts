@@ -69,7 +69,13 @@ export interface ResetGrant {
   unavailableReason: string | null;
 }
 
-export type UsageSource = "direct" | "oauth-refresh" | "codex-app-server" | "cliproxy" | "snapshot";
+export type UsageSource =
+  | "direct"
+  | "oauth-refresh"
+  | "agy-usage"
+  | "codex-app-server"
+  | "cliproxy"
+  | "snapshot";
 
 export interface AccountStore {
   kind:

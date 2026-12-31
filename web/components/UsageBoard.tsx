@@ -39,6 +39,10 @@ export const SOURCE_LABELS: Record<UsageSource, { label: string; hint: string }>
     label: "OAuth refresh",
     hint: "Minted a short-lived in-memory access token via Google's non-rotating refresh token; nothing was written to disk.",
   },
+  "agy-usage": {
+    label: "agy usage",
+    hint: "Read by Antigravity itself (agy usage) from a temporary copy of the account's sign-in.",
+  },
   "codex-app-server": {
     label: "codex app-server",
     hint: "Read by Codex itself (codex app-server), which refreshes its own token.",

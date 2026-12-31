@@ -15,6 +15,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   type AccountGroup,
+  type AgyUsageOutcome,
   type AppServerOutcome,
   type CliproxyConfig,
   type CliproxyListing,
@@ -31,6 +32,7 @@ import {
   readJson,
   readVscdbItems,
   resolveCliproxyConfigs,
+  runAgyUsage,
   runCodexAppServer,
   type StoreCandidate,
   type StoreKind,
@@ -60,7 +62,7 @@ export type { RecentRate } from "./devtools-history.ts";
  * `readDevtools` discovers and groups account stores from local files only,
  * and `enrichFromApi` reads each account's live usage from the first source
  * that answers — the stored token, an in-memory Google OAuth2 refresh for
- * Antigravity's non-rotating refresh token, Codex's own `app-server`, a CLI
+ * Antigravity's non-rotating refresh token, `agy usage`, Codex's own `app-server`, a CLI
  * Proxy API server, and finally the last local snapshot. Token strings are
  * never placed on a report, and rotating refresh tokens are never refreshed.
  *
@@ -152,7 +154,13 @@ export interface ResetGrant {
 }
 
 /** Which source produced an account's usage figures (ADR 0273 §3). */
-export type UsageSource = "direct" | "oauth-refresh" | "codex-app-server" | "cliproxy" | "snapshot";
+export type UsageSource =
+  | "direct"
+  | "oauth-refresh"
+  | "agy-usage"
+  | "codex-app-server"
+  | "cliproxy"
+  | "snapshot";
 
 /** One place an account's credential was found (no token). */
 export interface AccountStore {
@@ -244,7 +252,7 @@ export interface DevtoolsReport {
 /** One source's health, from `probeEndpoints` (the `devtools doctor` check). */
 export interface ProbeResult {
   tool: DevtoolName;
-  source: "direct" | "oauth-refresh" | "codex-app-server" | "cliproxy";
+  source: "direct" | "oauth-refresh" | "agy-usage" | "codex-app-server" | "cliproxy";
   endpoint: string;
   /** Client version we put in the request's User-Agent, else null. */
   clientVersion: string | null;
@@ -1110,6 +1118,33 @@ function parseAntigravityQuotaSummary(json: unknown): UsageData | null {
   return { quota: entries.map((e) => e.quota) };
 }
 
+/** Parse `agy usage --json`, which carries the same groups under its own field names. */
+function parseAgyUsage(json: unknown): UsageData | null {
+  type Group = { name?: unknown; buckets?: unknown };
+  type Bucket = {
+    id?: unknown;
+    window?: unknown;
+    remaining_fraction?: unknown;
+    reset_time?: unknown;
+  };
+  const groups = (json as { command?: { data?: { groups?: unknown } } } | null)?.command?.data
+    ?.groups;
+  if (!Array.isArray(groups)) return null;
+  return parseAntigravityQuotaSummary({
+    groups: (groups as Array<Group | null>).map((g) => ({
+      displayName: g?.name,
+      buckets: Array.isArray(g?.buckets)
+        ? (g.buckets as Array<Bucket | null>).map((b) => ({
+            bucketId: b?.id,
+            window: b?.window,
+            remainingFraction: b?.remaining_fraction,
+            resetTime: b?.reset_time,
+          }))
+        : [],
+    })),
+  });
+}
+
 /**
  * Fetch Antigravity's quota summary and (best-effort) plan tier. When the
  * project id is already known, both calls run in parallel; otherwise
@@ -1223,6 +1258,11 @@ export interface EnrichOpts {
    * real home only, so a synthetic test home never starts a process. null skips.
    */
   codexAppServer?: ((codexHome: string) => Promise<AppServerOutcome>) | null;
+  /**
+   * `agy usage` runner, given the store folder. Defaults to running `agy` for
+   * the real home only. null skips.
+   */
+  agyUsage?: ((storeDir: string) => Promise<AgyUsageOutcome>) | null;
   /** CLI Proxy settings; undefined resolves them (env, file, app settings), null skips. */
   cliproxy?: CliproxyConfig[] | null;
   /** Record live reads to the usage history and attach recent rates. Default true. */
@@ -1235,6 +1275,7 @@ interface ChainContext {
   ttl: number;
   fetchImpl: typeof fetch;
   appServer: ((codexHome: string) => Promise<AppServerOutcome>) | null;
+  agyUsage: ((storeDir: string) => Promise<AgyUsageOutcome>) | null;
   proxies: CliproxyConfig[];
   listings: () => Promise<Array<{ cfg: CliproxyConfig; listing: CliproxyListing }>>;
   claudeVersion: () => string;
@@ -1243,7 +1284,7 @@ interface ChainContext {
 /**
  * Enrich a report with each account's live usage, trying the sources in order
  * and stopping at the first that answers: the account's stored tokens (own
- * stores first, then CLI Proxy files; expired tokens skipped), Codex's own
+ * stores first, then CLI Proxy files; expired tokens skipped), `agy usage`, Codex's own
  * `app-server`, CLI Proxy's management `api-call`, and finally the local
  * snapshot or last-known-good cache. Every failure degrades to a note, never
  * throws. Tokens are never refreshed and never placed on the report.
@@ -1277,6 +1318,12 @@ export async function enrichFromApi(
         ? opts.codexAppServer
         : includeHost
           ? (codexHome) => runCodexAppServer(codexHome)
+          : null,
+    agyUsage:
+      opts.agyUsage !== undefined
+        ? opts.agyUsage
+        : includeHost
+          ? (storeDir) => runAgyUsage(storeDir)
           : null,
     proxies,
     listings: () => {
@@ -1578,6 +1625,27 @@ async function resolveAccountUsage(
     }
   }
 
+  // Antigravity's own usage command, for a store without OAuth client details
+  // (a standalone `agy` sign-in) or one whose refresh failed.
+  if (tool === "antigravity" && ctx.agyUsage) {
+    const run = ctx.agyUsage;
+    for (const s of group.stores) {
+      if (!s.loggedIn) continue;
+      const ok = await tryOne(
+        "agy-usage",
+        storeLabel(s),
+        `agy-usage-${tokenFingerprint(resolve(s.path))}`,
+        async () => {
+          const o = await run(s.path);
+          if (!o.ok) return { kind: "fail", reason: o.reason };
+          const data = parseAgyUsage(o.result);
+          return data ? { kind: "ok", data } : { kind: "fail", reason: "unexpected result shape" };
+        },
+      );
+      if (ok) return done();
+    }
+  }
+
   // Cursor's secondary direct route: the cursor.com session cookie.
   if (tool === "cursor" && group.identity.accountId) {
     const userId = group.identity.accountId;
@@ -1737,13 +1805,18 @@ export interface ProbeOpts {
   only?: readonly DevtoolName[];
   fetch?: typeof fetch;
   codexAppServer?: ((codexHome: string) => Promise<AppServerOutcome>) | null;
+  /**
+   * `agy usage` runner, given the store folder. Defaults to running `agy` for
+   * the real home only. null skips.
+   */
+  agyUsage?: ((storeDir: string) => Promise<AgyUsageOutcome>) | null;
   cliproxy?: CliproxyConfig[] | null;
 }
 
 /**
  * Probe each usage source once per tool (cache-bypassing) to check the
  * integrations still work: the direct vendor endpoint with the first usable
- * stored token, Codex's `app-server`, and the CLI Proxy management API. It
+ * stored token, `agy usage`, Codex's `app-server`, and the CLI Proxy management API. It
  * exercises the same request builders production uses, so `auth_rejected`
  * means our headers/token stopped being accepted and `shape_changed` means the
  * response schema drifted. Run it by hand; it is not scheduled.
@@ -1772,6 +1845,12 @@ export async function probeEndpoints(opts: ProbeOpts = {}): Promise<ProbeResult[
       ? opts.codexAppServer
       : includeHost
         ? (h: string) => runCodexAppServer(h)
+        : null;
+  const agyUsage =
+    opts.agyUsage !== undefined
+      ? opts.agyUsage
+      : includeHost
+        ? (dir: string) => runAgyUsage(dir)
         : null;
 
   for (const tool of only) {
@@ -1917,6 +1996,25 @@ export async function probeEndpoints(opts: ProbeOpts = {}): Promise<ProbeResult[
             "no usable Antigravity token found",
           ),
         );
+      }
+    }
+
+    // agy usage
+    if (tool === "antigravity" && agyUsage) {
+      const store = stores.find((s) => s.tool === "antigravity" && s.loggedIn);
+      const endpoint = "agy usage --json";
+      if (!store) out.push(noCred(tool, "agy-usage", endpoint, null, "no Antigravity sign-in"));
+      else {
+        const o = await agyUsage(store.path);
+        out.push({
+          tool,
+          source: "agy-usage",
+          endpoint,
+          clientVersion: null,
+          status: null,
+          outcome: !o.ok ? "unreachable" : parseAgyUsage(o.result) ? "ok" : "shape_changed",
+          detail: !o.ok ? o.reason : `answered for ${store.path}`,
+        });
       }
     }
 

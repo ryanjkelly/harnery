@@ -216,3 +216,18 @@ the minted access token only for the current read — never writing back to any
 Antigravity file. The five-minute cache and 429 cooldown apply as usual, and the
 account reports `source: "oauth-refresh"` when this path answers. Rotating
 refresh tokens (Claude Code, Codex) remain strictly untouched.
+
+## Amendment 2026-12-31: `agy usage` for a standalone sign-in
+
+The `agy` CLI's own store (`~/.gemini/antigravity-cli`) has no `acp_token.json`,
+so the OAuth refresh above cannot run for it. A machine signed in only through
+`agy` therefore lost its figures an hour after each use of `agy`.
+
+After `direct` and `oauth-refresh`, `devtools` now runs `agy usage --json` and
+reports `source: "agy-usage"`. The command prints no email, so it runs in a
+temporary home holding a copy of that store's sign-in, the same copy a launch
+uses (ADR 0284, Decision 6). That ties the figures to the account, keeps `agy`
+away from the macOS Keychain, and leaves the original sign-in unchanged.
+
+Rejected: shipping Antigravity's OAuth client details in Harnery, because they
+belong to another product and can change with any release of it.

@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -20,6 +20,7 @@ import {
   discoverStores,
   groupAccounts,
   resolveCliproxyConfigs,
+  runAgyUsage,
 } from "../../src/lib/devtools-accounts.ts";
 import { removeDir } from "../helpers/remove-dir.ts";
 
@@ -702,6 +703,120 @@ describe("Antigravity", () => {
     expect(acct?.notes.some((n) => n.includes("different account"))).toBe(true);
     expect(calls.some((c) => c.url.includes("retrieveUserQuotaSummary"))).toBe(false);
   });
+
+  const AGY_COMMAND_OK = {
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              {
+                id: "gemini-weekly",
+                window: "weekly",
+                remaining_fraction: 0.25,
+                reset_time: "2099-01-08T00:00:00Z",
+              },
+              { id: "gemini-5h", window: "5h", remaining_fraction: 0 },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [{ id: "3p-5h", window: "5h", remaining_fraction: 1 }],
+          },
+        ],
+      },
+    },
+  };
+
+  test("an expired standalone sign-in is read through agy usage", async () => {
+    seedAgy(".gemini/antigravity-cli", {
+      email: "solo@example.com",
+      accessToken: "ya29.expired",
+      expiry: "2000-01-01T00:00:00Z",
+    });
+    const { fn, calls } = recordingFetch(() => ({ status: 500, body: {} }));
+    const asked: string[] = [];
+    const agyUsage = async (dir: string) => {
+      asked.push(dir);
+      return { ok: true as const, result: AGY_COMMAND_OK };
+    };
+    const report = readDevtools({ home, now: NOW, only: ["antigravity"] });
+    await enrichFromApi(report, { home, fetch: fn, cacheTtlMs: 0, cliproxy: [], agyUsage });
+
+    const acct = tool(report.tools, "antigravity").accounts[0];
+    expect(asked).toEqual([path.join(home, ".gemini", "antigravity-cli")]);
+    expect(calls).toHaveLength(0);
+    expect(acct?.source).toBe("agy-usage");
+    expect(acct?.quota?.map((q) => [q.window, q.usedPercent, q.resetsAt])).toEqual([
+      ["5h", 100, null],
+      ["weekly", 75, "2099-01-08T00:00:00.000Z"],
+      ["5h · Claude/GPT", 0, null],
+    ]);
+
+    const probes = await probeEndpoints({
+      home,
+      only: ["antigravity"],
+      fetch: fn,
+      cliproxy: [],
+      agyUsage,
+    });
+    expect(probes.find((p) => p.source === "agy-usage")?.outcome).toBe("ok");
+  });
+
+  test("a failed agy usage leaves its reason on the account", async () => {
+    seedAgy(".gemini/antigravity-cli", {
+      email: "solo@example.com",
+      accessToken: "ya29.expired",
+      expiry: "2000-01-01T00:00:00Z",
+    });
+    const report = readDevtools({ home, now: NOW, only: ["antigravity"] });
+    await enrichFromApi(report, {
+      home,
+      cacheTtlMs: 0,
+      cliproxy: [],
+      agyUsage: async () => ({ ok: false, reason: "agy not on PATH" }),
+    });
+    const acct = tool(report.tools, "antigravity").accounts[0];
+    expect(acct?.quota).toBeNull();
+    expect(acct?.notes.some((n) => n.includes("agy not on PATH"))).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "runAgyUsage runs agy on a copy of the sign-in and removes the copy",
+    async () => {
+      seedAgy(".gemini/antigravity-cli", {
+        email: "solo@example.com",
+        accessToken: "ya29.expired",
+        expiry: "2000-01-01T00:00:00Z",
+      });
+      const store = path.join(home, ".gemini", "antigravity-cli");
+      const token = path.join(store, "antigravity-oauth-token");
+      const before = readFileSync(token, "utf8");
+      const fake = path.join(home, "agy");
+      writeFileSync(
+        fake,
+        `#!/bin/sh
+echo changed > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+printf '{"args":"%s","home":"%s","file":"%s"}' "$*" "$HOME" "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+`,
+        { mode: 0o755 },
+      );
+      const o = await runAgyUsage(store, { command: fake });
+      if (!o.ok) throw new Error(o.reason);
+      const r = o.result as { args: string; home: string; file: string };
+      expect(r.args).toBe("usage --json");
+      expect(r.file).toBe("true");
+      expect(r.home).not.toBe(home);
+      expect(existsSync(r.home)).toBe(false);
+      expect(readFileSync(token, "utf8")).toBe(before);
+
+      const missing = await runAgyUsage(store, { command: path.join(home, "nope") });
+      expect(missing).toEqual({ ok: false, reason: "agy not on PATH" });
+    },
+  );
 
   test("probeEndpoints checks Antigravity direct and oauth-refresh fallback", async () => {
     seedAgy(".t3/userdata/providers/antigravity/inst-1/antigravity-acp", {
