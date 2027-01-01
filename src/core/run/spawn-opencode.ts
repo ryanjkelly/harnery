@@ -88,7 +88,12 @@ export const openCodeSpawner: Spawner = async (req: SpawnRequest): Promise<Spawn
     agentId: req.agentId,
   });
   const refusal = openCodeVersionRefusal(
-    await probeCliVersion(opencodeFacts.binary, { cwd: req.cwd, env, timeoutMs: req.timeoutMs }),
+    await probeCliVersion(opencodeFacts.binary, {
+      cwd: req.cwd,
+      env,
+      timeoutMs: req.timeoutMs,
+      minimumVersion: opencodeFacts.minimumVersion,
+    }),
   );
   if (refusal) {
     // Like a missing binary: this machine's setup, not the worker's work.

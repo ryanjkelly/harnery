@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { plantFakeCli } from "../../../tests/helpers/fake-cli.ts";
@@ -132,6 +132,23 @@ console.log('{"type":"text","sessionID":"ses_1","part":{"text":"done"}}');`,
       removeDir(join(bin, "opencode"));
       expect(await launch("2.3.2")).toMatchObject({ ok: true, text: "done" });
       expect(existsSync(join(bin, "ran"))).toBe(true);
+    }, 60_000);
+
+    test("an upgrade behind an unchanged executable is accepted in the same process", async () => {
+      // Version-manager shims never change, and release binaries share one fixed timestamp.
+      const version = join(bin, "version");
+      plantFakeCli(
+        bin,
+        "opencode",
+        `import { readFileSync } from "node:fs";
+if (process.argv[2] === "--version") { console.log(readFileSync(${JSON.stringify(version)}, "utf8")); process.exit(0); }
+console.log('{"type":"text","sessionID":"ses_1","part":{"text":"done"}}');`,
+      );
+      const run = () => openCodeSpawner({ prompt: "p", timeoutMs: 30_000, maxTurns: 1, cwd: bin });
+      writeFileSync(version, "opencode v2.3.1");
+      expect(await run()).toMatchObject({ ok: false, class: "environment" });
+      writeFileSync(version, "opencode v2.3.2");
+      expect(await run()).toMatchObject({ ok: true, text: "done" });
     }, 60_000);
   });
 });

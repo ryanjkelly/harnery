@@ -49,14 +49,15 @@ const PROBE_TIMEOUT_MS = 10_000;
 const probes = new Map<string, Promise<string | null>>();
 
 /**
- * The first line of `<binary> --version`, or null when it cannot be read. A
- * successful answer is kept for the life of the process and keyed to the
- * executable's path, size and modification time, so a fan-out asks once and an
- * upgrade is noticed.
+ * The first line of `<binary> --version`, or null when it cannot be read. An
+ * answer is kept for the life of the process, keyed to the executable's path,
+ * size and modification time, so a fan-out asks once. One below
+ * `minimumVersion` is shared only while the probe runs: a shim, or a release
+ * binary with a fixed timestamp, can look the same after an upgrade.
  */
 export function probeCliVersion(
   binary: string,
-  opts: { cwd: string; env: Record<string, string>; timeoutMs?: number },
+  opts: { cwd: string; env: Record<string, string>; timeoutMs?: number; minimumVersion?: string },
 ): Promise<string | null> {
   const path = whichBin(binary);
   if (!path) return Promise.resolve(null);
@@ -77,7 +78,7 @@ export function probeCliVersion(
   }).then((raw) => {
     const line =
       raw.exitCode === 0 ? (raw.stdout.trim() || raw.stderr.trim()).split("\n")[0]?.trim() : "";
-    if (!line) probes.delete(key);
+    if (!line || checkMinimumVersion(opts, line) === "below") probes.delete(key);
     return line || null;
   });
   probes.set(key, probe);
