@@ -47,7 +47,7 @@ OpenCode auto-discovers `.opencode/plugins/harnery/`, so `opencode.json` is neve
 
 ## Session titles in T3 Code
 
-An OpenCode session hosted as a T3 Code thread renames its own thread, like the other adapters. T3 Code runs all its OpenCode threads through one server, so Harnery finds the thread in T3 Code's local store (read-only) instead of `T3CODE_THREAD_ID`. The agent receives an exact script for the `execute` tool. Outside T3 Code, in a delegated thread, or when the store cannot be read, the agent prints the name block instead.
+An OpenCode session hosted as a T3 Code thread renames its own thread, like the other adapters. T3 Code runs all its OpenCode threads through one server, so Harnery finds the thread in T3 Code's local store (read-only) instead of `T3CODE_THREAD_ID`. The agent receives an exact script for the `execute` tool. Outside T3 Code, in a delegated thread, or when the store cannot be read, the agent prints the name block instead. After a failed read, the next prompt tries the store again. A session that is still waiting to show a name block can also move to the rename at a prompt, once, if nobody has renamed its thread.
 
 ## Instructions and skills
 

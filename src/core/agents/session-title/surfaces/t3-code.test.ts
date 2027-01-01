@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sessionNameDisplayBlock } from "../../session-name-display.ts";
+import { titleNoteFor } from "../registry.ts";
 import type { CompletedToolCall, TitleSurfaceContext } from "../types.ts";
 import {
   isT3ThreadUpdateTool,
@@ -530,15 +531,57 @@ describe("OpenCode", () => {
     expect(allows("return 1")).toBe(false);
   });
 
+  const onServer = (toolServer: string | undefined, input: object, response: unknown) => ({
+    ...done(CC_TOOL, input, response),
+    ...(toolServer ? { toolServer } : {}),
+  });
+  const confirm = (call: ReturnType<typeof onServer>) =>
+    t3CodeSurface.confirmFromTool?.(call, [TITLE], opencode) ?? null;
+
   test("confirms the inner rename call from its result", () => {
     const input = { action: "rename", title: TITLE };
     const response = JSON.stringify({ threadId: OC_THREAD, ...input });
-    expect(t3CodeSurface.confirmFromTool?.(done(CC_TOOL, input, response), [TITLE], opencode)).toBe(
-      TITLE,
+    expect(confirm(onServer(SERVER, input, response))).toBe(TITLE);
+    expect(confirm(onServer(SERVER.toUpperCase(), input, response))).toBe(TITLE);
+    expect(confirm(onServer(SERVER, input, "rename refused"))).toBeNull();
+  });
+
+  test("does not take a rename on another thread's server for its own", () => {
+    const other = t3OpenCodeServerName("99999999-2222-3333-4444-555555555555");
+    const input = { action: "rename", title: TITLE };
+    const response = JSON.stringify({ threadId: "99999999", ...input });
+    for (const server of [other, undefined]) {
+      const call = onServer(server, input, response);
+      expect(confirm(call)).toBeNull();
+      expect(t3CodeSurface.allowsWhilePending?.(call, [TITLE], opencode)).toBe(false);
+      // Nor does its failure count as this session's failed attempt.
+      const failed = onServer(server, input, "rename refused");
+      expect(t3CodeSurface.failedAttempt?.(failed, opencode)).toBe(false);
+    }
+    expect(t3CodeSurface.failedAttempt?.(onServer(SERVER, input, "rename refused"), opencode)).toBe(
+      true,
     );
-    expect(
-      t3CodeSurface.confirmFromTool?.(done(CC_TOOL, input, "rename refused"), [TITLE], opencode) ??
-        null,
-    ).toBeNull();
+    // A call that names this thread is its own, whichever server carried it.
+    const named = { ...input, threadId: OC_THREAD };
+    expect(confirm(onServer(other, named, response))).toBe(TITLE);
+  });
+
+  test("the command note carries the script, not a tool OpenCode does not list", async () => {
+    const note = (title: string, ctx = opencode) => titleNoteFor(t3CodeSurface, title, ctx);
+    const start = note(TITLE);
+    expect(start).toContain("`execute`");
+    expect(start).toContain(`tools["${SERVER}"]`);
+    expect(start).toContain(JSON.stringify(TITLE));
+    const finish = note(`[DONE] ${TITLE}`, { ...opencode, appliedTitle: TITLE });
+    expect(finish).toContain("t3.t3_thread_read(");
+    expect(finish).toContain("[DONE] ");
+    const renamed = note("Agent Vega - T3 thread title API", { ...opencode, appliedTitle: TITLE });
+    expect(renamed).toContain("agent name");
+    expect(renamed).toContain('"Vega"');
+    for (const text of [start, finish, renamed]) {
+      expect(text).not.toContain("T3 Code tool t3_thread_update");
+      expect(text).toContain("fenced code block");
+    }
+    expect(note(TITLE, { ...opencode, adapter: "codex" })).toBe(t3CodeSurface.note);
   });
 });

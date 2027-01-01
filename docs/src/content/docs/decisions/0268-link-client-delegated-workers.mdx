@@ -3,7 +3,7 @@ title: "0268: Link client-delegated workers to their parent"
 description: "ADR: a worker started through a client's delegate tool is linked to the delegating session by a fingerprint of one opaque key both sides observe, then recorded with the existing agent.started and agent.completed events."
 ---
 
-**Status:** accepted (2026-11-14) · **Scope:** product tier (`core/agents/delegation-surface`, `core/agents/delegation-link-v3`, `core/events/v3` contract, projection and coordination view, the PostToolUse and SessionStart call site in `core/hooks`)
+**Status:** accepted (2026-11-14); amended by [ADR 0312](/decisions/0312-deliver-hook-context-and-t3-titles-in-opencode/), which reads an OpenCode worker's key from T3 Code's store · **Scope:** product tier (`core/agents/delegation-surface`, `core/agents/delegation-link-v3`, `core/events/v3` contract, projection and coordination view, the PostToolUse and SessionStart call site in `core/hooks`)
 
 ## Context
 

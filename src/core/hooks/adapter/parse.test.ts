@@ -218,11 +218,33 @@ describe("parsePayload antigravity", () => {
       "mcp__t3-code__t3_thread_update",
     );
     expect(name("t3-code-666ff6ccaa5b3c07_schedule_task")).toBe("mcp__t3-code__schedule_task");
+    expect(name("T3-Code-666FF6CCAA5B3C07_t3_thread_update")).toBe(
+      "mcp__t3-code__t3_thread_update",
+    );
     expect(name("Execute")).toBe("Execute");
     expect(name("T3-code-notes_search")).toBe("T3-code-notes_search");
     expect(name("T3-code-666ff6ccaa5b3c07_t3_thread_update", "claude-code")).toBe(
       "T3-code-666ff6ccaa5b3c07_t3_thread_update",
     );
+  });
+
+  test("keeps which OpenCode thread server a T3 tool was called on", () => {
+    const parsed = (tool: string, input?: unknown, adapter: "opencode" | "codex" = "opencode") =>
+      parsePayload(
+        JSON.stringify({ session_id: "ses_1", tool_name: tool, tool_input: input }),
+        adapter,
+      );
+    expect(parsed("T3-code-666FF6CCAA5B3C07_t3_thread_update")?.tool_server).toBe(
+      "t3-code-666ff6ccaa5b3c07",
+    );
+    const proxied = parsed("t3-code-666ff6ccaa5b3c07_tool_call", {
+      name: "t3_thread_update",
+      arguments: { action: "rename", title: "x" },
+    });
+    expect(proxied?.tool_name).toBe("mcp__t3-code__t3_thread_update");
+    expect(proxied?.tool_server).toBe("t3-code-666ff6ccaa5b3c07");
+    expect(parsed("Execute")).not.toHaveProperty("tool_server");
+    expect(parsed("mcp__t3_code__t3_thread_update", {}, "codex")).not.toHaveProperty("tool_server");
   });
 
   test("normalizes Antigravity tool names and arguments to canonical Harnery shapes", () => {

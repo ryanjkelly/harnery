@@ -1,6 +1,9 @@
-import type { Adapter } from "../../adapter.ts";
 import { t3CodeDelegationSurface } from "./surfaces/t3-code.ts";
-import type { DelegationKeyObservation, DelegationSurface } from "./types.ts";
+import type {
+  DelegatedSessionEvidence,
+  DelegationKeyObservation,
+  DelegationSurface,
+} from "./types.ts";
 
 /** Registered delegation surfaces (ADR 0268). Order does not matter: keys are surface-tagged. */
 export const DELEGATION_SURFACES: readonly DelegationSurface[] = [t3CodeDelegationSurface];
@@ -32,17 +35,16 @@ export function delegationKeyFromToolResult(
 }
 
 /**
- * The child-side key from this session's environment. Exactly one surface
- * may claim the session; two would be ambiguous, so neither counts.
+ * The child-side key this session can show. Exactly one surface may claim the
+ * session; two would be ambiguous, so neither counts.
  */
-export function delegationKeyFromEnv(
-  env: Readonly<Record<string, string | undefined>>,
-  adapter: Adapter | null,
+export function delegationKeyFromSession(
+  session: DelegatedSessionEvidence,
 ): DelegationKeyObservation | undefined {
   const found: DelegationKeyObservation[] = [];
   for (const surface of DELEGATION_SURFACES) {
     try {
-      const key = surface.childKeyFromEnv(env, adapter);
+      const key = surface.childKeyFromSession(session);
       if (key) found.push({ surface: surface.id, key });
     } catch {
       /* a broken surface links nothing */

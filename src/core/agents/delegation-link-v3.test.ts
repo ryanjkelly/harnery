@@ -21,6 +21,7 @@ import {
   linkDelegatedWorkersV3,
   observeDelegatedChildStartV3,
   observeDelegateToolResultV3,
+  observeHookDelegationV3,
 } from "./delegation-link-v3.ts";
 import { recordLiveClaimChangeV3, recordLiveLifecycleChangeV3 } from "./live-authority-v3.ts";
 import { evaluateClaim } from "./rules/claim-conflict.ts";
@@ -162,6 +163,35 @@ describe("client-delegated worker links", () => {
       relationship: "delegated-child",
       parent_instance_id: S.parent,
     });
+  });
+
+  test("links an OpenCode worker through T3 Code's record of its session", () => {
+    const root = fixture();
+    const threads = new Map<string, string>();
+    const signal = (eventType: string) =>
+      observeHookDelegationV3({
+        coordRoot: root,
+        eventType,
+        eventName: "hook",
+        generationId: generation(root, S.first),
+        adapter: "opencode",
+        toolName: undefined,
+        toolResponse: undefined,
+        openCodeThread: (sessionId) => threads.get(sessionId),
+      });
+    parentDelegates(root, KEY(1));
+    // OpenCode announces the session before T3 has recorded its thread.
+    const unknown = { state: "skipped", reason: "not_a_delegated_child" } as const;
+    expect(signal("session.started")).toEqual(unknown);
+    threads.set(S.first, "946f87f7-79bf-437b-8651-cc7fb936ab41");
+    expect(signal("turn.started")).toEqual(unknown);
+    // The lookup gets OpenCode's own id, not the ledger's.
+    threads.set(S.first, KEY(1));
+    expect(signal("turn.started").state).toBe("recorded");
+    expect(
+      readCoordinationViewV3(root).instances[liveInstanceIdV3(S.first)]!.parent_generation_id,
+    ).toBe(generation(root, S.parent));
+    expect(signal("turn.started")).toEqual({ state: "skipped", reason: "already_linked" });
   });
 
   test("two parents naming one key link nothing", () => {

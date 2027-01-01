@@ -169,6 +169,22 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 /**
+ * Whether a call that names no `threadId` acts on this session's thread. T3
+ * starts one server per thread, and every adapter but OpenCode can reach only
+ * its own. OpenCode's shared process can reach all of them, and the server the
+ * call went to decides which thread "the caller's own" is.
+ */
+function calledOnOwnServer(call: ToolCall, ctx: TitleSurfaceContext): boolean {
+  if (ctx.adapter !== "opencode") return true;
+  const own = threadIdFor(ctx);
+  return own !== undefined && call.toolServer?.toLowerCase() === t3OpenCodeServerName(own);
+}
+
+function namesThread(input: Record<string, unknown>): boolean {
+  return input.threadId !== undefined && input.threadId !== null && input.threadId !== "";
+}
+
+/**
  * The title of a rename call aimed at this session's thread, or null.
  * A missing or empty `threadId` means "the caller's own thread" to T3.
  */
@@ -177,9 +193,8 @@ function renameTitleFor(call: ToolCall, ctx: TitleSurfaceContext): string | null
   const input = asRecord(call.toolInput) ?? {};
   if (input.action !== "rename") return null;
   if (typeof input.title !== "string" || input.title.length === 0) return null;
-  const target = input.threadId;
-  if (target !== undefined && target !== null && target !== "") {
-    if (typeof target !== "string" || target !== threadIdFor(ctx)) return null;
+  if (namesThread(input) ? input.threadId !== threadIdFor(ctx) : !calledOnOwnServer(call, ctx)) {
+    return null;
   }
   return input.title;
 }
@@ -280,6 +295,23 @@ function openCodeInstruction(title: string, ctx: TitleSurfaceContext): string {
     "",
     'Never use `action: "regenerate_title"`.',
     "After this rename, leave the thread title alone for the rest of the session. Do not rename or regenerate it yourself unless the operator asks for it, or Harnery asks again when the session is marked done.",
+  ].join("\n");
+}
+
+/**
+ * The command-result note. OpenCode lists no `t3_thread_update` tool to call,
+ * so the shared note would name a tool the agent cannot find.
+ */
+function openCodeNote(title: string, ctx: TitleSurfaceContext): string {
+  const does = isDoneTitle(title)
+    ? `put \`${DONE_TITLE_PREFIX}\` in front of this T3 Code thread's current title`
+    : nameChangeTarget([title], ctx) !== null
+      ? "put this session's agent name in this T3 Code thread's current title, which an earlier session wrote"
+      : "rename this T3 Code thread to suggested_session_name";
+  return [
+    `Next, before any prose or another tool call, ${does}: call the \`execute\` tool with exactly this \`code\`:`,
+    openCodeScript(title, ctx),
+    "If the call fails or does not rename the thread, send suggested_session_name verbatim by itself in a fenced code block instead.",
   ].join("\n");
 }
 
@@ -464,6 +496,7 @@ export const t3CodeSurface: SessionTitleSurface = {
   note: "Next, before any prose or another tool call, rename this thread to suggested_session_name with the T3 Code tool t3_thread_update (action: rename). If that tool is unavailable, send suggested_session_name verbatim by itself in a fenced code block.",
   nameChangeNote:
     "An earlier session titled this thread; change only the agent name in it. Next, before any prose or another tool call, read the thread's current title with the T3 Code tool t3_thread_read (limit 1, maxCharsPerItem 1), then call t3_thread_update (action: rename) with that title with the name after `Agent ` replaced by this session's name, keeping every other character. If nobody edited the title, that is suggested_session_name. If the current title is not in the form `Agent <name> - <description>`, or either tool is unavailable, do not rename the thread; send suggested_session_name verbatim by itself in a fenced code block instead.",
+  noteFor: (title, ctx) => (ctx.adapter === "opencode" ? openCodeNote(title, ctx) : undefined),
   allowsWhilePending(call: ToolCall, accepted: readonly string[], ctx: TitleSurfaceContext) {
     const agentName = nameChangeTarget(accepted, ctx);
     const done = agentName === null && isDoneRequest(accepted);
@@ -509,6 +542,8 @@ export const t3CodeSurface: SessionTitleSurface = {
     if (!isT3ThreadUpdateTool(done.toolName)) return false;
     const input = asRecord(done.toolInput) ?? {};
     if (input.action !== "rename") return false;
+    // A failed rename of some other thread says nothing about this one.
+    if (!namesThread(input) && !calledOnOwnServer(done, ctx)) return false;
     const title = typeof input.title === "string" ? input.title : "";
     if (ctx.adapter === "antigravity" && done.toolResponse === undefined) return !title;
     return !title || !renameSucceeded(done.toolResponse, title);

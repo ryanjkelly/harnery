@@ -34,6 +34,8 @@ export interface ParsedPayload {
   prompt?: string; // UserPromptSubmit / beforeSubmitPrompt
   agent_message?: string; // Cursor PreToolUse: user-visible assistant text before the tool
   tool_name?: string; // Pre/PostToolUse
+  /** OpenCode only: the per-thread T3 Code server (`t3-code-<16 hex>`) a T3 tool was called on. */
+  tool_server?: string;
   tool_input?: unknown; // Pre/PostToolUse: the model's call arguments
   tool_response?: unknown; // PostToolUse: the tool's output (string or object)
   tool_use_id?: string; // CC ties pre/post via this; Codex echoes it too
@@ -73,13 +75,15 @@ export function parsePayload(raw: string, adapter: Adapter): ParsedPayload | nul
     adapter === "cursor" &&
     (hookEventName === "beforeShellExecution" || hookEventName === "afterShellExecution");
   const cursorCommand = cursorShellHook ? pickStr(json, "command") : undefined;
+  const openCodeT3Tool =
+    adapter === "opencode" ? parseOpenCodeT3Tool(pickStr(json, "tool_name")) : undefined;
   const proxied = unwrapToolProxy(
     antigravity !== null
       ? antigravity.toolName
       : cursorShellHook
         ? "Shell"
         : adapter === "opencode"
-          ? canonicalOpenCodeToolName(pickStr(json, "tool_name"))
+          ? (openCodeT3Tool?.toolName ?? pickStr(json, "tool_name"))
           : pickStr(json, "tool_name"),
     antigravity !== null ? antigravity.toolInput : normalizeToolInput(json.tool_input, adapter),
   );
@@ -123,6 +127,7 @@ export function parsePayload(raw: string, adapter: Adapter): ParsedPayload | nul
     prompt: antigravity?.prompt ?? pickStr(json, "prompt"),
     agent_message: pickStr(json, "agent_message"),
     tool_name: proxied.toolName,
+    ...(openCodeT3Tool ? { tool_server: openCodeT3Tool.server } : {}),
     tool_input: cursorCommand ? { command: cursorCommand } : normalizedToolInput,
     tool_response:
       antigravity !== null
@@ -342,12 +347,19 @@ const T3_PROXY_CALL = /^(mcp_{1,2}t3[-_]code_{1,2})tool_call$/;
  * server there as `t3-code-` plus sixteen hex digits that differ per thread.
  * The plugin capitalizes the first letter. Report these tools under the name
  * Claude Code uses, so every consumer that matches a T3 tool by name works.
+ *
+ * All of T3's OpenCode threads share one server process, so the digits are the
+ * only evidence of which thread a call acts for. The server name is kept, in
+ * lower case, for a consumer that has to know.
  */
-const OPENCODE_T3_TOOL = /^[Tt]3-code-[0-9a-f]{16}_(.+)$/;
+const OPENCODE_T3_TOOL = /^(t3-code-[0-9a-f]{16})_(.+)$/i;
 
-function canonicalOpenCodeToolName(name: string | undefined): string | undefined {
-  const tool = name ? OPENCODE_T3_TOOL.exec(name)?.[1] : undefined;
-  return tool ? `mcp__t3-code__${tool}` : name;
+function parseOpenCodeT3Tool(
+  name: string | undefined,
+): { toolName: string; server: string } | undefined {
+  const match = name ? OPENCODE_T3_TOOL.exec(name) : null;
+  if (!match?.[1] || !match[2]) return undefined;
+  return { toolName: `mcp__t3-code__${match[2]}`, server: match[1].toLowerCase() };
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {

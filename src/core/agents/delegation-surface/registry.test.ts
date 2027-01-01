@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { delegationKeyFromEnv, delegationKeyFromToolResult } from "./registry.ts";
+import type { Adapter } from "../../adapter.ts";
+import { delegationKeyFromSession, delegationKeyFromToolResult } from "./registry.ts";
 import { T3_CODE_DELEGATION_SURFACE_ID } from "./surfaces/t3-code.ts";
 
 const KEY =
@@ -15,6 +16,9 @@ function result(key = KEY): Record<string, unknown> {
     summary: null,
   };
 }
+
+const fromEnv = (env: Record<string, string>, adapter: Adapter) =>
+  delegationKeyFromSession({ env, adapter });
 
 describe("T3 Code delegation surface", () => {
   test("reads the child key from every result shape the hooks deliver", () => {
@@ -58,16 +62,31 @@ describe("T3 Code delegation surface", () => {
   });
 
   test("reads the child key from a delegated child's environment only", () => {
-    expect(delegationKeyFromEnv({ T3CODE_THREAD_ID: KEY }, "claude-code")?.key).toBe(KEY);
-    expect(delegationKeyFromEnv({ T3CODE_THREAD_ID: KEY }, "codex")?.key).toBe(KEY);
-    expect(delegationKeyFromEnv({ T3CODE_THREAD_ID: KEY }, "antigravity")?.key).toBe(KEY);
-    expect(delegationKeyFromEnv({ T3CODE_THREAD_ID: KEY }, "cursor")).toBeUndefined();
+    expect(fromEnv({ T3CODE_THREAD_ID: KEY }, "claude-code")?.key).toBe(KEY);
+    expect(fromEnv({ T3CODE_THREAD_ID: KEY }, "codex")?.key).toBe(KEY);
+    expect(fromEnv({ T3CODE_THREAD_ID: KEY }, "antigravity")?.key).toBe(KEY);
+    expect(fromEnv({ T3CODE_THREAD_ID: KEY }, "cursor")).toBeUndefined();
     expect(
-      delegationKeyFromEnv(
-        { T3CODE_THREAD_ID: "946f87f7-79bf-437b-8651-cc7fb936ab41" },
-        "claude-code",
-      ),
+      fromEnv({ T3CODE_THREAD_ID: "946f87f7-79bf-437b-8651-cc7fb936ab41" }, "claude-code"),
     ).toBeUndefined();
-    expect(delegationKeyFromEnv({}, "claude-code")).toBeUndefined();
+    expect(fromEnv({}, "claude-code")).toBeUndefined();
+    // OpenCode's shared server may carry some other agent's thread.
+    expect(fromEnv({ T3CODE_THREAD_ID: KEY }, "opencode")).toBeUndefined();
+  });
+
+  test("reads an OpenCode child's key from T3's record of its session", () => {
+    const threads: Record<string, string> = { ses_child: KEY, ses_top: "ordinary-thread" };
+    const key = (nativeSessionId?: string, adapter: Adapter = "opencode") =>
+      delegationKeyFromSession({
+        env: {},
+        adapter,
+        ...(nativeSessionId ? { nativeSessionId } : {}),
+        openCodeThread: (id) => threads[id],
+      })?.key;
+    expect(key("ses_child")).toBe(KEY);
+    expect(key("ses_top")).toBeUndefined();
+    expect(key("ses_unknown")).toBeUndefined();
+    expect(key()).toBeUndefined();
+    expect(key("ses_child", "codex")).toBeUndefined();
   });
 });

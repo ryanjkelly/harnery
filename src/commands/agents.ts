@@ -92,16 +92,18 @@ import {
   type SessionFinalizationRequestV3,
 } from "../core/agents/session-finalizer-v3.ts";
 import { sessionNameDisplayPending } from "../core/agents/session-name-display.ts";
+import { KEPT_THREAD_TITLE_NOTE, titleChangeAllowed } from "../core/agents/session-title/policy.ts";
 import {
-  KEPT_THREAD_TITLE_NOTE,
-  titleChangeAllowed,
-  withAgentName,
-} from "../core/agents/session-title/policy.ts";
+  adoptThreadTitle,
+  logUnreadableT3Store,
+} from "../core/agents/session-title/prompt-upgrade.ts";
 import {
   resolveTitleSurface,
+  titleNoteFor,
   titleSurfaceContext,
   titleSurfaceForRequest,
 } from "../core/agents/session-title/registry.ts";
+import { nameBlockSurface } from "../core/agents/session-title/surfaces/name-block.ts";
 import { T3_CODE_SURFACE_ID } from "../core/agents/session-title/types.ts";
 import { agentDisplayName } from "../core/agents/state/activity-log.ts";
 import {
@@ -109,9 +111,7 @@ import {
   buildSuggestedName,
   type Heartbeat,
   readHeartbeat as readHeartbeatCache,
-  stampSessionTitleApplied,
   stampSessionTitleSurface,
-  stampSuggestedSessionName,
 } from "../core/agents/state/heartbeat-writer.ts";
 import {
   describeLiveAuthorityBlockV3,
@@ -180,7 +180,7 @@ import {
   readRuntimeContextTelemetry,
   readRuntimeContextUsage,
 } from "../core/hooks/adapter/runtime-telemetry.ts";
-import { renamedT3ThreadTitle } from "../core/hooks/effects/t3-store.ts";
+import { lookupT3ThreadTitle } from "../core/hooks/effects/t3-store.ts";
 import { HarneryInboxCapacityError } from "../core/inbox/contract.ts";
 import {
   type PeerRecipientResult,
@@ -2358,12 +2358,32 @@ function runSetTask(task: string, opts?: { sessionId?: string; broadcastTitle?: 
   let titleNote: string | null = null;
   let keptThreadTitle: string | null = null;
   if (suggestedName && hb) {
-    const ctx = titleSurfaceContext(titleAdapter(hb.platform), process.env, hb);
-    const surface = resolveTitleSurface(ctx, hb);
-    const clientThreadId = surface.clientThreadId?.(ctx);
-    stampSessionTitleSurface(root, myOwner, surface.id, clientThreadId);
+    const ctx = titleSurfaceContext(titleAdapter(hb.platform), process.env, hb, { naming: true });
+    let surface = resolveTitleSurface(ctx, hb);
+    let clientThreadId = surface.clientThreadId?.(ctx);
+    const t3Title =
+      surface.id === T3_CODE_SURFACE_ID ? lookupT3ThreadTitle(clientThreadId) : undefined;
+    const unreadable =
+      ctx.clientThreadUnreadable ??
+      (ctx.adapter === "opencode" && t3Title?.state === "unavailable"
+        ? (t3Title.detail ?? t3Title.reason)
+        : undefined);
+    if (unreadable === undefined) {
+      stampSessionTitleSurface(root, myOwner, surface.id, clientThreadId);
+    } else {
+      // An OpenCode session learns its thread and that thread's title from T3
+      // Code's store alone, and a failed read says nothing about either. Ask
+      // for the name block now and store no surface, so the next prompt can
+      // settle it (ADR 0312).
+      surface = nameBlockSurface;
+      clientThreadId = undefined;
+      logUnreadableT3Store(root, myOwner, "naming", {
+        reason: "query-failed",
+        detail: unreadable,
+      });
+    }
     titleSurfaceId = surface.id;
-    titleNote = surface.note;
+    titleNote = titleNoteFor(surface, suggestedName, ctx);
     // The thread already carries a title an earlier session wrote. Record it
     // as this session's applied title: its description stays, and the only
     // changes that may follow are this session's agent name and the terminal
@@ -2375,20 +2395,21 @@ function runSetTask(task: string, opts?: { sessionId?: string; broadcastTitle?: 
     const keptTitle =
       surface.delivery === "display"
         ? undefined
-        : ((surface.id === T3_CODE_SURFACE_ID ? renamedT3ThreadTitle(clientThreadId) : undefined) ??
+        : ((t3Title?.state === "renamed" ? t3Title.title : undefined) ??
           latestClientThreadTitle(titledThreads, surface.id, clientThreadId));
     if (keptTitle) {
-      stampSessionTitleApplied(root, myOwner, keptTitle, surface.id);
       keptThreadTitle = keptTitle;
-      const renamed = hb.name ? withAgentName(keptTitle, hb.name) : null;
+      const renamed = adoptThreadTitle(root, myOwner, hb.name, keptTitle, surface.id);
       if (renamed) {
         // The session takes the thread's title with its own agent name, so
         // its stored name and the thread agree. That title is owed now.
-        stampSuggestedSessionName(root, myOwner, renamed);
         suggestedName = renamed;
         // Some adapters never show the agent the hook's full instruction, so
         // the note itself must say to read the current title first.
-        titleNote = surface.nameChangeNote ?? titleNote;
+        titleNote =
+          surface.noteFor?.(renamed, { ...ctx, appliedTitle: keptTitle }) ??
+          surface.nameChangeNote ??
+          titleNote;
       } else {
         suggestedName = null;
         firstOfSession = false;
@@ -2666,7 +2687,9 @@ function runLifecycle(
     suggested_session_name: nameReminted ? suggestedName : null,
     title_surface: titleSurface?.id ?? hb.session_title_surface ?? null,
     git_finalization_checked: finalization !== null,
-    ...(titleSurface ? { note: titleSurface.note } : {}),
+    ...(titleSurface && suggestedName
+      ? { note: titleNoteFor(titleSurface, suggestedName, titleCtx) }
+      : {}),
   });
 }
 
@@ -2731,14 +2754,9 @@ function runSuggestName(
 
   if (opts.json) {
     const retry = pendingName === suggestedName;
+    const titleCtx = titleSurfaceContext(titleAdapter(hb?.platform), process.env, hb);
     const titleSurface =
-      retry && pendingName
-        ? titleSurfaceForRequest(
-            titleSurfaceContext(titleAdapter(hb?.platform), process.env, hb),
-            hb,
-            pendingName,
-          )
-        : null;
+      retry && pendingName ? titleSurfaceForRequest(titleCtx, hb, pendingName) : null;
     emit.config({ format: "json" });
     emit.data({
       name: displayName,
@@ -2747,7 +2765,7 @@ function runSuggestName(
       agent_name: agentName,
       description,
       title_surface: titleSurface?.id ?? hb?.session_title_surface ?? null,
-      ...(titleSurface ? { note: titleSurface.note } : {}),
+      ...(titleSurface ? { note: titleNoteFor(titleSurface, suggestedName, titleCtx) } : {}),
     });
     return;
   }

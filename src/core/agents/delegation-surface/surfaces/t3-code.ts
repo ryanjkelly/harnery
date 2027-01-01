@@ -1,9 +1,9 @@
-import type { Adapter } from "../../../adapter.ts";
+import { t3ThreadIdForOpenCodeSession } from "../../../hooks/effects/t3-store.ts";
 import {
   T3_DELEGATED_THREAD_PREFIX,
   T3_THREAD_ID_ENV,
 } from "../../session-title/surfaces/t3-code.ts";
-import type { DelegationSurface } from "../types.ts";
+import type { DelegatedSessionEvidence, DelegationSurface } from "../types.ts";
 
 export const T3_CODE_DELEGATION_SURFACE_ID = "t3-code";
 
@@ -60,10 +60,28 @@ function fromValue(value: unknown, depth: number): string | undefined {
 }
 
 /**
+ * The thread a session runs in. T3 runs every OpenCode thread through one
+ * shared server, whose environment names no thread or an unrelated one, so an
+ * OpenCode session's thread comes only from T3's store.
+ */
+function threadIdOf({
+  env,
+  adapter,
+  nativeSessionId,
+  openCodeThread = t3ThreadIdForOpenCodeSession,
+}: DelegatedSessionEvidence): string | undefined {
+  if (adapter === "opencode") return nativeSessionId ? openCodeThread(nativeSessionId) : undefined;
+  if (adapter === "claude-code" || adapter === "codex" || adapter === "antigravity") {
+    return env[T3_THREAD_ID_ENV];
+  }
+  return undefined;
+}
+
+/**
  * T3 Code's `delegate_task` starts a worker thread and returns, among other
  * fields, `childThreadId`. T3 starts that worker with the same value in
- * `T3CODE_THREAD_ID`, for Claude Code and Codex workers alike, and every
- * delegated thread id carries the `thread:delegated-task:` prefix.
+ * `T3CODE_THREAD_ID`, or for an OpenCode worker records it beside the native
+ * session in its store. Every delegated thread id carries the `thread:delegated-task:` prefix.
  */
 export const t3CodeDelegationSurface: DelegationSurface = {
   id: T3_CODE_DELEGATION_SURFACE_ID,
@@ -77,11 +95,8 @@ export const t3CodeDelegationSurface: DelegationSurface = {
       return undefined;
     }
   },
-  childKeyFromEnv(env, adapter: Adapter | null) {
-    if (adapter !== "claude-code" && adapter !== "codex" && adapter !== "antigravity") {
-      return undefined;
-    }
-    const id = env[T3_THREAD_ID_ENV];
+  childKeyFromSession(session) {
+    const id = threadIdOf(session);
     if (typeof id !== "string" || !id.startsWith(T3_DELEGATED_THREAD_PREFIX)) return undefined;
     return validKey(id);
   },

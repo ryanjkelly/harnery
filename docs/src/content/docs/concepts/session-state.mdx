@@ -162,7 +162,10 @@ applies. The name block is checked last and always applies, so a session with
 no better surface keeps the copyable block. The resolved surface id is stored
 on the coordination row as `session_title_surface`, and the client's thread id
 as `session_title_client_thread`. Later hooks read both from the row, because
-a hook process does not always inherit the client's environment.
+a hook process does not always inherit the client's environment. An OpenCode
+session in T3 Code is the one exception to choosing once:
+[ADR 0312](/decisions/0312-deliver-hook-context-and-t3-titles-in-opencode/)
+lists when a prompt may settle or change its surface.
 
 Cursor threads hosted in T3 Code stay on the name block. Their rename call
 works, but their environment carries no `T3CODE_THREAD_ID`. Without the thread

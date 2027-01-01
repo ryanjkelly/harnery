@@ -10,7 +10,10 @@ import {
 } from "../../src/core/agents/live-authority-v3.ts";
 import { SESSION_NAME_DISPLAY_NOTE } from "../../src/core/agents/session-name-display.ts";
 import { KEPT_THREAD_TITLE_NOTE } from "../../src/core/agents/session-title/policy.ts";
-import { t3CodeSurface } from "../../src/core/agents/session-title/surfaces/t3-code.ts";
+import {
+  t3CodeSurface,
+  t3OpenCodeServerName,
+} from "../../src/core/agents/session-title/surfaces/t3-code.ts";
 import {
   stampSessionNameSeen,
   stampSessionTitleApplied,
@@ -97,7 +100,7 @@ function makeSandbox(): string {
 
 function makeMidFlightSandbox(
   materializeHeartbeat = true,
-  adapter: "codex" | "claude-code" = "codex",
+  adapter: "codex" | "claude-code" | "opencode" = "codex",
 ): string {
   const root = mkdtempSync(path.join(os.tmpdir(), "harn-lifecycle-mid-flight-"));
   sandboxes.push(root);
@@ -120,14 +123,19 @@ function makeMidFlightSandbox(
   writeFileSync(path.join(root, ".harnery", ".name-counter"), "0");
   const route = resolveLiveEventLedgerRouteV3(root);
   if (route.state !== "v3") throw new Error("expected V3 route");
-  recordLiveHookSignalV3({
-    coordRoot: root,
-    route,
-    eventName: "user-prompt-submit",
-    payload: { session_id: OWNER, turn_id: "turn-1", prompt: "Start", raw: {} },
-    adapter,
-    instanceId: OWNER,
-  });
+  // OpenCode's plugin always sends a session start before the first prompt.
+  const signals =
+    adapter === "opencode" ? ["session-start", "user-prompt-submit"] : ["user-prompt-submit"];
+  for (const eventName of signals) {
+    recordLiveHookSignalV3({
+      coordRoot: root,
+      route,
+      eventName,
+      payload: { session_id: OWNER, turn_id: "turn-1", prompt: "Start", raw: {} },
+      adapter,
+      instanceId: OWNER,
+    });
+  }
   if (materializeHeartbeat) {
     const hb = ensureLiveCoordinationHeartbeat(root, OWNER, OWNER, adapter, "gpt-5.6");
     if (!hb) throw new Error("expected mid-flight heartbeat");
@@ -436,6 +444,103 @@ describe("harn agents lifecycle on the V3 ledger", () => {
       note: t3CodeSurface.note,
     });
     expect(minted.kept_thread_title).toBeUndefined();
+  });
+
+  describe("an OpenCode session hosted by T3 Code", () => {
+    const thread = "0f8c5c3e-6a3b-4c1e-9d43-2f0a7b9e1c55";
+    const server = t3OpenCodeServerName(thread);
+
+    /** T3's store with this session's thread, in a home directory of its own. */
+    function t3Home(root: string, title: string, renamed: boolean): string {
+      const home = path.join(root, "home");
+      const dir = path.join(home, ".t3", "userdata");
+      mkdirSync(dir, { recursive: true });
+      const db = new Database(path.join(dir, "statev2.sqlite"));
+      db.exec(
+        "CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, title TEXT, payload_json TEXT)",
+      );
+      db.exec(
+        "CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, driver TEXT, payload_json TEXT)",
+      );
+      db.query("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?)").run(
+        thread,
+        title,
+        JSON.stringify({ titleRenamed: renamed }),
+      );
+      db.query("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)").run(
+        thread,
+        "opencode",
+        JSON.stringify({ nativeThreadRef: { nativeId: OWNER } }),
+      );
+      db.close();
+      return home;
+    }
+    const run = (root: string, home: string, ...args: string[]) =>
+      outputObject(
+        harn(root, ["agents", ...args, "--session-id", OWNER], { HOME: home, USERPROFILE: home }),
+      );
+
+    test("every command note gives the execute script, at the start and at done", () => {
+      const root = makeMidFlightSandbox(true, "opencode");
+      const home = t3Home(root, "Placeholder", false);
+      const minted = run(root, home, "set-task", "New focus");
+      expect(minted).toMatchObject({ first_of_session: true, title_surface: "t3-code" });
+      const title = String(minted.suggested_session_name);
+      expect(heartbeat(root)).toMatchObject({
+        session_title_surface: "t3-code",
+        session_title_client_thread: thread,
+      });
+      stampSessionTitleApplied(root, OWNER, title, "t3-code");
+
+      const done = run(root, home, "lifecycle", "done");
+      expect(done).toMatchObject({
+        name_reminted: true,
+        suggested_session_name: `[DONE] ${title}`,
+        title_surface: "t3-code",
+      });
+      const retried = run(root, home, "suggest-name", "--json");
+      for (const [note, call] of [
+        [minted.note, "t3.t3_thread_update("],
+        [done.note, "t3.t3_thread_read("],
+        [retried.note, "t3.t3_thread_read("],
+      ]) {
+        expect(note).toContain("`execute`");
+        expect(note).toContain(`tools["${server}"]`);
+        expect(note).toContain(call as string);
+        expect(note).not.toContain("with the T3 Code tool");
+      }
+    });
+
+    test("a kept title's note gives the name-change script", () => {
+      const root = makeMidFlightSandbox(true, "opencode");
+      const home = t3Home(root, "Agent Mavis - Earlier work", true);
+      const minted = run(root, home, "set-task", "New focus");
+      expect(minted).toMatchObject({
+        suggested_session_name: "Agent Anna - Earlier work",
+        kept_thread_title: "Agent Mavis - Earlier work",
+      });
+      expect(minted.note).toContain(`tools["${server}"]`);
+      expect(minted.note).toContain('"Anna"');
+    });
+
+    test("an unreadable store asks for the name block but stores no surface", () => {
+      const root = makeMidFlightSandbox(true, "opencode");
+      const home = path.join(root, "home");
+      const dir = path.join(home, ".t3", "userdata");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, "statev2.sqlite"), "not a database\n".repeat(100));
+      expect(run(root, home, "set-task", "New focus")).toMatchObject({
+        first_of_session: true,
+        title_surface: "name-block",
+        note: SESSION_NAME_DISPLAY_NOTE,
+      });
+      expect(heartbeat(root)).not.toHaveProperty("session_title_surface");
+
+      // No T3 Code on the machine is an answer, so that one is stored.
+      const plain = makeMidFlightSandbox(true, "opencode");
+      run(plain, path.join(plain, "home"), "set-task", "New focus");
+      expect(heartbeat(plain)).toMatchObject({ session_title_surface: "name-block" });
+    });
   });
 
   test("a delegated T3 thread and a plain shell keep the name block", () => {

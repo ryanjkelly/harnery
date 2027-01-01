@@ -7,7 +7,10 @@ import { buildEventV3 } from "../events/v3/builder.ts";
 import { fingerprintV3 } from "../events/v3/canonical.ts";
 import type { EventV3 } from "../events/v3/contract.ts";
 import { readEventV3ControlState } from "../events/v3/control.ts";
-import { projectCoordinationViewV3 } from "../events/v3/coordination-view.ts";
+import {
+  projectCoordinationViewV3,
+  readCoordinationViewV3,
+} from "../events/v3/coordination-view.ts";
 import {
   type DelegationCompletionPlanV3,
   type DelegationLinkPlanV3,
@@ -16,6 +19,7 @@ import {
 import { DELEGATION_LINK_SOURCE_EVENT } from "../events/v3/delegation-link-event.ts";
 import { fingerprintContextV3 } from "../events/v3/fingerprint-keys.ts";
 import { delegationIdV3, spanIdV3 } from "../events/v3/ids.ts";
+import { liveInstanceIdV3, nativeInstanceIdV3 } from "../events/v3/live-route-observer.ts";
 import { livePlatformV3, resolveLiveEventLedgerRouteV3 } from "../events/v3/live-routing.ts";
 import { listHookProducerStateRecordsV3 } from "../events/v3/producers/recorder.ts";
 import { readLedgerV3 } from "../events/v3/reader.ts";
@@ -23,10 +27,13 @@ import { assertEventV3 } from "../events/v3/validate.ts";
 import { EVENT_V3_LEDGER_RELATIVE_ROOT, writeEventV3 } from "../events/v3/writer.ts";
 import { acquireNoClobberLease } from "../storage/no-clobber-lease.ts";
 import {
-  delegationKeyFromEnv,
+  delegationKeyFromSession,
   delegationKeyFromToolResult,
 } from "./delegation-surface/registry.ts";
-import type { DelegationKeyObservation } from "./delegation-surface/types.ts";
+import type {
+  DelegatedSessionEvidence,
+  DelegationKeyObservation,
+} from "./delegation-surface/types.ts";
 
 /**
  * Client-delegated worker links (ADR 0268).
@@ -163,16 +170,46 @@ export function observeDelegateToolResultV3(input: {
   }
 }
 
-/** Child side: a session start whose environment names a delegation. Never throws. */
+/**
+ * The adapter's own id for a generation's session, or undefined. A top-level
+ * session's instance id carries it; an id that had to be hashed does not.
+ */
+function nativeSessionIdForGeneration(
+  coordRoot: string,
+  generationId: `gen_${string}`,
+): string | undefined {
+  const record = listHookProducerStateRecordsV3(coordRoot).find(
+    ({ state }) => state.generation_id === generationId,
+  );
+  if (!record) return undefined;
+  const native = nativeInstanceIdV3(record.state.instance_id);
+  return liveInstanceIdV3(native) === record.state.instance_id ? native : undefined;
+}
+
+/**
+ * Child side: a session that its environment, or its client's record of it,
+ * names as a delegated child. Never throws.
+ */
 export function observeDelegatedChildStartV3(input: {
   coordRoot: string;
   generationId: `gen_${string}` | undefined;
   adapter: Adapter | null;
   env?: Readonly<Record<string, string | undefined>>;
+  openCodeThread?: DelegatedSessionEvidence["openCodeThread"];
 }): DelegationLinkOutcomeV3 {
   try {
     if (!input.generationId) return { state: "skipped", reason: "generation_unknown" };
-    const observation = delegationKeyFromEnv(input.env ?? process.env, input.adapter);
+    const observation = delegationKeyFromSession({
+      env: input.env ?? process.env,
+      adapter: input.adapter,
+      // Only OpenCode's key needs the native id, so no other start pays for it.
+      ...(input.adapter === "opencode"
+        ? {
+            nativeSessionId: nativeSessionIdForGeneration(input.coordRoot, input.generationId),
+            ...(input.openCodeThread ? { openCodeThread: input.openCodeThread } : {}),
+          }
+        : {}),
+    });
     if (!observation) return { state: "skipped", reason: "not_a_delegated_child" };
     const recorded = recordDelegationKeyV3({
       coordRoot: input.coordRoot,
@@ -391,9 +428,18 @@ function completionEvent(
   return event;
 }
 
+function alreadyLinked(coordRoot: string, generationId: `gen_${string}`): boolean {
+  const { instances } = readCoordinationViewV3(coordRoot);
+  return Object.values(instances).some(
+    (row) => row.generation_id === generationId && row.parent_generation_id !== undefined,
+  );
+}
+
 /**
  * The hook entry point: a session start may carry the child side, a finished
- * tool call may carry the parent side. Anything else returns at once.
+ * tool call may carry the parent side. An OpenCode prompt may carry the child
+ * side too, because OpenCode announces a session before T3 Code has recorded
+ * which thread it belongs to. Anything else returns at once.
  */
 export function observeHookDelegationV3(input: {
   coordRoot: string;
@@ -403,13 +449,24 @@ export function observeHookDelegationV3(input: {
   adapter: Adapter | null;
   toolName: string | undefined;
   toolResponse: unknown;
+  openCodeThread?: DelegatedSessionEvidence["openCodeThread"];
 }): DelegationLinkOutcomeV3 {
-  if (input.eventType === "session.started") {
-    return observeDelegatedChildStartV3({
-      coordRoot: input.coordRoot,
-      generationId: input.generationId,
-      adapter: input.adapter,
-    });
+  const child = {
+    coordRoot: input.coordRoot,
+    generationId: input.generationId,
+    adapter: input.adapter,
+    ...(input.openCodeThread ? { openCodeThread: input.openCodeThread } : {}),
+  };
+  if (input.eventType === "session.started") return observeDelegatedChildStartV3(child);
+  if (input.eventType === "turn.started" && input.adapter === "opencode") {
+    try {
+      if (input.generationId && alreadyLinked(input.coordRoot, input.generationId)) {
+        return { state: "skipped", reason: "already_linked" };
+      }
+    } catch {
+      return { state: "skipped", reason: "observe_failed" };
+    }
+    return observeDelegatedChildStartV3(child);
   }
   if (input.eventType === "tool.completed" && input.eventName === "post-tool-use") {
     return observeDelegateToolResultV3({

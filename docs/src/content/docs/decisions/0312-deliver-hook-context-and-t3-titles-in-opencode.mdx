@@ -8,7 +8,9 @@ sidebar:
 **Date:** 2026-12-31
 
 **Status:** Accepted. Amends [ADR 0189](/decisions/0189-opencode-adapter/) and
-[ADR 0247](/decisions/0247-set-the-session-title-on-the-client/).
+[ADR 0247](/decisions/0247-set-the-session-title-on-the-client/) and, for
+OpenCode workers, [ADR 0268](/decisions/0268-link-client-delegated-workers/).
+Amended 2027-01-01: see [the update](#update-store-reads-that-fail-and-sessions-named-before-the-lookup).
 
 ## Context
 
@@ -90,5 +92,65 @@ got neither request.
 Harnery still cannot make an OpenCode agent finish the ritual. An agent that
 ignores the reminder ends its turn without the box, and the record says so.
 
-A session that already chose the name block keeps it. The rename applies to
-sessions named after the upgrade.
+A session that already chose the name block keeps it, except in the one case
+described below.
+
+## Update: store reads that fail, and sessions named before the lookup
+
+Three faults remained in the thread lookup.
+
+- A store that could not be read looked the same as a session with no thread.
+  One failed read while a session was being named left it on the name block for
+  good.
+- A session whose cached row had been swept away was looked up by its hashed
+  ledger id, which T3 Code has never seen.
+- When two threads claimed one session, the newer one was used.
+
+Sessions named before this decision also stayed on the name block, although
+most of their threads still showed T3 Code's placeholder title.
+
+**The lookup reports why it has no answer.** The outcomes are: found, not found,
+ambiguous and unavailable. Two threads for one session is ambiguous, and no
+thread is used. The query matches an index T3 Code already keeps, so it does not
+scan other providers' rows. Ledger ids are never sent to it.
+
+**A failed read stores nothing.** The agent is asked for the name block, and the
+next prompt tries again.
+
+**One pending session may move to the rename, once.** When a prompt arrives, an
+OpenCode session moves from the name block to the T3 Code surface if all of
+these hold:
+
+| Condition | Reason |
+|---|---|
+| Its start title is still pending. | A title already shown is not asked for twice. |
+| No title was applied and no rename failed. | Each title gets one attempt. |
+| T3 Code links the session to exactly one thread. | Otherwise the thread is a guess. |
+| The thread is not a delegated or subagent thread. | Those keep T3 Code's title. |
+| T3 Code marks the thread as never renamed. | A title somebody chose is kept ([ADR 0269](/decisions/0269-keep-a-thread-title-across-sessions/)). |
+
+The move is stored before the request is sent, and any other final answer is
+stored as a fallback, so the question is asked once. Only a failed read is
+repeated. Tool hooks never make the move, because the request would then change
+in the middle of a turn. A failed rename falls back to the name block as before.
+
+A session that stored no surface because of a failed read follows the same
+steps. If its thread was renamed in the meantime, it does what ADR 0269 says for
+a new session in a titled thread.
+
+**The server name identifies the thread of a call.** A rename that names no
+thread applies to the thread whose server received it, and OpenCode's shared
+process can reach every thread's server. The parser keeps that server name, in
+any letter case, and the T3 Code surface accepts such a rename only when the
+name matches the session's own thread. The hash still cannot be reversed. It is
+compared with the hash of the thread found in the store.
+
+**OpenCode workers are linked to the agent that delegated to them.** The
+worker's side of the link comes from the same lookup, at the session start and
+again at each prompt until the link exists. OpenCode can announce a session
+before T3 Code has recorded its thread.
+
+Leaving older sessions alone was considered, since a stored surface is otherwise
+final. The conditions above were preferred because they cannot replace a title
+somebody chose, and the alternative was a placeholder title for the rest of the
+session.

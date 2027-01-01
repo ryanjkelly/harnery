@@ -1,5 +1,8 @@
 import type { Adapter } from "../../adapter.ts";
-import { t3ThreadIdForOpenCodeSession } from "../../hooks/effects/t3-store.ts";
+import {
+  lookupT3ThreadForOpenCodeSession,
+  type T3OpenCodeThreadLookup,
+} from "../../hooks/effects/t3-store.ts";
 import { nameBlockSurface } from "./surfaces/name-block.ts";
 import { t3CodeSurface } from "./surfaces/t3-code.ts";
 import type { SessionTitleState, SessionTitleSurface, TitleSurfaceContext } from "./types.ts";
@@ -30,23 +33,66 @@ export function resolveTitleSurface(
   return TITLE_SURFACES.find((surface) => surface.detect(ctx)) ?? nameBlockSurface;
 }
 
+/** The ids a coordination row may carry for its session. */
+export interface SessionIdRow {
+  native_session_id?: string;
+  session_id?: string;
+  instance_id?: string;
+}
+
+/** Ids Harnery's ledger mints, which no client has ever seen. */
+const LEDGER_ID = /^(?:sess|inst|gen)_/;
+
+/**
+ * The client's own id for the row's session, or undefined. A live row built
+ * after the stale sweep deleted the session's cache has no
+ * `native_session_id`, and its `session_id` is a hashed ledger id. Its
+ * `instance_id` still is the native one for a top-level session.
+ */
+export function nativeSessionIdOf(row: SessionIdRow | null | undefined): string | undefined {
+  return [row?.native_session_id, row?.session_id, row?.instance_id].find(
+    (id) => typeof id === "string" && id.length > 0 && !LEDGER_ID.test(id),
+  );
+}
+
+export type OpenCodeThreadLookup = (sessionId: string) => T3OpenCodeThreadLookup;
+
+export interface TitleSurfaceContextOptions {
+  /**
+   * The caller is naming the session now and will store the surface it gets.
+   * Anyone else who meets a named session without a stored surface must not
+   * look for its thread: the answer could hand the title to another surface in
+   * the middle of a turn. `upgradeTitleSurfaceAtPrompt` settles those.
+   */
+  naming?: boolean;
+  openCodeThread?: OpenCodeThreadLookup;
+}
+
 export function titleSurfaceContext(
   adapter: Adapter | null,
   env: Readonly<Record<string, string | undefined>>,
-  row?: (SessionTitleState & { session_id?: string; native_session_id?: string }) | null,
-  openCodeThread: (sessionId: string) => string | undefined = t3ThreadIdForOpenCodeSession,
+  row?: (SessionTitleState & SessionIdRow & { suggested_session_name?: string }) | null,
+  options: TitleSurfaceContextOptions = {},
 ): TitleSurfaceContext {
   const ctx: TitleSurfaceContext = { adapter, env };
-  let thread = row?.session_title_client_thread;
-  // OpenCode's shared server cannot carry a per-thread variable, so the thread
-  // comes from T3's own record. Once a surface is stored the answer is final.
-  // A live coordination row's `session_id` is a hashed ledger id, so the native
-  // id is preferred whenever the row has one.
-  const nativeSession = row?.native_session_id ?? row?.session_id;
-  if (!thread && adapter === "opencode" && nativeSession && !row?.session_title_surface) {
-    thread = openCodeThread(nativeSession);
+  if (row?.session_title_client_thread) {
+    ctx.clientThreadId = row.session_title_client_thread;
+  } else if (
+    // OpenCode's shared server cannot carry a per-thread variable, so the
+    // thread comes from T3's own record.
+    adapter === "opencode" &&
+    !row?.session_title_surface &&
+    (options.naming || !row?.suggested_session_name)
+  ) {
+    const nativeSession = nativeSessionIdOf(row);
+    const found = nativeSession
+      ? (options.openCodeThread ?? lookupT3ThreadForOpenCodeSession)(nativeSession)
+      : undefined;
+    if (found?.state === "found") ctx.clientThreadId = found.threadId;
+    if (found?.state === "unavailable" && found.reason === "query-failed") {
+      ctx.clientThreadUnreadable = found.detail ?? found.reason;
+    }
   }
-  if (thread) ctx.clientThreadId = thread;
   const applied = row?.session_title_applied_for;
   if (applied) ctx.appliedTitle = applied;
   return ctx;
@@ -63,4 +109,13 @@ export function titleSurfaceForRequest(
 ): SessionTitleSurface {
   if (row?.session_title_fallback_for === owedTitle) return nameBlockSurface;
   return resolveTitleSurface(ctx, row);
+}
+
+/** The `note` a command prints beside `title` when this surface is to deliver it. */
+export function titleNoteFor(
+  surface: SessionTitleSurface,
+  title: string,
+  ctx: TitleSurfaceContext,
+): string {
+  return surface.noteFor?.(title, ctx) ?? surface.note;
 }

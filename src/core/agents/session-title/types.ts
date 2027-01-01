@@ -37,12 +37,22 @@ export interface TitleSurfaceContext {
    * that starts in an already-titled thread keeps that thread's title.
    */
   appliedTitle?: string;
+  /**
+   * Why the client's record of this session's thread could not be read just
+   * now. A surface chosen from this context is a stopgap and must not be stored.
+   */
+  clientThreadUnreadable?: string;
 }
 
 /** A tool call as PreToolUse sees it. */
 export interface ToolCall {
   toolName: string | undefined;
   toolInput: unknown;
+  /**
+   * The per-thread server the tool was called on, when the client names one
+   * (`ParsedPayload.tool_server`). Every OpenCode call of a T3 tool has one.
+   */
+  toolServer?: string;
 }
 
 /** A finished tool call as PostToolUse sees it. */
@@ -74,6 +84,11 @@ export interface SessionTitleSurface {
    * context see only this note, so it must carry the read-first step.
    */
   nameChangeNote?: string;
+  /**
+   * The command `note` when one fixed line cannot say how to deliver `title`,
+   * or undefined to use `note` and `nameChangeNote`.
+   */
+  noteFor?(title: string, ctx: TitleSurfaceContext): string | undefined;
   /**
    * agent-tool: whether this call is part of delivering the owed title and so
    * must pass the pending-title gate. `accepted` lists every title whose exact

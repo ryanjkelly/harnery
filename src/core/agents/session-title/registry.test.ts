@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { Adapter } from "../../adapter.ts";
+import type { T3OpenCodeThreadLookup } from "../../hooks/effects/t3-store.ts";
 import {
+  nativeSessionIdOf,
   resolveTitleSurface,
   TITLE_SURFACES,
   titleSurfaceById,
@@ -41,33 +43,74 @@ describe("registry", () => {
       ses_child: "thread:delegated-task:abc",
     };
     const asked: string[] = [];
-    const lookup = (sessionId: string) => {
+    const openCodeThread = (sessionId: string): T3OpenCodeThreadLookup => {
       asked.push(sessionId);
-      return threads[sessionId];
+      const threadId = threads[sessionId];
+      return threadId ? { state: "found", threadId } : { state: "not-found" };
     };
     const surfaceFor = (row: Parameters<typeof titleSurfaceContext>[2]) =>
-      resolveTitleSurface(titleSurfaceContext("opencode", T3_ENV, row, lookup), row);
+      resolveTitleSurface(titleSurfaceContext("opencode", T3_ENV, row, { openCodeThread }), row);
 
     expect(surfaceFor({ session_id: "ses_1" })).toBe(t3CodeSurface);
     // A live coordination row carries a hashed ledger id beside the native one.
     expect(surfaceFor({ session_id: "sess_hash", native_session_id: "ses_1" })).toBe(t3CodeSurface);
     expect(surfaceFor({ session_id: "ses_child" })).toBe(nameBlockSurface);
     expect(surfaceFor({ session_id: "ses_standalone" })).toBe(nameBlockSurface);
-    expect(asked).toEqual(["ses_1", "ses_1", "ses_child", "ses_standalone"]);
+    // After a stale sweep the row has no native id of its own, only the
+    // instance id, and the hashed id must never reach T3.
+    expect(surfaceFor({ session_id: "sess_hash", instance_id: "ses_1" })).toBe(t3CodeSurface);
+    expect(surfaceFor({ session_id: "sess_hash", instance_id: "inst_hash" })).toBe(
+      nameBlockSurface,
+    );
+    expect(asked).toEqual(["ses_1", "ses_1", "ses_child", "ses_standalone", "ses_1"]);
+  });
+  test("prefers the native session id and ignores every ledger id", () => {
+    expect(nativeSessionIdOf({ native_session_id: "ses_n", session_id: "ses_s" })).toBe("ses_n");
+    expect(nativeSessionIdOf({ native_session_id: "sess_x", session_id: "ses_s" })).toBe("ses_s");
+    expect(nativeSessionIdOf({ session_id: "sess_x", instance_id: "ses_i" })).toBe("ses_i");
+    expect(nativeSessionIdOf({ session_id: "sess_x", instance_id: "inst_x" })).toBeUndefined();
+    expect(nativeSessionIdOf(null)).toBeUndefined();
+  });
+  test("a named session without a surface is looked up only by the caller naming it", () => {
+    const row: NonNullable<Parameters<typeof titleSurfaceContext>[2]> = {
+      session_id: "ses_1",
+      suggested_session_name: "Agent A - x",
+    };
+    const found = (): T3OpenCodeThreadLookup => ({ state: "found", threadId: "thread-1" });
+    const surface = (naming: boolean) =>
+      resolveTitleSurface(
+        titleSurfaceContext("opencode", {}, row, { naming, openCodeThread: found }),
+        row,
+      );
+    expect(surface(true)).toBe(t3CodeSurface);
+    expect(surface(false)).toBe(nameBlockSurface);
+  });
+  test("marks only a failed store read as worth another try", () => {
+    const unreadable = (lookup: T3OpenCodeThreadLookup) =>
+      titleSurfaceContext("opencode", {}, { session_id: "ses_1" }, { openCodeThread: () => lookup })
+        .clientThreadUnreadable;
+    expect(unreadable({ state: "unavailable", reason: "query-failed" })).toBe("query-failed");
+    expect(unreadable({ state: "unavailable", reason: "query-failed", detail: "locked" })).toBe(
+      "locked",
+    );
+    expect(unreadable({ state: "unavailable", reason: "missing-store" })).toBeUndefined();
+    expect(unreadable({ state: "not-found" })).toBeUndefined();
+    expect(unreadable({ state: "ambiguous" })).toBeUndefined();
   });
   test("looks up no thread for other adapters or once a surface is stored", () => {
     const lookup = () => {
       throw new Error("unexpected lookup");
     };
-    titleSurfaceContext("codex", T3_ENV, { session_id: "ses_1" }, lookup);
-    titleSurfaceContext("opencode", {}, null, lookup);
+    const options = { naming: true, openCodeThread: lookup };
+    titleSurfaceContext("codex", T3_ENV, { session_id: "ses_1" }, options);
+    titleSurfaceContext("opencode", {}, null, options);
     const stored = { session_id: "ses_1", session_title_surface: T3_CODE_SURFACE_ID };
-    titleSurfaceContext("opencode", {}, stored, lookup);
+    titleSurfaceContext("opencode", {}, stored, options);
     const ctx = titleSurfaceContext(
       "opencode",
       {},
       { ...stored, session_title_client_thread: "thread-1" },
-      lookup,
+      options,
     );
     expect(ctx.clientThreadId).toBe("thread-1");
   });
