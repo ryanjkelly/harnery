@@ -8,8 +8,9 @@
  * `unattributedByTool` rather than guessed.
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { listProducerTranscriptsV3 } from "../../src/core/events/v3/producers/producer-state-observer";
 import { type AgentsSnapshot, coordRoot, type Heartbeat, readAgents } from "./coord-reader";
 import type { AccountUsage, ToolStatus } from "./devtools-reader";
 
@@ -239,32 +240,9 @@ function recentSessionDaySegments(nowMs: number): string[] {
 
 function readCodexProducerTranscripts(root: string): Map<string, string> {
   const map = new Map<string, string>();
-  const dir = path.join(root, ".harnery", "ledgers", "v3", "private-producers", "codex");
-  let entries: string[];
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return map;
-  }
-  for (const file of entries) {
-    if (!file.startsWith("hid_") || !file.endsWith(".json")) continue;
-    try {
-      const raw = readFileSync(path.join(dir, file), "utf8");
-      const parsed = JSON.parse(raw) as {
-        instance_id?: unknown;
-        runtime_transcript_path?: unknown;
-      };
-      const transcript =
-        typeof parsed.runtime_transcript_path === "string"
-          ? parsed.runtime_transcript_path.trim()
-          : "";
-      const instanceId = typeof parsed.instance_id === "string" ? parsed.instance_id.trim() : "";
-      if (!transcript || !instanceId) continue;
-      const key = instanceId.startsWith("inst_") ? instanceId.slice("inst_".length) : instanceId;
-      if (key) map.set(key, transcript);
-    } catch {
-      // Ignore unreadable or malformed producer state files.
-    }
+  for (const { instance_id, transcript_path } of listProducerTranscriptsV3(root, "codex")) {
+    const key = instance_id.startsWith("inst_") ? instance_id.slice("inst_".length) : instance_id;
+    if (key) map.set(key, transcript_path);
   }
   return map;
 }

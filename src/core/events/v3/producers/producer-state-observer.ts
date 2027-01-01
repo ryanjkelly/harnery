@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { EVENT_ADAPTER_IDS_V3 } from "../adapter-id.ts";
+import { EVENT_ADAPTER_IDS_V3, type EventAdapterIdV3 } from "../adapter-id.ts";
 import { readEventV3ControlState } from "../control.ts";
 import { EVENT_V3_LEDGER_RELATIVE_ROOT } from "../reader.ts";
 
@@ -50,4 +50,46 @@ export function listHookProducerStateSummariesV3(coordRoot: string): HookProduce
     }
   }
   return summaries.sort((left, right) => left.generation_id.localeCompare(right.generation_id));
+}
+
+export interface ProducerTranscriptV3 {
+  instance_id: string;
+  transcript_path: string;
+}
+
+/** List the runtime transcript each producer session recorded, skipping unreadable state files. */
+export function listProducerTranscriptsV3(
+  coordRoot: string,
+  adapter: EventAdapterIdV3,
+): ProducerTranscriptV3[] {
+  const directory = join(
+    resolve(coordRoot),
+    EVENT_V3_LEDGER_RELATIVE_ROOT,
+    "private-producers",
+    adapter,
+  );
+  let names: string[];
+  try {
+    names = readdirSync(directory);
+  } catch {
+    return [];
+  }
+  const transcripts: ProducerTranscriptV3[] = [];
+  for (const name of names) {
+    if (!name.startsWith("hid_") || !name.endsWith(".json")) continue;
+    try {
+      const value = JSON.parse(readFileSync(join(directory, name), "utf8")) as Record<
+        string,
+        unknown
+      >;
+      if (typeof value.instance_id !== "string") continue;
+      if (typeof value.runtime_transcript_path !== "string") continue;
+      const instance_id = value.instance_id.trim();
+      const transcript_path = value.runtime_transcript_path.trim();
+      if (instance_id && transcript_path) transcripts.push({ instance_id, transcript_path });
+    } catch {
+      // A state file can be malformed or removed between the listing and the read.
+    }
+  }
+  return transcripts;
 }

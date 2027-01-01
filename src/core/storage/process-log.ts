@@ -145,6 +145,7 @@ export function ownScopePrefix(
     spawnSync("systemd-run", [...SCOPE_ARGUMENTS, "true"], {
       stdio: "ignore",
       timeout: 5_000,
+      windowsHide: true,
     }).status === 0,
 ): string[] {
   return platform === "linux" && probe() ? ["systemd-run", ...SCOPE_ARGUMENTS] : [];
