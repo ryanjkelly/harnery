@@ -466,6 +466,7 @@ function cacheFamilies(): HarneryStorageFamily[] {
       "canonical metadata-only storage inventory",
     ],
     ["pid-map-cache", ".harnery/pid-map", "active native process observations"],
+    ["open-work-cache", ".harnery/open-work", "turn and background-task hook reports"],
     ["remote-presence-cache", ".harnery/presence/remote", "presence relay observations"],
     ["event-v3-live-display", ".harnery/live/v3", "Event Ledger V3 canonical events"],
     ["local-server-registry", ".harnery/servers", "running local server processes"],

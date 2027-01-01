@@ -21,6 +21,8 @@ import {
   recordLiveSweepObservationV3,
 } from "../live-lifecycle-v3.ts";
 import { listSessionFinalizationRequestsV3 } from "../session-finalization-state-v3.ts";
+import { hasOpenWork } from "./open-work.ts";
+import { pruneOpenWork } from "./open-work-writer.ts";
 import { pruneSessionTitleMemory } from "./session-title-memory.ts";
 
 /**
@@ -82,7 +84,27 @@ function mtimeSecs(path: string): number {
   }
 }
 
-export function staleSweep(coordRoot: string): {
+/** Last ledger activity per live session, in epoch seconds. Empty when unreadable. */
+function ledgerActivityByInstance(coordRoot: string): Map<string, number> {
+  const activity = new Map<string, number>();
+  try {
+    const view = readCoordinationViewV3(coordRoot);
+    if (!view.source_complete || !view.authority_safe) return activity;
+    for (const row of Object.values(view.instances)) {
+      const observed = Date.parse(row.last_observed_at);
+      if (row.phase !== "live" || !Number.isFinite(observed)) continue;
+      activity.set(row.instance_id.replace(/^inst_/, ""), Math.floor(observed / 1000));
+    }
+  } catch {
+    /* fall back to the cache timestamps alone */
+  }
+  return activity;
+}
+
+export function staleSweep(
+  coordRoot: string,
+  nowMs: number = Date.now(),
+): {
   heartbeatsRemoved: string[];
   silentGenerationsSwept: number;
   pidmapsRemoved: number;
@@ -100,7 +122,7 @@ export function staleSweep(coordRoot: string): {
   let leaseDirsRemoved = 0;
 
   const freshness = coordFreshnessSeconds(coordRoot);
-  const nowSec = Math.floor(Date.now() / 1000);
+  const nowSec = Math.floor(nowMs / 1000);
   const cutoff = nowSec - freshness;
 
   // 1. Prune stale rows from the disposable V3 coordination cache.
@@ -119,6 +141,11 @@ export function staleSweep(coordRoot: string): {
   // lifecycle.sweep_observed; a terminal or unavailable generation gets a
   // heartbeat_sweep_unrecorded producer diagnostic without being resurrected.
   const liveInstanceIds = new Set<string>();
+  const sweptInstanceIds = new Set<string>();
+  // The cache row is only rewritten by coordination commands, so its timestamp
+  // falls behind while an agent works. The ledger holds the real last activity;
+  // without it the sweep deletes the cache of a session that is mid-task.
+  const ledgerActivity = ledgerActivityByInstance(coordRoot);
   const d = join(coordRoot, ".harnery", "active");
   if (existsSync(d)) {
     for (const f of readdirSync(d)) {
@@ -186,13 +213,18 @@ export function staleSweep(coordRoot: string): {
         continue;
       }
 
-      if (ts < cutoff) {
+      const lastActivity = Math.max(ts, ledgerActivity.get(instanceId) ?? 0);
+      if (
+        lastActivity < cutoff &&
+        !hasOpenWork(coordRoot, instanceId, lastActivity * 1000, nowMs)
+      ) {
         // Legitimate stale prune (valid timestamp, past the freshness cutoff).
-        if (!emitSwept(coordRoot, instanceId, adapter, sessionId, "stale", nowSec - ts)) {
+        if (!emitSwept(coordRoot, instanceId, adapter, sessionId, "stale", nowSec - lastActivity)) {
           continue;
         }
         unlinkSync(path);
         heartbeatsRemoved.push(f);
+        sweptInstanceIds.add(instanceId);
         continue;
       }
 
@@ -217,11 +249,20 @@ export function staleSweep(coordRoot: string): {
       for (const row of Object.values(view.instances)) {
         const rawId = row.instance_id.replace(/^inst_/, "");
         if (liveInstanceIds.has(rawId) || existsSync(join(d, `${rawId}.json`))) continue;
+        // Recorded above when its cache row was removed.
+        if (sweptInstanceIds.has(rawId)) continue;
         if (pendingStaleGenerations.has(row.generation_id as `gen_${string}`)) continue;
         const lastObservedMs = Date.parse(row.last_observed_at);
         if (!Number.isFinite(lastObservedMs)) continue;
         const lastObservedSec = Math.floor(lastObservedMs / 1000);
-        if (lastObservedSec >= cutoff) continue;
+        if (lastObservedSec >= cutoff) {
+          liveInstanceIds.add(rawId);
+          continue;
+        }
+        if (hasOpenWork(coordRoot, rawId, lastObservedMs, nowMs)) {
+          liveInstanceIds.add(rawId);
+          continue;
+        }
         const platform =
           row.runtime_attestation.adapter.state === "observed"
             ? row.runtime_attestation.adapter.value.id
@@ -272,6 +313,12 @@ export function staleSweep(coordRoot: string): {
   // memories unchanged for the retention window are removed.
   try {
     pruneSessionTitleMemory(coordRoot, nowSec);
+  } catch {
+    /* swallow */
+  }
+
+  try {
+    pruneOpenWork(coordRoot, liveInstanceIds, nowMs);
   } catch {
     /* swallow */
   }

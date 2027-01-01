@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { resolveMachineLabel } from "../../lib/machine.ts";
 import { readLiveCoordinationRows } from "../agents/state/live-coordination-view.ts";
+import { hasOpenWork } from "../agents/state/open-work.ts";
 import type { AgentActivity, TaskState } from "../agents/state/session-state.ts";
 import { buildPresenceCodecDigests, type PresenceCodecDigest } from "./codec-digest.ts";
 
@@ -31,6 +32,8 @@ export interface PresenceAgent {
   files_touched?: string[];
   started_at?: string;
   last_heartbeat?: string;
+  /** A turn or background command is still running, so silence is not absence. */
+  open_work?: true;
   /** Strict content-free activity evidence for remote Codec panels. */
   codec?: PresenceCodecDigest;
 }
@@ -54,7 +57,7 @@ export interface BuiltBlob {
  * Build this machine's presence blob from the authority-safe V3 projection.
  * Includes live sessions + subagents; excludes kind=transient stubs (they are
  * fold-artifacts of the local claim model, not sessions) and anything past the
- * freshness window.
+ * freshness window with no open work (state/open-work.ts).
  */
 export function buildPresenceBlob(coordRoot: string, now: Date = new Date()): BuiltBlob {
   const machine = resolveMachineLabel();
@@ -62,7 +65,10 @@ export function buildPresenceBlob(coordRoot: string, now: Date = new Date()): Bu
   const cutoffMs = now.getTime() - FRESHNESS_SECS * 1000;
 
   const live = readLiveCoordinationRows(coordRoot).filter(
-    (row) => row.kind !== "transient" && Date.parse(row.last_heartbeat) >= cutoffMs,
+    (row) =>
+      row.kind !== "transient" &&
+      (Date.parse(row.last_heartbeat) >= cutoffMs ||
+        hasOpenWork(coordRoot, row.instance_id, Date.parse(row.last_heartbeat), now.getTime())),
   );
   const codecDigests = buildPresenceCodecDigests(
     coordRoot,
@@ -82,6 +88,9 @@ export function buildPresenceBlob(coordRoot: string, now: Date = new Date()): Bu
       files_touched: row.files_touched.slice(0, MAX_FILES_PER_AGENT),
       started_at: strOr(row.started_at),
       last_heartbeat: row.last_heartbeat,
+      ...(hasOpenWork(coordRoot, row.instance_id, Date.parse(row.last_heartbeat), now.getTime())
+        ? { open_work: true as const }
+        : {}),
       codec: codecDigests.get(row.v3_instance_id),
     });
   }
@@ -109,6 +118,7 @@ export function buildPresenceBlob(coordRoot: string, now: Date = new Date()): Bu
     l: a.task_state,
     r: a.task_state_reason ?? null,
     f: [...(a.files_touched ?? [])].sort(),
+    o: a.open_work ?? null,
     c: codecBasis(a.codec),
   }));
   const basisHash = createHash("sha256").update(JSON.stringify(basis)).digest("hex").slice(0, 16);

@@ -1,0 +1,65 @@
+---
+title: "ADR 0313: Keep quiet sessions that still have work running"
+description: "ADR: hooks record when a turn is open or a background command is running, so Codec, the broadcast wall and the stale sweep no longer drop a session that is only quiet."
+sidebar:
+  order: 313
+---
+
+**Date:** 2026-12-31
+
+**Status:** Accepted.
+
+## Context
+
+Every view of live sessions judged them by the age of their last event: 5
+minutes on the local Codec, 10 minutes for the broadcast wall, the presence
+blob and the stale sweep. Two kinds of session produce no events while they are
+still in use:
+
+- a session that ended its turn to wait for a background command;
+- a session inside one long tool call.
+
+Both left the wall, lost their cache and process-map rows, and were ended by the
+sweep an hour later. With five sessions in use, Codec showed two.
+
+Two nearby faults made the wall less accurate:
+
+- The sweep read the age from the cache row. Only coordination commands rewrite
+  that row, so a session that worked for 10 minutes without one was swept while
+  its events were seconds old. Its card then lost its task line.
+- OpenCode evaluates a permission for every tool call and reports the answer.
+  Each evaluation was recorded as a wait for a person, so a session with
+  automatic approval showed "Needs input" while its tools ran.
+
+## Decision
+
+1. **Hooks keep one open-work record per session** in `.harnery/open-work/`. A
+   prompt or a tool request records an open turn. The end of a turn records
+   background work when the payload reports it (`background_tasks` in Claude
+   Code, `fullyIdle: false` in Antigravity) and removes the record otherwise.
+   The end of the session removes it.
+2. **A quiet session with a valid record counts as live** in Codec, the broadcast
+   wall, the presence blob and the stale sweep. A record is valid while its
+   process is alive and the session has been silent for less than 4 hours.
+3. **The sweep uses the later of the cache time and the ledger's last activity.**
+4. **An OpenCode permission that is already `allow` or `deny` is not recorded.**
+
+A record grants no claim authority and refreshes no heartbeat. Claim conflicts
+still use the age of the last activity.
+
+## Consequences
+
+- The 4-hour limit matters for adapters that run every session in one server
+  (Codex, OpenCode). There a live process does not prove that an interrupted
+  turn is still open, so such a card can stay for up to 4 hours.
+- A background command that never ends, such as a development server, keeps its
+  session on the wall under the same limits.
+- Codex and OpenCode do not report background work at the end of a turn, so
+  their sessions still leave the wall when they wait on it between turns.
+
+## Alternatives rejected
+
+- **A longer age limit.** It would bring back finished sessions, which the
+  current limits exist to hide.
+- **An event for the wait.** `wait.started` needs an open turn and means "needs
+  input" to its readers. A background wait is neither.

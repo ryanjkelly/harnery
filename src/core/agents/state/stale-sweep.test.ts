@@ -26,6 +26,8 @@ import {
 import { readLedgerV3 } from "../../events/v3/reader.ts";
 import { eventV3Paths } from "../../events/v3/writer.ts";
 import { readLiveCoordinationRows } from "./live-coordination-view.ts";
+import { readOpenWork } from "./open-work.ts";
+import { recordOpenWork } from "./open-work-writer.ts";
 import { staleSweep } from "./stale-sweep.ts";
 
 const roots: string[] = [];
@@ -211,12 +213,37 @@ describe("staleSweep V3 audit fallback", () => {
     expect(readLedgerV3(root)).toMatchObject({ complete: true, diagnostics: [] });
   });
 
+  test("keeps a working session whose cache timestamp fell behind its ledger activity", () => {
+    const root = fixtureRoot();
+    seedV3Session(root, "live", { adapter: "claude-code", sessionId: "live-session" });
+    const heartbeat = writeStaleHeartbeat(root, "live", "live-session", "claude-code");
+
+    expect(staleSweep(root).heartbeatsRemoved).toEqual([]);
+    expect(existsSync(heartbeat)).toBeTrue();
+    expect(sweepObservations(root)).toEqual([]);
+  });
+
+  test("keeps a quiet session with open work, and sweeps it once its process is gone", () => {
+    const root = fixtureRoot();
+    seedV3Session(root, "live", { adapter: "claude-code", sessionId: "live-session" });
+    const heartbeat = writeStaleHeartbeat(root, "live", "live-session", "claude-code");
+    recordOpenWork(root, "live", "background", process.pid);
+
+    expect(staleSweep(root, anHourFromNow()).heartbeatsRemoved).toEqual([]);
+    expect(existsSync(heartbeat)).toBeTrue();
+    expect(readOpenWork(root, "live")?.kind).toBe("background");
+
+    recordOpenWork(root, "live", "background", 2 ** 30);
+    expect(staleSweep(root, anHourFromNow()).heartbeatsRemoved).toEqual(["live.json"]);
+    expect(readOpenWork(root, "live")).toBeNull();
+  });
+
   test("records a provisional lifecycle observation for a joinable stale generation", () => {
     const root = fixtureRoot();
     seedV3Session(root, "live", { adapter: "claude-code", sessionId: "live-session" });
     const heartbeat = writeStaleHeartbeat(root, "live", "live-session", "claude-code");
 
-    expect(staleSweep(root).heartbeatsRemoved).toEqual(["live.json"]);
+    expect(staleSweep(root, anHourFromNow()).heartbeatsRemoved).toEqual(["live.json"]);
     expect(existsSync(heartbeat)).toBeFalse();
     const swept = readLedgerV3(root)
       .events.map(({ event }) => event)
@@ -236,14 +263,14 @@ describe("staleSweep V3 audit fallback", () => {
     const heartbeat = writeStaleHeartbeat(root, "held", "held-session", "claude-code");
     const rows = queueWaitingSubjectRowsV3(root, "claude-code", "held-session");
 
-    expect(staleSweep(root).heartbeatsRemoved).toEqual([]);
+    expect(staleSweep(root, anHourFromNow()).heartbeatsRemoved).toEqual([]);
     expect(existsSync(heartbeat)).toBeTrue();
     expect(sweepObservations(root)).toEqual([]);
     expect(readSweepDiagnostics(root)).toEqual([]);
     expect(readLedgerV3(root)).toMatchObject({ complete: true, diagnostics: [] });
 
     admitWaitingSubjectRowsV3(root, rows);
-    expect(staleSweep(root).heartbeatsRemoved).toEqual(["held.json"]);
+    expect(staleSweep(root, anHourFromNow()).heartbeatsRemoved).toEqual(["held.json"]);
     expect(existsSync(heartbeat)).toBeFalse();
     expect(sweepObservations(root)).toHaveLength(1);
     expect(readLedgerV3(root)).toMatchObject({ complete: true, diagnostics: [] });
@@ -332,6 +359,10 @@ describe("staleSweep V3 audit fallback", () => {
     ).toBeTrue();
   });
 });
+
+function anHourFromNow(): number {
+  return Date.now() + 3_600_000;
+}
 
 function sweepObservations(root: string) {
   return readLedgerV3(root)

@@ -21,6 +21,7 @@ import {
   readLiveCoordinationRow,
   readLiveCoordinationRows,
 } from "../agents/state/live-coordination-view.ts";
+import { readOpenWork } from "../agents/state/open-work.ts";
 import { canonicalJsonV3, sha256V3 } from "../events/v3/canonical.ts";
 import { adapterCapabilityProfileDigestV3 } from "../events/v3/capabilities.ts";
 import {
@@ -261,6 +262,53 @@ describe("agent-hook V3 hard cut", () => {
       ).status,
     ).toBe(0);
     expect(existsSync(probe)).toBeFalse();
+  });
+
+  test("tracks open work across a turn and its background command", () => {
+    const root = candidateRoot();
+    const owner = "open-work-owner";
+    const hook = (event: string, payload: Record<string, unknown> = {}) =>
+      expect(
+        run(
+          AGENT_HOOK,
+          [event, "--adapter", "claude-code"],
+          { session_id: owner, cwd: root, pid: process.pid, ...payload },
+          root,
+          { HARNERY_AGENT_COORD_BYPASS_STOP: "1" },
+        ).status,
+      ).toBe(0);
+    hook("session-start", { source: "startup" });
+    expect(readOpenWork(root, owner)).toBeNull();
+    hook("user-prompt-submit", { prompt: "go" });
+    expect(readOpenWork(root, owner)).toMatchObject({ kind: "turn", pid: process.pid });
+    hook("stop", { background_tasks: [{ id: "b1", type: "shell", status: "running" }] });
+    expect(readOpenWork(root, owner)?.kind).toBe("background");
+    hook("user-prompt-submit", { prompt: "finished" });
+    hook("stop", { background_tasks: [] });
+    expect(readOpenWork(root, owner)).toBeNull();
+  });
+
+  test("an OpenCode permission already decided is not a wait for a person", () => {
+    const root = candidateRoot("opencode");
+    const hook = (event: string, payload: Record<string, unknown>) =>
+      expect(
+        run(
+          AGENT_HOOK,
+          [event, "--adapter", "opencode"],
+          { session_id: "ses_permission", cwd: root, ...payload },
+          root,
+        ).status,
+      ).toBe(0);
+    const waits = () =>
+      readLedgerV3(root).events.filter(({ event }) => event.event_type === "wait.started").length;
+    const ask = (effect: string) => ({ tool_name: "Shell", tool_input: { resources: [], effect } });
+    hook("session-start", { source: "startup" });
+    hook("user-prompt-submit", { prompt: "go" });
+    hook("permission-request", ask("allow"));
+    hook("permission-request", ask("deny"));
+    expect(waits()).toBe(0);
+    hook("permission-request", ask("ask"));
+    expect(waits()).toBe(1);
   });
 
   test("claims and fingerprints the full input of a large write", () => {
@@ -2715,7 +2763,9 @@ describe("agent-hook V3 hard cut", () => {
   });
 });
 
-function candidateRoot(adapter: "claude-code" | "codex" | "cursor" = "claude-code"): string {
+function candidateRoot(
+  adapter: "claude-code" | "codex" | "cursor" | "opencode" = "claude-code",
+): string {
   const root = mkdtempSync(join(tmpdir(), "harn-hook-v3-route-"));
   roots.push(root);
   mkdirSync(join(root, ".harnery", "active"), { recursive: true });

@@ -13,6 +13,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { listSessionFinalizationRequestsV3 } from "../../src/core/agents/session-finalization-state-v3";
 import { readLiveCoordinationRows } from "../../src/core/agents/state/live-coordination-view";
+import { hasOpenWork } from "../../src/core/agents/state/open-work";
 import type { AgentActivity, TaskState } from "../../src/core/agents/state/session-state";
 import type { EventV3 } from "../../src/core/events/v3/contract";
 import { readEventV3ControlState } from "../../src/core/events/v3/control";
@@ -187,6 +188,14 @@ export interface ClaimRow {
 
 const STALE_AGE_SECONDS = 5 * 60;
 
+/** Recent events, or a quiet session whose turn or background command still runs. */
+function isActiveRow(row: Heartbeat): boolean {
+  return (
+    row.age_seconds < STALE_AGE_SECONDS ||
+    hasOpenWork(coordRoot(), row.instance_id, Date.parse(row.last_heartbeat))
+  );
+}
+
 function isV3CacheShape(v: unknown): v is Omit<Heartbeat, "age_seconds"> & {
   schema_version: 2;
   v3_instance_id: string;
@@ -289,8 +298,8 @@ export function readAgents(): AgentsSnapshot {
   }
   all.sort((a, b) => b.last_heartbeat.localeCompare(a.last_heartbeat));
 
-  const active = all.filter((h) => h.age_seconds < STALE_AGE_SECONDS);
-  const stale = all.filter((h) => h.age_seconds >= STALE_AGE_SECONDS);
+  const active = all.filter(isActiveRow);
+  const stale = all.filter((h) => !active.includes(h));
   const terminal = [...ledgerRecords.values()]
     .filter((record) => record.state === "terminal" && !represented.has(record.instance_id))
     .map(heartbeatFromLedgerRecord)
@@ -351,8 +360,8 @@ export function readCachedAgentsForCodec(): AgentsSnapshot {
       };
     })
     .sort((left, right) => right.last_heartbeat.localeCompare(left.last_heartbeat));
-  const active = all.filter((heartbeat) => heartbeat.age_seconds < STALE_AGE_SECONDS);
-  const stale = all.filter((heartbeat) => heartbeat.age_seconds >= STALE_AGE_SECONDS);
+  const active = all.filter(isActiveRow);
+  const stale = all.filter((heartbeat) => !active.includes(heartbeat));
   const claims: ClaimRow[] = [];
   for (const heartbeat of all) {
     for (const claimedPath of heartbeat.files_touched) {

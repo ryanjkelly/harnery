@@ -148,7 +148,10 @@ export function readRemotePresence(
       if (!instanceId) continue;
 
       const heartbeat = iso(raw.last_heartbeat, nowMs);
-      const agentFresh = heartbeat !== undefined && nowMs - Date.parse(heartbeat) < AGENT_FRESH_MS;
+      // A quiet agent the publisher still sees working is present, not stale.
+      const agentFresh =
+        heartbeat !== undefined &&
+        (raw.open_work === true || nowMs - Date.parse(heartbeat) < AGENT_FRESH_MS);
       const online = blobFresh && agentFresh;
 
       const activityRaw = raw.activity;

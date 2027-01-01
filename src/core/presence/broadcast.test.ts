@@ -113,6 +113,14 @@ test("frame contains only approved display fields and generation-scoped evidence
   expect(next.actions).toEqual([]);
 });
 
+test("a quiet agent stays on the wall only while it has open work", () => {
+  const quiet = { ...row("Quiet"), last_heartbeat: iso(-3_600_000) };
+  const names = (openWork?: ReadonlySet<string>) =>
+    projectBroadcastFrame(config, [quiet], [], {}, now, openWork).agents.map((a) => a.name);
+  expect(names()).toEqual([]);
+  expect(names(new Set([quiet.instance_id]))).toEqual(["Quiet"]);
+});
+
 test("roster stays bounded and opaque aliases rotate with credentials", () => {
   const rows = Array.from({ length: 99 }, (_, i) => row(`Member${i}`));
   const a = projectBroadcastFrame(config, rows, [], {}, now);

@@ -3,6 +3,7 @@ import {
   readLiveCoordinationRows,
   type V3HeartbeatMaterialization,
 } from "../agents/state/live-coordination-view.ts";
+import { hasOpenWork } from "../agents/state/open-work.ts";
 import { type PositionedEventV3, readLedgerV3 } from "../events/v3/reader.ts";
 import { readBroadcastTitle, validBroadcastTitle } from "./broadcast-title.ts";
 import type { PresenceCodecCategory } from "./codec-digest.ts";
@@ -67,18 +68,25 @@ export function readBroadcastFrame(root: string, config: BroadcastConfig): Broad
   const ledger = readLedgerV3(root);
   if (!ledger.complete) return null;
   const now = Date.now();
+  const openWork = new Set(
+    rows
+      .filter((row) => hasOpenWork(root, row.instance_id, Date.parse(row.last_heartbeat), now))
+      .map((row) => row.instance_id),
+  );
   const captions = Object.fromEntries(
     rows.map((row) => [row.instance_id, readBroadcastTitle(root, row.v3_instance_id, row.task)]),
   );
-  return projectBroadcastFrame(config, rows, ledger.events, captions, now);
+  return projectBroadcastFrame(config, rows, ledger.events, captions, now, openWork);
 }
 
+/** `openWork` holds instance ids that are quiet but still have work running. */
 export function projectBroadcastFrame(
   config: BroadcastConfig,
   rows: V3HeartbeatMaterialization[],
   events: readonly PositionedEventV3[],
   captions: Record<string, unknown>,
   now: number,
+  openWork: ReadonlySet<string> = new Set(),
 ): BroadcastFrame {
   const alias = (kind: string, key: string) =>
     createHmac("sha256", config.token)
@@ -89,7 +97,7 @@ export function projectBroadcastFrame(
     .filter(
       (row) =>
         row.kind !== "transient" &&
-        Date.parse(row.last_heartbeat) >= now - 600_000 &&
+        (Date.parse(row.last_heartbeat) >= now - 600_000 || openWork.has(row.instance_id)) &&
         Date.parse(row.last_heartbeat) <= now + 5_000,
     )
     .sort((a, b) => Date.parse(b.last_heartbeat) - Date.parse(a.last_heartbeat))

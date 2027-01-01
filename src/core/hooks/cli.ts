@@ -70,6 +70,8 @@ import {
   recordForkDetection,
   resolveName,
 } from "../agents/state/names.ts";
+import { backgroundWorkRunning } from "../agents/state/open-work.ts";
+import { clearOpenWork, recordOpenWork } from "../agents/state/open-work-writer.ts";
 import { writePidmapRow } from "../agents/state/pidmap.ts";
 import { remoteLiveNames } from "../agents/state/remote-live-names.ts";
 import {
@@ -912,6 +914,20 @@ async function main(): Promise<number> {
   }
 
   const payload = parsePayload(raw, adapter);
+  // OpenCode evaluates a permission for every tool call and reports the answer
+  // in `effect`. Only `ask` waits for a person; recording the others would show
+  // a session with automatic approval as needing input while its tools run.
+  if (adapter === "opencode" && eventName === "permission-request") {
+    const effect = (payload?.tool_input as { effect?: unknown } | undefined)?.effect;
+    if (effect === "allow" || effect === "deny") {
+      appendDebug(coordRoot, {
+        ...debugBase,
+        skipped: "opencode-permission-already-decided",
+        event_type: norm.event_type,
+      });
+      return 0;
+    }
+  }
   const bridge = behavior.bridgeFor(payload?.cwd);
   const owner = resolveOwner({
     payload: payload?.raw ?? null,
@@ -1041,6 +1057,7 @@ async function main(): Promise<number> {
     turnRitual,
   };
   recordSignal(run);
+  trackOpenWork(run);
   recordContextTelemetry(run);
 
   // Client-delegated workers (ADR 0268): a child's start or a parent's
@@ -1166,6 +1183,39 @@ async function main(): Promise<number> {
     await handlePostToolUseFailure(run);
 
   return 0;
+}
+
+/**
+ * Keep the session's open-work record current (state/open-work.ts), so a quiet
+ * session that still has a turn or a background command running stays visible.
+ * Opening on a tool request as well as on a prompt covers a turn that continues
+ * after a refused Stop. Subagents and workflow children are tracked by their
+ * parent, whose own turn or background task stays open while they run.
+ */
+function trackOpenWork(run: HookRun): void {
+  const { coordRoot, adapter, norm, payload, owner, topLevelSession } = run;
+  const type = norm.event_type;
+  try {
+    if (type === "session.ended") {
+      clearOpenWork(coordRoot, owner.instance_id);
+      return;
+    }
+    if (!topLevelSession) return;
+    const open =
+      type === "turn.started" || type === "tool.requested"
+        ? "turn"
+        : type === "turn.completed" && backgroundWorkRunning(adapter, payload?.raw)
+          ? "background"
+          : undefined;
+    if (open) {
+      const pid = payload?.pid ?? findAdapterAnchorPid(adapter);
+      if (pid) recordOpenWork(coordRoot, owner.instance_id, open, pid);
+    } else if (type === "turn.completed") {
+      clearOpenWork(coordRoot, owner.instance_id);
+    }
+  } catch (err) {
+    logError(coordRoot, err, { phase: "open-work" });
+  }
 }
 
 function recordSignal(run: HookRun): void {

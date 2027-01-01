@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { recordOpenWork } from "../../src/core/agents/state/open-work-writer.ts";
 import { initializeEventLedgerV3 } from "../../src/core/events/v3/bootstrap.ts";
 import { sha256V3 } from "../../src/core/events/v3/canonical.ts";
 import {
@@ -93,6 +94,29 @@ describe("V3 web coordination reader", () => {
     const agents = readAgents();
     expect(agents.active).toHaveLength(1);
     expect(agents.active[0]?.platform).toBe("codex");
+  });
+
+  test("Codec keeps a quiet session active while its background work runs", () => {
+    const root = freshRoot();
+    process.env.HARNERY_COORD_ROOT = root;
+    __resetCoordRootCache();
+    mkdirSync(join(root, ".harnery", "active"), { recursive: true });
+    writeFileSync(
+      join(root, ".harnery", "active", "quiet.json"),
+      JSON.stringify({
+        schema_version: 2,
+        instance_id: "quiet",
+        v3_instance_id: "inst_quiet",
+        v3_generation_id: "gen_quiet",
+        name: "Wren",
+        last_heartbeat: new Date(Date.now() - 3_600_000).toISOString(),
+        files_touched: [],
+      }),
+    );
+    expect(readCachedAgentsForCodec().active).toEqual([]);
+    recordOpenWork(root, "quiet", "background", process.pid);
+    expect(readCachedAgentsForCodec().active.map((agent) => agent.name)).toEqual(["Wren"]);
+    expect(readCachedAgentsForCodec().stale).toEqual([]);
   });
 
   test("Codec caches recover a history name instead of a blank or UUID heading", () => {
