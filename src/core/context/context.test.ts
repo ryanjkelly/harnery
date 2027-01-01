@@ -162,6 +162,33 @@ describe("continuity checkpoints", () => {
     expect(existsSync(first.path)).toBe(true);
   });
 
+  test("a new compaction id takes a fresh checkpoint, because the earlier compaction failed", () => {
+    const coordRoot = root();
+    const input = {
+      sessionId: "session-a",
+      instanceId: "owner-a",
+      adapter: "opencode" as const,
+      cwd: coordRoot,
+      reason: "pre_compact" as const,
+    };
+    const failed = checkpointContext(coordRoot, { ...input, compactionId: "msg-1" });
+    expect(checkpointContext(coordRoot, { ...input, compactionId: "msg-1" }).reused).toBe(true);
+    const next = checkpointContext(coordRoot, { ...input, compactionId: "msg-2" });
+    expect(next).toMatchObject({ reused: false, capsule: { generation: 2 } });
+    expect(next.capsule.capsule_id).not.toBe(failed.capsule.capsule_id);
+    // An adapter that reports no id keeps the plain retry rule.
+    expect(checkpointContext(coordRoot, input).reused).toBe(true);
+  });
+
+  test("an OpenCode turn total is never read as the size of its context", () => {
+    const options = { sessionId: "s", adapter: "opencode" as const };
+    const usage = { input_tokens: 90_000, output_tokens: 500 };
+    expect(extractContextSample({ usage }, options)).toBeNull();
+    expect(
+      extractContextSample({ usage, context_window: { used_tokens: 12_000 } }, options),
+    ).toMatchObject({ used_tokens: 12_000, window_tokens: undefined, used_percent: undefined });
+  });
+
   test("recovery advances phase and a later PreCompact creates a new generation", () => {
     const coordRoot = root();
     const first = checkpointContext(coordRoot, {

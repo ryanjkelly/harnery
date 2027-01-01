@@ -65,8 +65,32 @@ export interface AdapterBehavior {
   readonly promptMayPrecedeSessionStart: boolean;
   /** A prompt signal inside an open turn continues that turn instead of starting a new one. */
   readonly promptContinuesOpenTurn: boolean;
+  /**
+   * A live session with no producer state in the current epoch opens a derived
+   * generation on its first signal, so its authority returns without a manual
+   * re-anchor. Independent of `turnRecovery`, which also closes turns and spans.
+   */
+  readonly midFlightOnboarding: boolean;
+  /**
+   * Onboarding reads the session's newest archived state first. A session that
+   * ended in an earlier epoch stays ended, a child keeps its recorded parent,
+   * and a turn interrupted by the rotation keeps its native turn id.
+   */
+  readonly onboardingHonorsArchive: boolean;
+  /**
+   * `turn_id` names the turn only on prompt signals. On every other signal the
+   * adapter reports a message id there, so the producer's open turn decides.
+   */
+  readonly turnIdOnPromptOnly: boolean;
   /** Missed hook signals may be recovered into derived turns and spans. */
   readonly turnRecovery: boolean;
+
+  /**
+   * `post-compact` returns the recovery briefing and a receipt, and the adapter
+   * sends the receipt back with `context-recovered` once the model has the
+   * briefing. Off where a later session start or prompt delivers it.
+   */
+  readonly postCompactBriefing: boolean;
 
   // ── Runtime telemetry ───────────────────────────────────────────────────
   /** Turn telemetry comes only from the native payload; no runtime transcript read. */

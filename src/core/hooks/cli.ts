@@ -99,6 +99,7 @@ import {
   completeContextRecovery,
   extractContextSample,
   markContextCompactionCompleted,
+  type PreparedContextCheckpoint,
   type PreparedContextRecovery,
   prepareContextRecovery,
   readContextState,
@@ -113,6 +114,10 @@ import {
   resolveLiveEventLedgerRouteV3,
 } from "../events/v3/live-routing.ts";
 import type { TurnRitualEvidenceV3 } from "../events/v3/producers/hook-base.ts";
+import {
+  PROMPT_DELIVERED_HOOK_V3,
+  readHookProducerStateV3,
+} from "../events/v3/producers/recorder.ts";
 import { captureSpanClockV3 } from "../events/v3/span-state.ts";
 import { ensureHelperPlugin } from "../helper-plugin.ts";
 import { ensureRelayDaemon, fetchPresence, publishPresence } from "../presence/index.ts";
@@ -181,6 +186,7 @@ import {
 import { shellCommitTreeReason } from "./shell-commit-tree.ts";
 import { shellRmReason } from "./shell-rm.ts";
 import { shellWaiterReason } from "./shell-waiter.ts";
+import { checkStop, STOP_CHECK_EVENT } from "./stop-check.ts";
 import { isSubagentTool } from "./subagent-tool.ts";
 import type { RouteNoteEvent } from "./usage-route-note.ts";
 import { worktreeReason } from "./worktree-guard.ts";
@@ -811,6 +817,8 @@ async function main(): Promise<number> {
     }
   }
   const raw = await readStdin();
+  // Read-only: it answers before anything that records, plays or repairs.
+  if (eventName === STOP_CHECK_EVENT) return runStopCheck(adapter, raw);
   hookHealthState = beginHookHealth({
     started_at_ms: hookStartedAt,
     started_rss_bytes: hookStartedRss,
@@ -898,6 +906,9 @@ async function main(): Promise<number> {
   }
   if (eventName === SESSION_END_TAIL_EVENT) {
     return runSessionEndTailWorker(coordRoot, adapter, extra);
+  }
+  if (eventName === CONTEXT_RECOVERED_EVENT) {
+    return acknowledgeContextRecovery(coordRoot, adapter, raw);
   }
   const ledgerRoute = resolveLiveEventLedgerRouteV3(coordRoot);
 
@@ -1090,6 +1101,13 @@ async function main(): Promise<number> {
     turnRitual,
   };
   recordSignal(run);
+  // The prompt hook already gave this prompt its context and side effects when
+  // it was submitted. Its delivery only moves the turn boundary, and a delivery
+  // that opened no turn must not mark the session as working.
+  if (eventName === PROMPT_DELIVERED_HOOK_V3) {
+    if (run.v3Result?.state === "recorded") trackOpenWork(run);
+    return 0;
+  }
   trackOpenWork(run);
   recordContextTelemetry(run);
 
@@ -1175,6 +1193,8 @@ async function main(): Promise<number> {
   // Phase 8: UserPromptSubmit: render the dedup'd peer table and peer inbox
   // and emit the adapter-shaped systemMessage JSON. Adapter-agnostic since v0.5.0.
   if (norm.event_type === "turn.started") await handleTurnStarted(run);
+
+  if (norm.event_type === "context.compaction_completed") handlePostCompact(run);
 
   // turn.completed: telemetry, then the stop verdict. The
   // verdict + codex-replay previously lived in the per-adapter shell adapters;
@@ -1308,7 +1328,11 @@ function recordSignal(run: HookRun): void {
   const v3Result = recordLiveHookSignalV3({
     coordRoot,
     route: ledgerRoute,
-    eventName: antigravityToolFailed ? "post-tool-use-failure" : eventName,
+    eventName: antigravityToolFailed
+      ? "post-tool-use-failure"
+      : eventName === PROMPT_DELIVERED_HOOK_V3
+        ? "user-prompt-submit"
+        : eventName,
     payload,
     adapter,
     instanceId: owner.instance_id,
@@ -1336,7 +1360,16 @@ function recordSignal(run: HookRun): void {
     v3Result && "event" in v3Result && "generation_id" in v3Result.event.scope
       ? (v3Result.event.scope.generation_id as `gen_${string}`)
       : undefined;
-  if (v3Result?.state === "recorded" || v3Result?.state === "already_started") {
+  // The first signal after an epoch change can restore the session without
+  // recording an event of its own: a tool result whose request is in the old
+  // epoch has nothing to pair with. Its task and claims still have to move.
+  const restoredGenerationId =
+    v3Result?.state === "recorded" || v3Result?.state === "already_started"
+      ? { id: recordedGenerationId }
+      : v3Result?.state === "unpairable_tool" || v3Result?.state === "ignored"
+        ? currentProducerGeneration(coordRoot, adapter, sessionId)
+        : undefined;
+  if (restoredGenerationId) {
     try {
       restoreLiveCoordinationStateAfterEpochV3({
         coordRoot,
@@ -1344,7 +1377,7 @@ function recordSignal(run: HookRun): void {
         nativeSessionId: sessionId,
         adapter,
         prior: priorCoordination,
-        currentGenerationId: recordedGenerationId,
+        currentGenerationId: restoredGenerationId.id,
       });
     } catch (error) {
       logError(coordRoot, error, { phase: "epoch-coordination-restore" });
@@ -1437,6 +1470,20 @@ function recordSignal(run: HookRun): void {
   run.recordedGenerationId = recordedGenerationId;
 }
 
+/** The generation the producer holds for a session, or undefined when it holds none. */
+function currentProducerGeneration(
+  coordRoot: string,
+  adapter: Adapter,
+  nativeSessionId: string,
+): { id: `gen_${string}` } | undefined {
+  try {
+    const state = readHookProducerStateV3(coordRoot, adapter, nativeSessionId);
+    return state ? { id: state.generation_id as `gen_${string}` } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function recordContextTelemetry(run: HookRun): void {
   const { coordRoot, adapter, norm, payload, owner, sessionId } = run;
   // Context telemetry is opportunistic and truthful: only persist a sample
@@ -1472,6 +1519,7 @@ function recordContextTelemetry(run: HookRun): void {
         cwd: payload?.cwd ?? process.cwd(),
         reason: "pre_compact",
         model: payload?.model,
+        compactionId: stringField(payload?.raw.compaction_id),
       });
       void checkpoint;
     } catch (err) {
@@ -1873,6 +1921,110 @@ async function handleAgentCompleted(run: HookRun): Promise<void> {
   }
 }
 
+const CONTEXT_RECOVERED_EVENT = "context-recovered";
+
+/**
+ * Hand over the recovery briefing for the model call that follows a compaction.
+ * It is not complete yet: only the adapter knows when the model received it, so
+ * the receipt travels with the briefing and comes back as `context-recovered`.
+ * Until then the next prompt offers the briefing again.
+ */
+function handlePostCompact(run: HookRun): void {
+  const { coordRoot, behavior, payload, owner, sessionId, topLevelSession } = run;
+  if (!behavior.postCompactBriefing || !topLevelSession) return;
+  try {
+    const recovery = pendingContextRecovery(run);
+    if (!recovery) return;
+    process.stdout.write(
+      `${JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "PostCompact",
+          additionalContext: recovery.briefing,
+          contextRecovery: recovery.checkpoint,
+        },
+      })}\n`,
+    );
+  } catch (err) {
+    logError(coordRoot, err, {
+      phase: "context-recovery-post-compact",
+      instance_id: owner.instance_id,
+      session_id: sessionId,
+      cwd: payload?.cwd,
+    });
+  }
+}
+
+/** The briefing of a finished compaction that no model call has received yet. */
+function pendingContextRecovery(run: HookRun): PreparedContextRecovery | null {
+  const { coordRoot, payload, owner, sessionId } = run;
+  const state = readContextState(coordRoot, sessionId);
+  if (state?.phase !== "checkpointed" || state.compaction_completed_at === undefined) return null;
+  return prepareContextRecovery(coordRoot, {
+    instanceId: owner.instance_id,
+    sessionId,
+    cwd: payload?.cwd ?? process.cwd(),
+  });
+}
+
+/** Complete a recovery the adapter confirms. A foreign or older receipt changes nothing. */
+function acknowledgeContextRecovery(
+  coordRoot: string,
+  adapter: Adapter | null,
+  raw: string,
+): number {
+  const payload = adapter ? parsePayload(raw, adapter) : null;
+  const owner = resolveOwner({ payload: payload?.raw ?? null, coordRoot });
+  const sessionId = payload?.session_id;
+  const receipt = objectRecord(payload?.raw.context_recovery);
+  const instanceId = stringField(receipt?.instance_id);
+  const capsuleId = stringField(receipt?.capsule_id);
+  const receiptSession = stringField(receipt?.session_id);
+  const generation = numberField(receipt?.generation);
+  let completed = false;
+  if (owner && sessionId && receiptSession && instanceId && capsuleId && generation !== undefined) {
+    const checkpoint: PreparedContextCheckpoint = {
+      session_id: receiptSession,
+      instance_id: instanceId,
+      generation,
+      capsule_id: capsuleId,
+    };
+    try {
+      completed =
+        completeContextRecovery(coordRoot, {
+          sessionId,
+          instanceId: owner.instance_id,
+          checkpoint,
+        }) !== null;
+    } catch (err) {
+      logError(coordRoot, err, { phase: "context-recovery-receipt" });
+    }
+  }
+  appendDebug(coordRoot, {
+    ts: new Date().toISOString(),
+    event_name: CONTEXT_RECOVERED_EVENT,
+    adapter,
+    effect: "context-recovery-receipt",
+    completed,
+  });
+  return 0;
+}
+
+/** Print the Stop verdict for a turn that has not ended, and write nothing. */
+function runStopCheck(adapter: Adapter | null, raw: string): number {
+  if (!adapter || coordEnv("AGENT_COORD_OFF") === "1") return 0;
+  const coordRoot = resolveCoordRoot(process.cwd());
+  if (!coordRoot) return 0;
+  const result = checkStop({
+    coordRoot,
+    adapter,
+    payload: parsePayload(raw, adapter),
+    workflowChild: coordEnv("WORKFLOW_CHILD") === "1",
+    bypass: coordEnv("AGENT_COORD_BYPASS_STOP") === "1",
+  });
+  process.stdout.write(`${JSON.stringify(result)}\n`);
+  return 0;
+}
+
 async function handleTurnStarted(run: HookRun): Promise<void> {
   const {
     coordRoot,
@@ -1906,20 +2058,10 @@ async function handleTurnStarted(run: HookRun): Promise<void> {
     logError(coordRoot, err, { phase: "user-prompt-submit-presence" });
   }
   let recovery: PreparedContextRecovery | null = null;
-  const continuityState = readContextState(coordRoot, sessionId);
-  if (
-    continuityState?.phase === "checkpointed" &&
-    continuityState.compaction_completed_at !== undefined
-  ) {
-    try {
-      recovery = prepareContextRecovery(coordRoot, {
-        instanceId: owner.instance_id,
-        sessionId,
-        cwd: payload?.cwd ?? process.cwd(),
-      });
-    } catch (err) {
-      logError(coordRoot, err, { phase: "context-recovery-user-prompt" });
-    }
+  try {
+    recovery = pendingContextRecovery(run);
+  } catch (err) {
+    logError(coordRoot, err, { phase: "context-recovery-user-prompt" });
   }
   let hostPromptContext = "";
   const hostPromptEnabled = hostPromptContextConfig(coordRoot)?.enabled === true;

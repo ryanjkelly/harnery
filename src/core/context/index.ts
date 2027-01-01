@@ -57,6 +57,8 @@ export interface ContextContinuityState {
   updated_at: string;
   recovered_at?: string;
   compaction_completed_at?: string;
+  /** The adapter's id for the compaction the latest checkpoint was taken for. */
+  compaction_id?: string;
   degraded_reason?: string;
 }
 
@@ -99,6 +101,8 @@ export interface CheckpointContextInput {
   reason: CheckpointReason;
   model?: string;
   continuationNote?: string;
+  /** The adapter's id for the compaction about to run, when it reports one. */
+  compactionId?: string;
 }
 
 export interface CheckpointContextResult {
@@ -156,13 +160,16 @@ export function extractContextSample(
 
   const reportedUsed =
     number(context?.used_tokens) ?? number(context?.input_tokens) ?? number(payload.used_tokens);
-  const usageParts = usage
-    ? [
-        number(usage.input_tokens),
-        number(usage.cache_read_input_tokens),
-        number(usage.cache_creation_input_tokens),
-      ]
-    : [];
+  // OpenCode's `usage` is the sum over a whole turn, so it says nothing about
+  // how full the context is. Only its own `context_window` does.
+  const usageParts =
+    usage && options.adapter !== "opencode"
+      ? [
+          number(usage.input_tokens),
+          number(usage.cache_read_input_tokens),
+          number(usage.cache_creation_input_tokens),
+        ]
+      : [];
   const hasUsageParts = usageParts.some((part) => part !== undefined);
   const usedTokens =
     reportedUsed ??
@@ -227,7 +234,8 @@ export function recordContextSample(
 /**
  * Snapshot external work state. Repeated PreCompact events reuse the existing
  * checkpoint until a matching recovery completes; manual checkpoints always
- * create a new generation.
+ * create a new generation. A different compaction id is a new compaction, not
+ * a repeat: an earlier one that failed must not lend it an outdated checkpoint.
  */
 export function checkpointContext(
   coordRoot: string,
@@ -242,7 +250,9 @@ export function checkpointContext(
           ...newState({ sessionId: input.sessionId, instanceId: input.instanceId, now }),
           generation: previous?.generation ?? 0,
         };
-  if (input.reason === "pre_compact" && current.phase === "checkpointed") {
+  const sameCompaction =
+    input.compactionId === undefined || input.compactionId === current.compaction_id;
+  if (input.reason === "pre_compact" && current.phase === "checkpointed" && sameCompaction) {
     const existing = readLatestCapsule(coordRoot, input.sessionId);
     if (existing && capsuleMatchesState(current, existing, input) && current.latest_capsule) {
       return {
@@ -285,6 +295,7 @@ export function checkpointContext(
     updated_at: now,
     recovered_at: undefined,
     compaction_completed_at: undefined,
+    compaction_id: input.compactionId,
     degraded_reason: undefined,
   };
   writeState(coordRoot, next);

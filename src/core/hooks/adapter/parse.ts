@@ -496,6 +496,8 @@ export function normalizeEventName(
     case "session-end":
       return { event_type: "session.ended", intra_turn: false };
     case "user-prompt-submit":
+    // A prompt that waited in the adapter's inbox and has now reached the model.
+    case "prompt-delivered":
       return { event_type: "turn.started", intra_turn: false };
     case "stop":
       return { event_type: "turn.completed", intra_turn: false };

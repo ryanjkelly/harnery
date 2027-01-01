@@ -1016,7 +1016,7 @@ describe("event ledger V3 persistent hook recorder", () => {
       .filter((name) => name.startsWith("duplicate_turn_start_suppressed-"))
       .map((name) => readFileSync(join(diagnosticsDir, name), "utf8"));
     expect(diagnostics).toHaveLength(2);
-    expect(diagnostics.join("\n")).toContain("cursor_prompt_while_turn_open");
+    expect(diagnostics.join("\n")).toContain("prompt_while_turn_open");
     expect(diagnostics.join("\n")).not.toContain("private steering prompt");
     expect(readFileSync(eventV3Paths(root).active, "utf8")).not.toContain("private");
   }, 15_000);

@@ -17,6 +17,7 @@ import {
   type RuntimeTelemetryCapabilitiesV3,
 } from "../runtime-telemetry-capabilities.ts";
 import { exactToolInputFingerprintV3, extractTargetsV3 } from "../targets.ts";
+import { payloadTelemetryEvidenceV3 } from "../turn-telemetry.ts";
 
 export type HookSignalV3Base =
   | "session-start"
@@ -508,6 +509,13 @@ function inputContextMeasurement(payload: ParsedPayload, phase: "before" | "afte
     "window_tokens",
     "limit_tokens",
   ];
+  const window = plainRecord(payload.raw.context_window);
+  if (phase === "before" && window) {
+    return {
+      used: firstNumber(window, metadata, usedKeys),
+      limit: firstNumber(window, metadata, limitKeys),
+    };
+  }
   return {
     used: firstNumber(payload.raw, metadata, usedKeys),
     limit: firstNumber(payload.raw, metadata, limitKeys),
@@ -538,8 +546,7 @@ function contextMeasurement(
       measured_at: context.observed_at ?? context.recorded_at ?? new Date().toISOString(),
       method: `${context.adapter.replaceAll("-", "_")}_hook`,
     },
-    attestation: "native",
-    confidence: "exact",
+    ...payloadTelemetryEvidenceV3(context.adapter),
   } as const;
 }
 

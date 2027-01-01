@@ -108,14 +108,19 @@ describe("adapter behaviors", () => {
       expect(b.tracksExecutionMode).toBe(isCursor);
       expect(b.shellOperationDedup).toBe(isCursor);
       expect(b.promptMayPrecedeSessionStart).toBe(isCursor);
-      expect(b.promptContinuesOpenTurn).toBe(isCursor);
+      expect(b.promptContinuesOpenTurn).toBe(isCursor || id === "opencode");
       expect(b.runtimeContextTranscriptOptional).toBe(isCursor);
       expect(b.completedResponseEvent).toBe(isCursor ? "after-agent-response" : undefined);
       expect(b.runtimeContextRetry).toBe(id === "codex");
       expect(b.transcriptTuningRefresh).toBe(id === "claude-code");
       expect(b.nativeTelemetryOnly).toBe(id === "openclaw");
-      // Recovery stays off for OpenCode until onboarding is certified.
+      // Every adapter regains authority after a rotation. Full recovery, which
+      // also closes turns and spans, stays off for OpenCode.
+      expect(b.midFlightOnboarding).toBe(true);
       expect(b.turnRecovery).toBe(id !== "opencode");
+      expect(b.onboardingHonorsArchive).toBe(id === "opencode");
+      expect(b.turnIdOnPromptOnly).toBe(id === "opencode");
+      expect(b.postCompactBriefing).toBe(id === "opencode");
     }
   });
 

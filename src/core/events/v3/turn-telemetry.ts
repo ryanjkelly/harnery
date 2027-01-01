@@ -96,8 +96,7 @@ export function extractTurnTelemetryV3(
             ...(cacheWrite !== undefined ? { cache_write_tokens: cacheWrite } : {}),
             method: `${adapter.replaceAll("-", "_")}_hook`,
           },
-          attestation: "native",
-          confidence: "exact",
+          ...payloadTelemetryEvidenceV3(adapter),
         } as const)
       : missing(adapter, "model_usage", support.model_usage);
 
@@ -128,7 +127,8 @@ export function extractTurnTelemetryV3(
     number(payload.total_input_tokens) ??
     number(usage?.total_tokens) ??
     number(usage?.prompt_tokens) ??
-    (usage
+    // OpenCode's usage covers every model call of the turn, not the last one.
+    (usage && adapter !== "opencode"
       ? sumDefined([
           number(usage.input_tokens),
           number(usage.cache_read_input_tokens),
@@ -161,6 +161,17 @@ export function extractTurnTelemetryV3(
   return { usage: usageObservation, inference: inferenceObservation, context: contextMeasurement };
 }
 
+/**
+ * OpenCode reports tokens per model call and no context figure. Its plugin adds
+ * the calls up and takes the limit from the model catalog, so what arrives here
+ * is derived. Other adapters put their own measurement in the payload.
+ */
+export function payloadTelemetryEvidenceV3(adapter: EventAdapterIdV3) {
+  return adapter === "opencode"
+    ? ({ attestation: "derived", confidence: "high" } as const)
+    : ({ attestation: "native", confidence: "exact" } as const);
+}
+
 function contextObservation(
   adapter: EventAdapterIdV3,
   usedTokens: number | undefined,
@@ -179,8 +190,7 @@ function contextObservation(
         measured_at: observedAt,
         method: `${adapter.replaceAll("-", "_")}_hook`,
       },
-      attestation: "native",
-      confidence: "exact",
+      ...payloadTelemetryEvidenceV3(adapter),
     };
   }
 

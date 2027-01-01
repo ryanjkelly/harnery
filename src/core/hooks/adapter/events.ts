@@ -173,13 +173,14 @@ export const LEGACY_CODEX_EVENTS: HookEvent[] = [
  * OpenCode V2: delivered by the Harnery OpenCode plugin, which registers
  * in-process hooks and bridges each to `agent-hook <subcommand> --adapter
  * opencode`. There is no settings-file `hooks` map; `settingsKey` here is the
- * originating OpenCode plugin hook, kept for documentation. `post-compact` is
- * omitted because OpenCode post-compaction recovery is not yet certified. The
- * plugin source (`opencode-plugin/src/index.ts`) carries the same map.
+ * originating OpenCode plugin hook, kept for documentation. The plugin source
+ * (`opencode-plugin/src/index.ts`) carries the same map. It also calls
+ * `context-recovered` and `stop-check`, which are requests and not events.
  */
 export const OPENCODE_EVENTS: HookEvent[] = [
   { settingsKey: "event:session.created", subcommand: "session-start" },
   { settingsKey: "session.hook:prompt", subcommand: "user-prompt-submit" },
+  { settingsKey: "event:session.inbox.delivered", subcommand: "prompt-delivered" },
   { settingsKey: "tool.hook:execute.before", subcommand: "pre-tool-use" },
   { settingsKey: "tool.hook:execute.after", subcommand: "post-tool-use" },
   { settingsKey: "tool.hook:execute.after:error", subcommand: "post-tool-use-failure" },
@@ -190,6 +191,7 @@ export const OPENCODE_EVENTS: HookEvent[] = [
   { settingsKey: "event:session.execution.failed|interrupted", subcommand: "stop-failure" },
   { settingsKey: "event:session.deleted", subcommand: "session-end" },
   { settingsKey: "session.hook:compaction", subcommand: "pre-compact" },
+  { settingsKey: "event:session.compaction.ended", subcommand: "post-compact" },
 ];
 
 /**

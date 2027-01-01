@@ -386,6 +386,13 @@ type OpenHookControlStateV3 = Extract<
   { state: "candidate" } | { state: "active" }
 >;
 
+/**
+ * Hook name of a prompt the adapter reports as handed to the model. It opens
+ * the turn of a prompt that waited behind another one, and never reopens a
+ * turn that already ended.
+ */
+export const PROMPT_DELIVERED_HOOK_V3 = "prompt-delivered" as const;
+
 const STATE_LEASE_RETRY_ATTEMPTS = 8;
 const STATE_LEASE_RETRY_DELAY_MS = 25;
 
@@ -812,6 +819,11 @@ function processHookSignalLocked(
     ...input,
     writerOptions: { ...input.writerOptions, expectedGenesisId: genesisId },
   };
+  if (behavior.turnIdOnPromptOnly && input.signal !== "user-prompt-submit") {
+    // The adapter reports a message id here, which names no turn. Left in, it
+    // would file the event under a turn that never started.
+    input = { ...input, payload: withoutNativeTurnId(input.payload) };
+  }
   try {
     let state = existsSync(path) ? readProducerState(path) : undefined;
     if (state && state.epoch_genesis_id !== genesisId) {
@@ -945,11 +957,21 @@ function processHookSignalLocked(
       // from the observer instance (that would split the real session).
       const nativeSessionIdentity =
         input.payload.session_id ?? input.payload.conversation_id ?? input.payload.agent_id;
+      const archived =
+        !state && behavior.onboardingHonorsArchive
+          ? archivedStateForOnboarding(input, sessionHash)
+          : undefined;
+      const parentSessionId = parentHash
+        ? (`sid_${parentHash.slice(4)}` as const)
+        : archived?.parent_session_id;
       const onboardable =
         !state &&
-        behavior.turnRecovery &&
+        behavior.midFlightOnboarding &&
         input.signal !== "session-end" &&
-        nativeSessionIdentity !== undefined;
+        nativeSessionIdentity !== undefined &&
+        !archived?.terminal &&
+        (!behavior.onboardingHonorsArchive ||
+          signalBelongsToSession(input, nativeSessionIdentity, parentSessionId));
       if (!onboardable) {
         writeProducerDiagnosticV3(input.coordRoot, "missing_session_start", {
           adapter: input.adapter,
@@ -966,7 +988,7 @@ function processHookSignalLocked(
         epochId,
         boundaryEventId as `evt_${string}`,
         genesisId,
-        parentHash ? `sid_${parentHash.slice(4)}` : undefined,
+        parentSessionId,
       );
       const cursorPromptBootstrap = isCursorPromptBootstrap(input);
       const onboarding = buildMidFlightSessionStart(input, state, rootId, cursorPromptBootstrap);
@@ -978,7 +1000,19 @@ function processHookSignalLocked(
       const onboardingInput = withEagerDrain(input);
       commitEventLocked(onboardingInput, state, path, onboarding);
       if (midFlightSignalImpliesOpenTurn(input.signal)) {
-        commitMidFlightTurnStart(onboardingInput, state, path, rootId);
+        // The turn that was open at the boundary is the one still running.
+        const interruptedTurnId = archived?.current_native_turn_id;
+        commitMidFlightTurnStart(
+          interruptedTurnId && !input.payload.turn_id
+            ? {
+                ...onboardingInput,
+                payload: { ...onboardingInput.payload, turn_id: interruptedTurnId },
+              }
+            : onboardingInput,
+          state,
+          path,
+          rootId,
+        );
       }
       if (!cursorPromptBootstrap) {
         writeProducerDiagnosticV3(input.coordRoot, "mid_flight_onboarding", {
@@ -1005,7 +1039,7 @@ function processHookSignalLocked(
           input.payload.turn_id,
         ).replace(/^hid_/, "tid_") as `tid_${string}`)
       : undefined;
-    const cursorPromptWithinOpenTurn =
+    const promptWithinOpenTurn =
       behavior.promptContinuesOpenTurn &&
       input.signal === "user-prompt-submit" &&
       state.current_turn_id !== undefined &&
@@ -1013,7 +1047,7 @@ function processHookSignalLocked(
     const startsDifferentNativeTurn =
       recoveryEnabled &&
       input.signal === "user-prompt-submit" &&
-      !cursorPromptWithinOpenTurn &&
+      !promptWithinOpenTurn &&
       nativeTid !== undefined &&
       state.current_turn_id !== undefined &&
       state.current_turn_id !== nativeTid &&
@@ -1096,11 +1130,18 @@ function processHookSignalLocked(
       staleClosedTurnTool || replacedRecovery
         ? { ...input, payload: withoutNativeTurnId(input.payload) }
         : input;
+    if (
+      input.signal === "user-prompt-submit" &&
+      input.hook_name === PROMPT_DELIVERED_HOOK_V3 &&
+      !state.current_turn_id &&
+      (nativeTid === undefined || state.closed_turn_ids.includes(nativeTid))
+    ) {
+      return { state: "ignored" };
+    }
     const duplicateOpenTurnStart =
       input.signal === "user-prompt-submit" &&
       state.current_turn_span !== undefined &&
-      (cursorPromptWithinOpenTurn ||
-        (nativeTid !== undefined && state.current_turn_id === nativeTid));
+      (promptWithinOpenTurn || (nativeTid !== undefined && state.current_turn_id === nativeTid));
 
     recordTurnHarnessTiming(state, input, !duplicateOpenTurnStart);
     reconcilePendingRuntimeContexts(input, state, path, rootId, fingerprintContext, {
@@ -1148,9 +1189,7 @@ function processHookSignalLocked(
       writeProducerDiagnosticV3(input.coordRoot, "duplicate_turn_start_suppressed", {
         adapter: input.adapter,
         signal: input.signal,
-        reason: cursorPromptWithinOpenTurn
-          ? "cursor_prompt_while_turn_open"
-          : "native_turn_already_open",
+        reason: promptWithinOpenTurn ? "prompt_while_turn_open" : "native_turn_already_open",
         instance_id: input.instance_id,
         session_hash: sessionHash,
         generation_id: state.generation_id,
@@ -1888,7 +1927,33 @@ function nativeParentSession(input: RecordHookSignalV3Input): string | undefined
   // Live routing moves the parent ID out of session_id for child-owned hooks.
   const parent =
     input.payload.parent_session_id ?? input.payload.session_id ?? input.payload.conversation_id;
-  return parent !== child ? parent : undefined;
+  if (parent !== child) return parent;
+  // An adapter whose child hooks carry the child's own session id names the
+  // parent separately, and routing replaced that field with the child's id.
+  const named = input.payload.raw.parent_session_id;
+  return typeof named === "string" && named.length > 0 && named !== child ? named : undefined;
+}
+
+/**
+ * False for a signal that would onboard the wrong session: a child's start or
+ * stop reported on its parent, or a child whose parent is unknown. Recording
+ * the latter would turn the child into a separate top-level agent.
+ */
+function signalBelongsToSession(
+  input: RecordHookSignalV3Input,
+  nativeSession: string,
+  parentSessionId: string | undefined,
+): boolean {
+  if (input.signal === "sub-agent-start" || input.signal === "sub-agent-stop") {
+    const child = input.payload.subagent_id ?? input.payload.agent_id;
+    return (
+      child !== undefined &&
+      child !== nativeSession &&
+      input.instance_id === asLiveInstanceId(nativeSession)
+    );
+  }
+  const child = input.payload.subagent_id ?? input.payload.agent_id;
+  return child === undefined || parentSessionId !== undefined;
 }
 
 function openDelegationForChild(
@@ -2523,8 +2588,12 @@ function commitContextObservation(
           .filter(Boolean)
           .join("."),
       ),
-      attestation: contextProvenance?.attestation ?? "native",
-      confidence: contextProvenance?.confidence ?? "exact",
+      attestation:
+        contextProvenance?.attestation ??
+        (measurement.state === "observed" ? measurement.attestation : "native"),
+      confidence:
+        contextProvenance?.confidence ??
+        (measurement.state === "observed" ? measurement.confidence : "exact"),
       ...(contextProvenance?.source_witness
         ? {
             source_record_id: normalizeNativeIdV3(
@@ -4283,10 +4352,43 @@ function reanchorSessionLocked(
 }
 
 /**
- * Newest closed-epoch state of a session, unless that session had ended there.
- * Archive names start with a fixed-width UTC stamp, so names sort by age.
+ * What the archive knows about a session about to be onboarded. An unreadable
+ * record must not strand a live session, so it counts as no record and leaves
+ * a diagnostic.
  */
+function archivedStateForOnboarding(
+  input: RecordHookSignalV3Input,
+  sessionHash: `hid_${string}`,
+): HookProducerStateV3 | undefined {
+  try {
+    return newestArchivedProducerState(input.coordRoot, input.adapter, sessionHash);
+  } catch (error) {
+    writeProducerDiagnosticV3(input.coordRoot, "archived_producer_state_unreadable", {
+      adapter: input.adapter,
+      instance_id: input.instance_id,
+      signal: input.signal,
+      session_hash: sessionHash,
+      error: String(error),
+    });
+    return undefined;
+  }
+}
+
+/** Newest closed-epoch state of a session, unless that session had ended there. */
 function openArchivedProducerState(
+  coordRoot: string,
+  adapter: EventAdapterIdV3,
+  sessionHash: `hid_${string}`,
+): HookProducerStateV3 | undefined {
+  const state = newestArchivedProducerState(coordRoot, adapter, sessionHash);
+  return !state || state.terminal || !state.started_event_id ? undefined : state;
+}
+
+/**
+ * Newest closed-epoch state of a session, ended or not. Archive names start
+ * with a fixed-width UTC stamp, so names sort by age.
+ */
+function newestArchivedProducerState(
   coordRoot: string,
   adapter: EventAdapterIdV3,
   sessionHash: `hid_${string}`,
@@ -4297,8 +4399,7 @@ function openArchivedProducerState(
     if (!epoch.startsWith("epoch-")) continue;
     const path = join(archives, epoch, "private-producers", adapter, `${sessionHash}.json`);
     if (!existsSync(path)) continue;
-    const state = readProducerState(path);
-    return state.terminal || !state.started_event_id ? undefined : state;
+    return readProducerState(path);
   }
   return undefined;
 }
