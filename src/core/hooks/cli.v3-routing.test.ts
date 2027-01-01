@@ -1682,7 +1682,7 @@ describe("agent-hook V3 hard cut", () => {
     expect(readLiveCoordinationRow(root, instanceId)?.session_name_seen_for).toBeUndefined();
   });
 
-  test("Codex SessionEnd records the end, then a detached worker clears the pid map", async () => {
+  test("Codex SessionEnd queues the end; a detached worker records it and clears the pid map", async () => {
     const root = candidateRoot("codex");
     const owner = "codex-session-end-owner";
     const runHook = (event: string, payload: Record<string, unknown>) =>
@@ -1707,11 +1707,26 @@ describe("agent-hook V3 hard cut", () => {
       runHook("session-end", { session_id: owner, thread_id: owner, cwd: root, reason: "exit" })
         .status,
     ).toBe(0);
-    expect(
-      readLedgerV3(root).events.some(({ event }) => event.event_type === "session.ended"),
-    ).toBeTrue();
     await waitFor(() => !existsSync(row), 15_000);
     expect(existsSync(row)).toBeFalse();
+    expect(
+      readLedgerV3(root).events.filter(({ event }) => event.event_type === "session.ended"),
+    ).toHaveLength(1);
+    expect(readLiveCoordinationRow(root, instanceId)).toBeNull();
+
+    // Codex kills this hook after three seconds, so the recording itself, with
+    // its many disk flushes, must belong to the worker.
+    const states = () =>
+      Object.fromEntries(
+        readFileSync(join(root, ".harnery", "logs", "agent-hook-debug", "active.jsonl"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+          .filter((record) => record.event === "agent_hook.completed")
+          .map((record) => [record.fields.hook_name, record.fields.v3_state]),
+      );
+    await waitFor(() => "session-end-tail" in states());
+    expect(states()).toMatchObject({ "session-end": "spooled", "session-end-tail": "drained" });
   });
 
   test("Codex preserves ordered display and stays silent when its transcript is unavailable", () => {

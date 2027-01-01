@@ -116,6 +116,7 @@ import {
 } from "../events/v3/live-routing.ts";
 import type { TurnRitualEvidenceV3 } from "../events/v3/producers/hook-base.ts";
 import {
+  drainHookSessionIntakeV3,
   PROMPT_DELIVERED_HOOK_V3,
   readHookProducerStateV3,
 } from "../events/v3/producers/recorder.ts";
@@ -912,7 +913,9 @@ async function main(): Promise<number> {
   if (eventName === CONTEXT_RECOVERED_EVENT) {
     return acknowledgeContextRecovery(coordRoot, adapter, raw);
   }
-  const ledgerRoute = resolveLiveEventLedgerRouteV3(coordRoot);
+  const ledgerRoute = resolveLiveEventLedgerRouteV3(coordRoot, {
+    rotate: !(adapter && eventName === "session-end" && sessionEndDetaches(adapter)),
+  });
   if (ledgerRoute.state === "v3") noteLedgerBuild(coordRoot);
 
   // Always log a breadcrumb, useful when an event_type maps to null or owner
@@ -1359,6 +1362,9 @@ function recordSignal(run: HookRun): void {
     ...(stopRemediation ? { stop_remediation: true } : {}),
     ...(turnRitual ? { turn_ritual: turnRitual } : {}),
     ...(deferV3Drain ? { defer_drain: true } : {}),
+    ...(norm.event_type === "session.ended" && sessionEndDetaches(adapter)
+      ? { queue_only: true }
+      : {}),
   });
   observeHookDebug(hookHealthState, {
     ...(v3Result ? { event_v3_state: v3Result.state } : {}),
@@ -1736,38 +1742,52 @@ async function handleSessionStarted(run: HookRun): Promise<void> {
 }
 
 function handleSessionEnded(run: HookRun): void {
-  const { coordRoot, adapter, behavior, owner, sessionId } = run;
+  const { coordRoot, adapter, behavior, owner, sessionId, v3Result } = run;
+  // An adapter that clamps SessionEnd to a few seconds (Codex: 3) kills the
+  // hook when it runs long. Recording the end takes dozens of disk flushes, so
+  // a slow disk alone can use up the time. There the signal is only queued, and
+  // a detached worker records it and cleans up. A queued signal outlives the
+  // worker too: the next session start records it.
+  const queue = v3Result?.state === "spooled" ? v3Result.session_hash : undefined;
+  const detached =
+    sessionEndDetaches(adapter) &&
+    scheduleSessionEndTail(coordRoot, adapter, owner.instance_id, queue);
   clearStopCapExhaustion(coordRoot, sessionId);
   scheduleBrowserSweep(coordRoot, adapter, owner.instance_id);
-  // The authoritative session.ended event is already recorded. An adapter
-  // that clamps SessionEnd to a few seconds (Codex: 3) kills the hook when
-  // this tail runs long under load, as on 2026-11-26 when eleven Codex
-  // sessions ended within 30 seconds; hand the tail to a detached worker.
-  if (
-    sessionEndTailDetaches(adapter) &&
-    scheduleSessionEndTail(coordRoot, adapter, owner.instance_id)
-  ) {
-    return;
-  }
+  if (detached) return;
+  if (queue) recordQueuedSessionEnd(coordRoot, adapter, queue);
   runSessionEndTail(coordRoot, behavior, owner.instance_id);
 }
 
-/** A SessionEnd budget at or below this many seconds moves the post-record tail out of the hook. */
+/** A SessionEnd budget at or below this many seconds moves recording and cleanup out of the hook. */
 const SESSION_END_DETACH_BUDGET_SEC = 5;
 const SESSION_END_TAIL_EVENT = "session-end-tail";
 
-function sessionEndTailDetaches(adapter: Adapter): boolean {
+function sessionEndDetaches(adapter: Adapter): boolean {
   const timeout = hookTimeoutFor(ADAPTER_SPECS[adapter], "session-end");
   return timeout !== undefined && timeout <= SESSION_END_DETACH_BUDGET_SEC;
 }
 
-function scheduleSessionEndTail(coordRoot: string, adapter: Adapter, instanceId: string): boolean {
+function scheduleSessionEndTail(
+  coordRoot: string,
+  adapter: Adapter,
+  instanceId: string,
+  queue: `hid_${string}` | undefined,
+): boolean {
   const modulePath = process.argv[1];
   if (!modulePath) return false;
   try {
     const child = spawn(
       process.execPath,
-      [modulePath, SESSION_END_TAIL_EVENT, "--adapter", adapter, "--instance-id", instanceId],
+      [
+        modulePath,
+        SESSION_END_TAIL_EVENT,
+        "--adapter",
+        adapter,
+        "--instance-id",
+        instanceId,
+        ...(queue ? ["--session-queue", queue] : []),
+      ],
       {
         cwd: coordRoot,
         detached: true,
@@ -1791,8 +1811,23 @@ function runSessionEndTailWorker(
 ): number {
   const instanceId = extraArg(extra, "--instance-id");
   if (!adapter || !instanceId) return 0;
+  const queue = extraArg(extra, "--session-queue");
+  if (queue && /^hid_[a-f0-9]{64}$/.test(queue)) {
+    recordQueuedSessionEnd(coordRoot, adapter, queue as `hid_${string}`);
+  }
   runSessionEndTail(coordRoot, adapterBehavior(adapter), instanceId);
   return 0;
+}
+
+function recordQueuedSessionEnd(coordRoot: string, adapter: Adapter, queue: `hid_${string}`): void {
+  try {
+    // The hook skipped this: it repairs or rotates the epoch when one is due.
+    if (resolveLiveEventLedgerRouteV3(coordRoot).state !== "v3") return;
+    const drained = drainHookSessionIntakeV3({ coordRoot, adapter, session_hash: queue });
+    observeHookDebug(hookHealthState, { event_v3_state: drained ? "drained" : "spooled" });
+  } catch (err) {
+    logError(coordRoot, err, { phase: "session-end-record" });
+  }
 }
 
 function runSessionEndTail(coordRoot: string, behavior: AdapterBehavior, instanceId: string): void {

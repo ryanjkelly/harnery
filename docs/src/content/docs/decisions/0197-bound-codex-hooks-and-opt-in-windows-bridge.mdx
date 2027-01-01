@@ -95,6 +95,14 @@ timeouts too, and each holds the process start token where one can be read
 without starting a process, so a reused PID no longer hides a killed run. Bridge
 faults are recorded by the bridge itself, outside Harnery.
 
+**`session-end` only queues.** Amended 2027-01-01. Codex will not allow more than
+3 seconds, and recording the end of a session flushed the disk 50 to 70 times
+before the hook handed its cleanup to a detached process. At 50 ms a flush that
+alone passes the limit. The hook now appends the signal to the durable intake
+queue and starts the process, which records the end and cleans up. It also leaves
+an oversized ledger for that process to rotate. Any adapter whose `session-end`
+timeout is 5 seconds or less works this way.
+
 ## Result and gotchas
 
 Fixture runs through Codex's bundled PowerShell 7.6.5, launched the way Codex

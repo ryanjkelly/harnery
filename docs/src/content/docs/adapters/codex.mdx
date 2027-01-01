@@ -41,6 +41,8 @@ Start a fresh task after approval so `SessionStart` fires cleanly. Harnery never
 | `Stop` | `stop` | 20s |
 | `SessionEnd` | `session-end` | 3s |
 
+Codex allows `SessionEnd` no more than 3 seconds. The hook only saves the signal, and a separate process then records the end of the session and cleans up. If that process is lost, the next session start records it.
+
 Without an explicit `timeout`, Codex waits up to 600 seconds for a stalled hook and then fails open. `harn doctor` flags missing or modified timeouts as stale and reports any Codex hook runs from the last 24 hours that started without finishing.
 
 ## Instructions and skills
