@@ -1,6 +1,7 @@
 import type { Adapter } from "../../adapter.ts";
 import type { ParsedPayload } from "../../hooks/adapter/parse.ts";
 import {
+  readSettledEventV3ControlStateV3,
   refreshIncompatibleEventLedgerV3,
   repairStrandedEventLedgerV3Candidate,
   rotateOversizedEventLedgerV3,
@@ -109,7 +110,8 @@ function refreshForThisRuntime(
  * other invalid state closes the writer gate.
  */
 export function resolveLiveEventLedgerRouteV3(coordRoot: string): LiveEventLedgerRouteV3 {
-  let control = readEventV3ControlState(coordRoot);
+  // A half-replaced epoch is not a fault while another process is replacing it.
+  let control = readSettledEventV3ControlStateV3(coordRoot, CUTOVER_WAIT_MS);
   if (control.state === "closed") return { state: "blocked", reason: "v3_not_initialized" };
   if (control.state === "repairable") control = repairEventV3ControlPair(coordRoot);
   // Only an epoch whose genesis precedes a breaking schema change, or whose

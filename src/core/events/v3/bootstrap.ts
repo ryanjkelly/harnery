@@ -19,7 +19,8 @@ import { fileURLToPath } from "node:url";
 import { processMayBeAlive } from "../../../lib/process-alive.ts";
 import { fsyncParentDirectory } from "../../storage/durable-record.ts";
 import { stateDirMode, stateFileMode } from "../../storage/modes.ts";
-import { acquireNoClobberLease } from "../../storage/no-clobber-lease.ts";
+import { acquireNoClobberLease, readOwner } from "../../storage/no-clobber-lease.ts";
+import { currentThreadId } from "../../storage/thread-identity.ts";
 import { eventV3ArchivesRoot } from "./archive-retention.ts";
 import { canonicalJsonV3, sha256V3 } from "./canonical.ts";
 import {
@@ -35,6 +36,8 @@ import {
   EVENT_V3_GENESIS_MANIFEST,
   type EventV3ControlState,
   eventV3ControlSchemaRefreshableV3,
+  eventV3EpochNewerThanRuntimeV3,
+  liveGenesisIdV3,
   readEventV3ControlState,
 } from "./control.ts";
 import { repairEventV3ControlPair } from "./control-writer.ts";
@@ -266,6 +269,59 @@ export function refreshIncompatibleEventLedgerV3(
       control: initialized.control,
     };
   });
+}
+
+const SETTLE_POLL_MS = 25;
+
+/**
+ * Read the control state, waiting up to `waitMs` while another live holder of
+ * the bootstrap lease replaces the epoch. The files move one at a time, so a
+ * read that overlaps them can find no epoch, half of one, or the activation of
+ * the old epoch beside the ledger of the new one. The same state with nobody
+ * replacing it is a real fault and is returned as it is.
+ */
+export function readSettledEventV3ControlStateV3(
+  coordRoot: string,
+  waitMs: number,
+): EventV3ControlState {
+  const root = resolve(coordRoot);
+  let control = readEventV3ControlState(root);
+  const deadline = Date.now() + waitMs;
+  while (mayBeHalfReplaced(control)) {
+    // A replacement that overlaps the read holds the lease at one end of it,
+    // or has finished in between and left another genesis.
+    const genesisId = liveGenesisIdV3(root);
+    const replacing = bootstrapLeaseHeldElsewhere(root);
+    control = readEventV3ControlState(root);
+    if (!replacing && !bootstrapLeaseHeldElsewhere(root) && liveGenesisIdV3(root) === genesisId) {
+      return control;
+    }
+    if (Date.now() >= deadline) return control;
+    if (mayBeHalfReplaced(control)) Atomics.wait(bootstrapSleepCell, 0, 0, SETTLE_POLL_MS);
+  }
+  return control;
+}
+
+/** False for a state that no moment of a replacement can look like, or that a refresh handles. */
+function mayBeHalfReplaced(control: EventV3ControlState): boolean {
+  if (control.state === "active") return false;
+  if (control.state === "candidate") return strandedBootstrapCandidate(control);
+  return !eventV3ControlSchemaRefreshableV3(control) && !eventV3EpochNewerThanRuntimeV3(control);
+}
+
+/** Whether a live holder other than this thread, which cannot wait for itself, has the lease. */
+function bootstrapLeaseHeldElsewhere(root: string): boolean {
+  try {
+    const { owner } = readOwner(join(eventV3PrivateLeasePathsV3(root).bootstrap, "current"));
+    if (owner.host !== hostname()) return Date.parse(owner.expires_at) > Date.now();
+    if (owner.pid === process.pid) return (owner.thread_id ?? 0) !== currentThreadId;
+    return processMayBeAlive(owner.pid);
+  } catch (error) {
+    // No lease, or an unreadable record. Windows refuses a read while the
+    // holder removes the record, which means a holder was there.
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "EPERM" || code === "EACCES" || code === "EBUSY";
+  }
 }
 
 export interface RepairStrandedEventLedgerV3CandidateResult {

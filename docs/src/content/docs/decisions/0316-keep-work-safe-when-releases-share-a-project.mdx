@@ -60,6 +60,10 @@ continues a session that has one.
 
 **A signal waits for the replacement.** A process that finds the replacement
 running waits up to three seconds and continues as soon as the new epoch serves.
+The files move one at a time, so a process can also find no epoch, or half of
+one. It waits then too, but only while another live process holds the
+replacement lease. Without such a holder the ledger is damaged and is refused at
+once.
 
 **Each build notes that it is writing.** Hooks and coordination commands write a
 small file per build under `.harnery/private/ledger-builds/`, at most once a
