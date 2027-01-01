@@ -38,11 +38,13 @@ Two nearby faults made the wall less accurate:
    background work when the payload reports it (`background_tasks` in Claude
    Code, `fullyIdle: false` in Antigravity) and removes the record otherwise.
    The end of the session removes it.
-2. **A quiet session with a valid record counts as live** in Codec, the broadcast
+2. **A delegated session names its parent in its record.** While the helper
+   works, it vouches for a parent that ended its turn to wait for it.
+3. **A quiet session with a valid record counts as live** in Codec, the broadcast
    wall, the presence blob and the stale sweep. A record is valid while its
    process is alive and the session has been silent for less than 4 hours.
-3. **The sweep uses the later of the cache time and the ledger's last activity.**
-4. **An OpenCode permission that is already `allow` or `deny` is not recorded.**
+4. **The sweep uses the later of the cache time and the ledger's last activity.**
+5. **An OpenCode permission that is already `allow` or `deny` is not recorded.**
 
 A record grants no claim authority and refreshes no heartbeat. Claim conflicts
 still use the age of the last activity.
@@ -54,8 +56,9 @@ still use the age of the last activity.
   turn is still open, so such a card can stay for up to 4 hours.
 - A background command that never ends, such as a development server, keeps its
   session on the wall under the same limits.
-- Codex and OpenCode do not report background work at the end of a turn, so
-  their sessions still leave the wall when they wait on it between turns.
+- Codex and OpenCode do not report background commands at the end of a turn, so
+  their sessions still leave the wall when they wait on one between turns. A
+  wait for a delegated session is covered.
 
 ## Alternatives rejected
 

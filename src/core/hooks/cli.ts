@@ -71,7 +71,11 @@ import {
   resolveName,
 } from "../agents/state/names.ts";
 import { backgroundWorkRunning } from "../agents/state/open-work.ts";
-import { clearOpenWork, recordOpenWork } from "../agents/state/open-work-writer.ts";
+import {
+  clearOpenWork,
+  linkOpenWorkParents,
+  recordOpenWork,
+} from "../agents/state/open-work-writer.ts";
 import { writePidmapRow } from "../agents/state/pidmap.ts";
 import { remoteLiveNames } from "../agents/state/remote-live-names.ts";
 import {
@@ -1070,7 +1074,7 @@ async function main(): Promise<number> {
   ) {
     try {
       const { observeHookDelegationV3 } = await import("../agents/delegation-link-v3.ts");
-      observeHookDelegationV3({
+      const link = observeHookDelegationV3({
         coordRoot: run.coordRoot,
         eventType: norm.event_type,
         eventName,
@@ -1079,6 +1083,9 @@ async function main(): Promise<number> {
         toolName: run.payload?.tool_name,
         toolResponse: run.payload?.tool_response,
       });
+      if (link.state === "recorded") {
+        linkOpenWorkParents(coordRoot, (id) => delegatingParent(coordRoot, id));
+      }
     } catch (err) {
       logError(run.coordRoot, err, { phase: "client-delegation-link" });
     }
@@ -1185,6 +1192,10 @@ async function main(): Promise<number> {
   return 0;
 }
 
+function delegatingParent(coordRoot: string, instanceId: string): string | undefined {
+  return readLiveCoordinationRow(coordRoot, instanceId)?.parent_instance_id;
+}
+
 /**
  * Keep the session's open-work record current (state/open-work.ts), so a quiet
  * session that still has a turn or a background command running stays visible.
@@ -1209,7 +1220,11 @@ function trackOpenWork(run: HookRun): void {
           : undefined;
     if (open) {
       const pid = payload?.pid ?? findAdapterAnchorPid(adapter);
-      if (pid) recordOpenWork(coordRoot, owner.instance_id, open, pid);
+      if (pid) {
+        recordOpenWork(coordRoot, owner.instance_id, open, pid, new Date(), () =>
+          delegatingParent(coordRoot, owner.instance_id),
+        );
+      }
     } else if (type === "turn.completed") {
       clearOpenWork(coordRoot, owner.instance_id);
     }

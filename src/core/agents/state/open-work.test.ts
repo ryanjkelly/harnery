@@ -9,7 +9,7 @@ import {
   OPEN_WORK_MAX_QUIET_MS,
   readOpenWork,
 } from "./open-work.ts";
-import { clearOpenWork, recordOpenWork } from "./open-work-writer.ts";
+import { clearOpenWork, linkOpenWorkParents, recordOpenWork } from "./open-work-writer.ts";
 
 const roots: string[] = [];
 const root = () => {
@@ -48,6 +48,22 @@ describe("open work", () => {
     expect(hasOpenWork(dir, "a", Date.now())).toBeFalse();
     recordOpenWork(dir, "../a", "turn", process.pid);
     expect(hasOpenWork(dir, "../a", Date.now())).toBeFalse();
+  });
+
+  test("a working helper vouches for the session waiting on it", () => {
+    const dir = root();
+    const hourAgo = Date.now() - 3_600_000;
+    recordOpenWork(dir, "helper", "turn", process.pid);
+    expect(hasOpenWork(dir, "parent", hourAgo)).toBeFalse();
+    linkOpenWorkParents(dir, (id) => (id === "helper" ? "parent" : undefined));
+    expect(hasOpenWork(dir, "parent", hourAgo)).toBeTrue();
+    // The link survives a change of kind, and the lookup runs only for a new record.
+    recordOpenWork(dir, "helper", "background", process.pid, new Date(), () => "other");
+    expect(hasOpenWork(dir, "parent", hourAgo)).toBeTrue();
+    clearOpenWork(dir, "helper");
+    expect(hasOpenWork(dir, "parent", hourAgo)).toBeFalse();
+    recordOpenWork(dir, "helper", "turn", process.pid, new Date(), () => "parent");
+    expect(hasOpenWork(dir, "parent", hourAgo)).toBeTrue();
   });
 
   test("reads background work from each adapter's end-of-turn payload", () => {

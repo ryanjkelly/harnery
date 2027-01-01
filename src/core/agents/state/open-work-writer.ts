@@ -1,25 +1,28 @@
 /** Writes for the open-work records described in `open-work.ts`. */
 
-import { existsSync, readdirSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { unlinkSync } from "node:fs";
 import { atomicWrite } from "./atomic-write.ts";
 import {
   hasOpenWork,
+  listOpenWorkInstances,
   type OpenWorkKind,
   type OpenWorkRecord,
-  openWorkDir,
   openWorkPath,
   readOpenWork,
 } from "./open-work.ts";
 import { processStartToken, verifyProcessGeneration } from "./proc-start.ts";
 
-/** Record open work. Re-recording the same kind for the same process is a no-op. */
+/**
+ * Record open work. Re-recording the same kind for the same process is a no-op.
+ * `findParent` runs only when a record is created, because it reads the ledger.
+ */
 export function recordOpenWork(
   coordRoot: string,
   instanceId: string,
   kind: OpenWorkKind,
   pid: number,
   now: Date = new Date(),
+  findParent?: () => string | undefined,
 ): void {
   const path = openWorkPath(coordRoot, instanceId);
   if (!path || !Number.isInteger(pid) || pid <= 1) return;
@@ -31,6 +34,7 @@ export function recordOpenWork(
   ) {
     return;
   }
+  const parent = current ? current.parent_instance_id : findParent?.();
   const startToken = processStartToken(pid);
   const record: OpenWorkRecord = {
     version: 1,
@@ -39,8 +43,24 @@ export function recordOpenWork(
     pid,
     ...(startToken ? { start_token: startToken } : {}),
     since: now.toISOString(),
+    ...(parent ? { parent_instance_id: parent } : {}),
   };
   atomicWrite(path, JSON.stringify(record));
+}
+
+/** Name the parent on existing records, for a link made after the child began. */
+export function linkOpenWorkParents(
+  coordRoot: string,
+  findParent: (instanceId: string) => string | undefined,
+): void {
+  for (const instanceId of listOpenWorkInstances(coordRoot)) {
+    const record = readOpenWork(coordRoot, instanceId);
+    const path = openWorkPath(coordRoot, instanceId);
+    if (!path || !record || record.parent_instance_id) continue;
+    const parent = findParent(instanceId);
+    if (!parent) continue;
+    atomicWrite(path, JSON.stringify({ ...record, parent_instance_id: parent }));
+  }
 }
 
 export function clearOpenWork(coordRoot: string, instanceId: string): void {
@@ -59,15 +79,13 @@ export function pruneOpenWork(
   keep: ReadonlySet<string>,
   nowMs: number = Date.now(),
 ): number {
-  const dir = openWorkDir(coordRoot);
-  if (!existsSync(dir)) return 0;
   let removed = 0;
-  for (const file of readdirSync(dir)) {
-    if (!file.endsWith(".json")) continue;
-    const instanceId = file.slice(0, -".json".length);
+  for (const instanceId of listOpenWorkInstances(coordRoot)) {
     if (keep.has(instanceId) || hasOpenWork(coordRoot, instanceId, Number.NaN, nowMs)) continue;
+    const path = openWorkPath(coordRoot, instanceId);
+    if (!path) continue;
     try {
-      unlinkSync(join(dir, file));
+      unlinkSync(path);
       removed += 1;
     } catch {
       /* best-effort cleanup */

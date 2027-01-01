@@ -12,6 +12,9 @@
  * has to consult, and it carries its own pid and start token so the answer does
  * not depend on a pid-map row that the sweep prunes.
  *
+ * A delegated session names its parent in its record, so it vouches for a parent
+ * that ended its turn to wait for it. No adapter reports that wait itself.
+ *
  * A record only ever extends how long a session is shown and kept. It grants no
  * claim authority and does not refresh any heartbeat.
  *
@@ -19,7 +22,7 @@
  * `open-work-writer.ts` holds the writes.
  */
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { processAlive } from "../../../lib/process-alive.ts";
 import type { Adapter } from "../../adapter.ts";
@@ -41,6 +44,8 @@ export interface OpenWorkRecord {
   pid: number;
   start_token?: string;
   since: string;
+  /** The session that delegated this one and may be waiting for it. */
+  parent_instance_id?: string;
 }
 
 const INSTANCE_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -75,10 +80,21 @@ export function readOpenWork(coordRoot: string, instanceId: string): OpenWorkRec
   }
 }
 
+/** Instance ids of every session with a record on disk. */
+export function listOpenWorkInstances(coordRoot: string): string[] {
+  try {
+    return readdirSync(openWorkDir(coordRoot))
+      .filter((file) => file.endsWith(".json"))
+      .map((file) => file.slice(0, -".json".length));
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Whether a session with no recent events still has work running: a record
- * exists, the process that wrote it is alive, and the silence is within
- * `OPEN_WORK_MAX_QUIET_MS`.
+ * Whether a session with no recent events still has work running: its own record
+ * is valid, or that of a session it delegated. A record is valid while its
+ * process is alive and the silence is within `OPEN_WORK_MAX_QUIET_MS`.
  */
 export function hasOpenWork(
   coordRoot: string,
@@ -86,8 +102,23 @@ export function hasOpenWork(
   lastActivityMs: number,
   nowMs: number = Date.now(),
 ): boolean {
-  const record = readOpenWork(coordRoot, instanceId);
-  if (!record) return false;
+  const records = listOpenWorkInstances(coordRoot)
+    .map((id) => readOpenWork(coordRoot, id))
+    .filter((record): record is OpenWorkRecord => record !== null);
+  const seen = new Set<string>();
+  const holds = (id: string, last: number): boolean => {
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return records.some((record) =>
+      record.instance_id === id
+        ? recordIsValid(record, last, nowMs)
+        : record.parent_instance_id === id && holds(record.instance_id, Number.NaN),
+    );
+  };
+  return holds(instanceId, lastActivityMs);
+}
+
+function recordIsValid(record: OpenWorkRecord, lastActivityMs: number, nowMs: number): boolean {
   const since = Date.parse(record.since);
   const last = Number.isFinite(lastActivityMs) ? Math.max(since, lastActivityMs) : since;
   if (nowMs - last > OPEN_WORK_MAX_QUIET_MS) return false;
