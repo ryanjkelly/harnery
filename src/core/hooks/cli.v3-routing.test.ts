@@ -32,6 +32,10 @@ import {
 import { repairEventV3ControlPair } from "../events/v3/control-writer.ts";
 import { loadOrCreateFingerprintKeyStoreV3 } from "../events/v3/fingerprint-keys.ts";
 import { EVENT_V3_SCHEMA_DIGEST } from "../events/v3/generated.ts";
+import {
+  recordLiveHookSignalV3,
+  resolveLiveEventLedgerRouteV3,
+} from "../events/v3/live-routing.ts";
 import { readHookProducerStateV3 } from "../events/v3/producers/recorder.ts";
 import { readLedgerV3 } from "../events/v3/reader.ts";
 import { peerInbox } from "../inbox/peer-messages.ts";
@@ -1729,6 +1733,29 @@ describe("agent-hook V3 hard cut", () => {
     expect(states()).toMatchObject({ "session-end": "spooled", "session-end-tail": "drained" });
   });
 
+  test("a Codex end whose worker never ran is recorded by the next session start", () => {
+    const root = candidateRoot("codex");
+    const { start, queueEnd, tail } = codexEndFixture(root);
+    const lost = start("codex-lost-end");
+    queueEnd("codex-lost-end");
+    expect(readLiveCoordinationRow(root, lost)).not.toBeNull();
+    start("codex-other-session");
+    expect(readLiveCoordinationRow(root, lost)).toBeNull();
+
+    // The same session comes back before its worker gets to run.
+    const resumed = start("codex-resumed");
+    const queue = queueEnd("codex-resumed");
+    expect(start("codex-resumed")).toBe(resumed);
+    const row = join(root, ".harnery", "pid-map", "999999");
+    writeFileSync(row, `${resumed}\tfixture\n`);
+    expect(tail(resumed, queue)).toBe(0);
+    expect(readLiveCoordinationRow(root, resumed)).not.toBeNull();
+    expect(existsSync(row)).toBeTrue();
+    const events = readLedgerV3(root).events.map(({ event }) => event);
+    expect(events.filter((event) => event.event_type === "session.ended")).toHaveLength(2);
+    expect(events.filter((event) => event.event_type === "session.started")).toHaveLength(4);
+  });
+
   test("Codex preserves ordered display and stays silent when its transcript is unavailable", () => {
     const root = candidateRoot("codex");
     const owner = "codex-session-name-owner";
@@ -2938,6 +2965,38 @@ describe("agent-hook V3 hard cut", () => {
     expect(new Set(laterNames)).toEqual(new Set(minted));
   });
 });
+
+/** A Codex session whose end is queued the way the hook leaves it, with no worker started. */
+function codexEndFixture(root: string) {
+  const hook = (args: string[], payload: Record<string, unknown> = {}) =>
+    run(AGENT_HOOK, [...args, "--adapter", "codex"], payload, root).status;
+  return {
+    start(session: string): string {
+      const payload = { session_id: session, thread_id: session, cwd: root, source: "startup" };
+      expect(hook(["session-start"], payload)).toBe(0);
+      const row = readLiveCoordinationRow(root, session);
+      if (!row) throw new Error(`${session} was not projected`);
+      return row.instance_id;
+    },
+    queueEnd(session: string): string {
+      const route = resolveLiveEventLedgerRouteV3(root);
+      if (route.state !== "v3") throw new Error("expected a V3 route");
+      const queued = recordLiveHookSignalV3({
+        coordRoot: root,
+        route,
+        eventName: "session-end",
+        payload: { session_id: session, raw: {} },
+        adapter: "codex",
+        instanceId: session,
+        queue_only: true,
+      });
+      if (queued.state !== "spooled" || !queued.session_hash) throw new Error("not queued");
+      return queued.session_hash;
+    },
+    tail: (instanceId: string, queue: string) =>
+      hook(["session-end-tail", "--instance-id", instanceId, "--session-queue", queue]),
+  };
+}
 
 function candidateRoot(
   adapter: "claude-code" | "codex" | "cursor" | "opencode" = "claude-code",

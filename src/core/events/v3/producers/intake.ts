@@ -97,6 +97,9 @@ export interface HookIntakeRecordV3 {
   payload: ParsedPayload;
   adapter: EventAdapterIdV3;
   instance_id: `inst_${string}`;
+  run_id?: `run_${string}`;
+  workflow_id?: `wf_${string}`;
+  workflow_agent_id?: string;
   producer_id: `prd_${string}`;
   build_id: `build_${string}`;
   platform: "linux" | "windows" | "macos" | "unknown";
@@ -363,6 +366,9 @@ export function readHookIntakeRecordV3(path: string): HookIntakeRecordV3 | undef
     typeof record.payload !== "object" ||
     !(EVENT_ADAPTER_IDS_V3 as readonly string[]).includes(record.adapter) ||
     !/^inst_[a-zA-Z0-9._-]{1,128}$/.test(record.instance_id) ||
+    (record.run_id !== undefined && !/^run_[a-zA-Z0-9._-]{1,128}$/.test(record.run_id)) ||
+    (record.workflow_id !== undefined && !/^wf_[a-zA-Z0-9._-]{1,128}$/.test(record.workflow_id)) ||
+    (record.workflow_agent_id !== undefined && typeof record.workflow_agent_id !== "string") ||
     !/^prd_[a-zA-Z0-9._-]{1,64}$/.test(record.producer_id) ||
     !/^build_[a-zA-Z0-9._-]{1,127}$/.test(record.build_id) ||
     !["linux", "windows", "macos", "unknown"].includes(record.platform) ||

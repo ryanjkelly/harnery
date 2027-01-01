@@ -536,6 +536,9 @@ function intakeRecord(input: RecordHookSignalV3Input): HookIntakeRecordV3 {
     payload: input.payload,
     adapter: input.adapter,
     instance_id: input.instance_id,
+    ...(input.run_id ? { run_id: input.run_id } : {}),
+    ...(input.workflow_id ? { workflow_id: input.workflow_id } : {}),
+    ...(input.workflow_agent_id ? { workflow_agent_id: input.workflow_agent_id } : {}),
     producer_id: input.producer_id,
     build_id: input.build_id,
     platform: input.platform,
@@ -565,6 +568,9 @@ function inputForIntakeRecord(
     payload: record.payload,
     adapter: record.adapter,
     instance_id: record.instance_id,
+    ...(record.run_id ? { run_id: record.run_id } : {}),
+    ...(record.workflow_id ? { workflow_id: record.workflow_id } : {}),
+    ...(record.workflow_agent_id ? { workflow_agent_id: record.workflow_agent_id } : {}),
     producer_id: record.producer_id,
     build_id: record.build_id,
     platform: record.platform,
@@ -784,29 +790,48 @@ export function drainHookIntakeSpoolV3(coordRoot: string): DrainHookIntakeSpoolV
   return result;
 }
 
-/** About five seconds: the caller is a detached worker, so nothing waits for it. */
-const SESSION_DRAIN_LEASE_ATTEMPTS = 200;
+/** The caller is a detached worker, so no hook waits for it. */
+const SESSION_DRAIN_WAIT_MS = 5_000;
 
 /**
- * Record everything one session has queued. `false` means another process kept
- * the session's lease throughout; the signals stay queued for the next drain.
+ * Record everything one session has queued. `false` means signals are still
+ * queued for the next drain: another process kept the session's lease, or the
+ * epoch was being replaced. Sessions that end together can each find the ledger
+ * due for rotation, and the one that rotates it interrupts the others, so an
+ * interrupted drain starts again in the successor.
  */
 export function drainHookSessionIntakeV3(input: {
   coordRoot: string;
   adapter: EventAdapterIdV3;
   session_hash: `hid_${string}`;
+  wait_ms?: number;
 }): boolean {
-  const control = readEventV3ControlState(input.coordRoot);
-  if (control.state !== "candidate" && control.state !== "active") return false;
-  const sessionHash = input.session_hash;
-  const path = producerStatePath(input.coordRoot, input.adapter, sessionHash);
-  const lease = acquireStateLeaseWithRetry(input.coordRoot, path, SESSION_DRAIN_LEASE_ATTEMPTS);
-  if (!lease) return false;
-  try {
-    drainSessionIntakeLocked(input.coordRoot, control, input.adapter, sessionHash, path);
-    return true;
-  } finally {
-    lease.release();
+  const { coordRoot, adapter, session_hash: sessionHash } = input;
+  const path = producerStatePath(coordRoot, adapter, sessionHash);
+  const directory = hookIntakeGroupDirV3(coordRoot, adapter, sessionHash);
+  const deadline = Date.now() + (input.wait_ms ?? SESSION_DRAIN_WAIT_MS);
+  for (;;) {
+    const control = readEventV3ControlState(coordRoot);
+    if (control.state === "candidate" || control.state === "active") {
+      const lease = acquireStateLeaseWithRetry(coordRoot, path, 1);
+      if (lease) {
+        try {
+          drainSessionIntakeLocked(coordRoot, control, adapter, sessionHash, path);
+        } finally {
+          lease.release();
+        }
+        // An empty queue counts only in the same epoch: a replacement empties
+        // it too, while it carries the signals over.
+        if (
+          listHookIntakePathsV3(directory).length === 0 &&
+          liveGenesisIdV3(coordRoot) === control.genesis.event.payload.genesis_id
+        ) {
+          return true;
+        }
+      }
+    }
+    if (Date.now() >= deadline) return false;
+    sleepSync(STATE_LEASE_RETRY_DELAY_MS);
   }
 }
 

@@ -1812,21 +1812,35 @@ function runSessionEndTailWorker(
   const instanceId = extraArg(extra, "--instance-id");
   if (!adapter || !instanceId) return 0;
   const queue = extraArg(extra, "--session-queue");
-  if (queue && /^hid_[a-f0-9]{64}$/.test(queue)) {
-    recordQueuedSessionEnd(coordRoot, adapter, queue as `hid_${string}`);
+  if (
+    queue &&
+    /^hid_[a-f0-9]{64}$/.test(queue) &&
+    recordQueuedSessionEnd(coordRoot, adapter, queue as `hid_${string}`) &&
+    readLiveCoordinationRow(coordRoot, instanceId)
+  ) {
+    // The end is recorded and the session is live, so it was resumed under the
+    // same ID before this worker ran. What the cleanup would remove is in use.
+    return 0;
   }
   runSessionEndTail(coordRoot, adapterBehavior(adapter), instanceId);
   return 0;
 }
 
-function recordQueuedSessionEnd(coordRoot: string, adapter: Adapter, queue: `hid_${string}`): void {
+/** Whether everything the session had queued is now recorded. */
+function recordQueuedSessionEnd(
+  coordRoot: string,
+  adapter: Adapter,
+  queue: `hid_${string}`,
+): boolean {
   try {
     // The hook skipped this: it repairs or rotates the epoch when one is due.
-    if (resolveLiveEventLedgerRouteV3(coordRoot).state !== "v3") return;
+    if (resolveLiveEventLedgerRouteV3(coordRoot).state !== "v3") return false;
     const drained = drainHookSessionIntakeV3({ coordRoot, adapter, session_hash: queue });
     observeHookDebug(hookHealthState, { event_v3_state: drained ? "drained" : "spooled" });
+    return drained;
   } catch (err) {
     logError(coordRoot, err, { phase: "session-end-record" });
+    return false;
   }
 }
 

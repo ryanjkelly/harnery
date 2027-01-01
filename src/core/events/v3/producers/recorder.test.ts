@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -4843,6 +4844,97 @@ describe("event ledger V3 hook intake spool", () => {
     const observedAt = Date.parse(ended()[0]!.event.time.observed_at);
     expect(observedAt).toBeGreaterThanOrEqual(before);
     expect(observedAt).toBeLessThanOrEqual(after);
+  });
+
+  test("a queued signal keeps the workflow run it belongs to", () => {
+    const root = candidateRoot();
+    const run = {
+      run_id: "run_queued" as const,
+      workflow_id: "wf_queued" as const,
+      workflow_agent_id: "worker-1",
+    };
+    const payload = parsed({ session_id: "queued-run-session" });
+    recordHookSignalV3({ ...baseInput(root, "session-start", payload), ...run });
+    const queued = recordHookSignalV3({
+      ...baseInput(root, "session-end", payload),
+      ...run,
+      intake: "queue_only",
+    });
+    if (queued.state !== "spooled" || !queued.session_hash) throw new Error("not queued");
+    drainHookSessionIntakeV3({
+      coordRoot: root,
+      adapter: "claude-code",
+      session_hash: queued.session_hash,
+    });
+    const ended = readLedgerV3(root).events.find(
+      ({ event }) => event.event_type === "session.ended",
+    );
+    expect(ended?.event.scope).toMatchObject(run);
+  });
+
+  test("the session drain waits for an epoch change and never reports a queued signal as recorded", () => {
+    const root = candidateRoot();
+    const payload = parsed({ session_id: "drain-epoch-session" });
+    recordHookSignalV3(baseInput(root, "session-start", payload));
+    const queued = recordHookSignalV3({
+      ...baseInput(root, "session-end", payload),
+      intake: "queue_only",
+    });
+    if (queued.state !== "spooled" || !queued.session_hash) throw new Error("not queued");
+    const drain = (waitMs?: number) =>
+      drainHookSessionIntakeV3({
+        coordRoot: root,
+        adapter: "claude-code",
+        session_hash: queued.session_hash!,
+        ...(waitMs === undefined ? {} : { wait_ms: waitMs }),
+      });
+
+    // A signal carried into a successor that is not activated yet stays queued.
+    const group = join(intakeDir(root), queued.session_hash);
+    const entry = join(group, readdirSync(group)[0]!);
+    const record = readFileSync(entry, "utf8");
+    writeFileSync(entry, record.replace('"mode":"candidate"', '"mode":"active"'));
+    expect(drain(50)).toBe(false);
+    expect(intakeEntryCount(root)).toBe(1);
+    writeFileSync(entry, record);
+
+    // While the epoch is being replaced there is no genesis to record into.
+    const genesis = join(root, EVENT_V3_GENESIS_MANIFEST);
+    renameSync(genesis, `${genesis}.away`);
+    const restore = spawn(
+      process.execPath,
+      [
+        "-e",
+        "setTimeout(() => require('node:fs').renameSync(process.argv[1], process.argv[2]), 200)",
+        `${genesis}.away`,
+        genesis,
+      ],
+      { stdio: "ignore" },
+    );
+    restore.unref();
+    expect(drain()).toBe(true);
+    expect(intakeEntryCount(root)).toBe(0);
+  });
+
+  test("a queued end replayed after a crash does not end the session twice", () => {
+    const root = candidateRoot();
+    const payload = parsed({ session_id: "replayed-end-session" });
+    recordHookSignalV3(baseInput(root, "session-start", payload));
+    const end = () =>
+      recordHookSignalV3({ ...baseInput(root, "session-end", payload), intake: "queue_only" });
+    const queued = end();
+    end();
+    if (queued.state !== "spooled" || !queued.session_hash) throw new Error("not queued");
+    expect(
+      drainHookSessionIntakeV3({
+        coordRoot: root,
+        adapter: "claude-code",
+        session_hash: queued.session_hash,
+      }),
+    ).toBe(true);
+    expect(
+      readLedgerV3(root).events.filter(({ event }) => event.event_type === "session.ended"),
+    ).toHaveLength(1);
   });
 
   test("a lease-contended signal spools durably and the next signal drains it in order", () => {
