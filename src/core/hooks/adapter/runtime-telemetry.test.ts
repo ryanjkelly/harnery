@@ -1,8 +1,16 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { removeDir } from "../../../../tests/helpers/remove-dir.ts";
 import {
   clearRuntimeTelemetryCachesForTest,
@@ -398,6 +406,46 @@ describe("runtime context telemetry", () => {
     expect(
       discoverCodexSessionTranscript("../../etc/passwd", undefined, { codexRoots: [linuxRoot] }),
     ).toBeUndefined();
+  });
+
+  // A listable folder that cannot be entered: every per-file `stat` in it fails.
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "the transcript search reads the folder listing, not each file",
+    () => {
+      const transcript = writeCodex([taskStarted(1)]);
+      const day = dirname(transcript);
+      chmodSync(day, 0o400);
+      try {
+        expect(discoverCodexSessionTranscript(SESSION, undefined, { codexRoots: [root] })).toBe(
+          transcript,
+        );
+      } finally {
+        chmodSync(day, 0o700);
+      }
+    },
+  );
+
+  test.skipIf(process.platform === "win32")("the transcript search still follows links", () => {
+    const transcript = writeCodex([taskStarted(1)], "rollout", join(root, "real"));
+    const linked = join(root, "linked");
+    mkdirSync(linked);
+    symlinkSync(dirname(transcript), join(linked, "day"));
+    expect(discoverCodexSessionTranscript(SESSION, undefined, { codexRoots: [linked] })).toBe(
+      join(linked, "day", `rollout-${SESSION}.jsonl`),
+    );
+  });
+
+  test("a failed search is not repeated for the same session and folders", () => {
+    mkdirSync(join(root, "a"));
+    mkdirSync(join(root, "b"));
+    const find = (folder: string) =>
+      discoverCodexSessionTranscript(SESSION, undefined, { codexRoots: [join(root, folder)] });
+    expect(find("a")).toBeUndefined();
+    const transcript = writeCodex([taskStarted(1)], "rollout", join(root, "a"));
+    expect(find("a")).toBeUndefined();
+    expect(find("b")).toBeUndefined();
+    clearRuntimeTelemetryCachesForTest();
+    expect(find("a")).toBe(transcript);
   });
 
   test("refuses a supplied transcript whose filename belongs to another session", () => {

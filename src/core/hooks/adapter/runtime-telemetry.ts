@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import {
+  closeSync,
+  type Dirent,
+  existsSync,
+  openSync,
+  readdirSync,
+  readSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
@@ -16,6 +24,11 @@ const ACTIVE_TURN_TAIL_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_SAMPLE_AGE_MS = 30_000;
 const DEFAULT_MAX_CURSOR_DATABASES = 8;
 const SESSION_CACHE_LIMIT = 128;
+/**
+ * One Stop hook asks for the same transcript up to four times. A session that
+ * keeps no transcript would repeat the whole folder search each time.
+ */
+const TRANSCRIPT_MISS_TTL_MS = 2_000;
 
 export type RuntimeContextTelemetry =
   | {
@@ -197,6 +210,8 @@ interface CodexTokenSample {
 }
 
 const codexTranscriptCache = new Map<string, string>();
+/** When the latest failed search ended, by session and searched folders. */
+const codexTranscriptMisses = new Map<string, number>();
 const cursorDatabaseCache = new Map<string, string>();
 
 /**
@@ -285,6 +300,7 @@ export function readRuntimeContextUsage(
 
 export function clearRuntimeTelemetryCachesForTest(): void {
   codexTranscriptCache.clear();
+  codexTranscriptMisses.clear();
   cursorDatabaseCache.clear();
 }
 
@@ -1460,11 +1476,19 @@ function resolveCodexTranscript(
   if (verifiedSupplied.length > 1) return { state: "ambiguous" };
   if (supplied.length > 0) return { state: "mismatch" };
 
-  const matches = codexRoots(options)
+  const roots = codexRoots(options);
+  const missKey = [sessionId, ...roots].join("\0");
+  const missedAt = codexTranscriptMisses.get(missKey);
+  if (missedAt !== undefined && performance.now() - missedAt < TRANSCRIPT_MISS_TTL_MS) {
+    return { state: "missing" };
+  }
+  const matches = roots
     .flatMap((root) => findTranscriptMatches(root, sessionId))
     .filter((path, index, values) => values.indexOf(path) === index);
   if (matches.length === 1) return cacheTranscript(sessionId, matches[0]!);
   if (matches.length > 1) return { state: "ambiguous" };
+  codexTranscriptMisses.clear();
+  codexTranscriptMisses.set(missKey, performance.now());
   return { state: "missing" };
 }
 
@@ -1492,6 +1516,11 @@ function codexRoots(options: RuntimeTelemetryOptions): string[] {
   return roots;
 }
 
+/**
+ * The directory listing already says what each entry is, so only a link costs a
+ * `stat`. A call per file takes about 5 ms on a Windows drive mounted in WSL:
+ * over two seconds for a few hundred transcripts, inside one hook.
+ */
 function findTranscriptMatches(root: string, sessionId: string): string[] {
   if (!existsSync(root)) return [];
   const matches: string[] = [];
@@ -1499,17 +1528,17 @@ function findTranscriptMatches(root: string, sessionId: string): string[] {
   while (stack.length > 0) {
     const current = stack.pop()!;
     if (current.depth > 4) continue;
-    let names: string[];
+    let entries: Dirent[];
     try {
-      names = readdirSync(current.path);
+      entries = readdirSync(current.path, { withFileTypes: true });
     } catch {
       continue;
     }
-    for (const name of names) {
-      const path = join(current.path, name);
+    for (const entry of entries) {
+      const path = join(current.path, entry.name);
       try {
-        const stat = statSync(path);
-        if (stat.isDirectory()) stack.push({ path, depth: current.depth + 1 });
+        const known = entry.isFile() || entry.isDirectory() ? entry : statSync(path);
+        if (known.isDirectory()) stack.push({ path, depth: current.depth + 1 });
         else if (transcriptMatches(path, sessionId)) matches.push(path);
       } catch {
         // A concurrently removed partition is simply unavailable.
