@@ -479,7 +479,9 @@ function resolveOwnerInRoot(
       // token the row is the guess the env ordering was introduced to beat.
       // Never for bridge-marked children: a connector crosses a process-tree
       // boundary, so an anchor in THIS tree is someone else's by definition.
-      const anchor = bridge ? null : nearestVerifiedSessionAnchor(root);
+      // Nor inside an OpenCode tool shell: a server started from another
+      // agent's shell has that agent's anchor ABOVE it on the chain.
+      const anchor = bridge || openCodeToolShell() ? null : nearestVerifiedSessionAnchor(root);
       if (
         anchor &&
         anchor.owner !== bySession.owner &&
@@ -496,6 +498,11 @@ function resolveOwnerInRoot(
   // not logical session identity. Once marked, a missing V3 generation is
   // terminal: never guess through pid-map or singleton fallback.
   if (bridge) return { owner: null, source: "none" };
+
+  // One OpenCode server runs many sessions, so its pid-map row names whichever
+  // ran a tool last, and any row above it belongs to whoever started the
+  // server. Neither says which session this shell belongs to.
+  if (openCodeToolShell()) return { owner: null, source: "none" };
 
   if (!existsSync(resolve(root, ".harnery", "pid-map"))) return { owner: null, source: "none" };
 
@@ -551,7 +558,7 @@ export function resolveOwnerAcrossRoots(start: string = process.cwd()): {
     const there = resolveOwnerInRoot(candidate, { singleton: false });
     if (there.owner || there.source === "session_env") return { ...there, root: candidate };
   }
-  if (current && existsSync(resolve(current, ".harnery", "pid-map"))) {
+  if (current && !openCodeToolShell() && existsSync(resolve(current, ".harnery", "pid-map"))) {
     const singleton = resolveSingleActiveOwner(current);
     if (singleton) return { owner: singleton, root: current, source: "active_singleton" };
   }
@@ -663,13 +670,126 @@ const SESSION_ID_ENV_VARS = [
   "CURSOR_CONVERSATION_ID",
   "CODEX_SESSION_ID",
   "CODEX_THREAD_ID",
-  // OpenCode exports no session id into the tool shell; the Harnery OpenCode
-  // plugin stamps this via shell.hook("create.before") so a coord CLI run as a
-  // Bash tool recovers its identity.
+  // OpenCode 2.3.2 and later sets this in every tool shell. Inside one it is
+  // read before the variables above (see `openCodeToolShell`).
   "OPENCODE_SESSION_ID",
   // Antigravity exports the active conversation id into every run_command shell.
   "ANTIGRAVITY_CONVERSATION_ID",
 ] as const;
+
+type AgentProcess = "claude-code" | "codex" | "cursor" | "opencode" | "antigravity";
+
+const AGENT_PROCESS_NAMES: Readonly<Record<string, AgentProcess>> = {
+  claude: "claude-code",
+  "claude-code": "claude-code",
+  codex: "codex",
+  cursor: "cursor",
+  "cursor-agent": "cursor",
+  opencode: "opencode",
+  "opencode-pty": "opencode",
+  antigravity: "antigravity",
+  agy: "antigravity",
+};
+
+/** Which agent CLI a process is, from its name and, where known, its argv[0]. */
+function agentProcessName(pid: number, comm: string, exe?: string): AgentProcess | null {
+  // Claude Code states its own pid, and can run under a version-numbered name.
+  if (process.env.CLAUDE_PID?.trim() === String(pid)) return "claude-code";
+  for (const value of [comm, exe]) {
+    const name = value
+      ?.split(/[\\/]/)
+      .pop()
+      ?.toLowerCase()
+      .replace(/\.exe$/, "");
+    if (name && Object.hasOwn(AGENT_PROCESS_NAMES, name)) return AGENT_PROCESS_NAMES[name]!;
+  }
+  // Installed as `<cli>/versions/<version>...`, where the file is not named for it.
+  const versioned = /[\\/](claude|cursor-agent)[\\/]versions[\\/]/.exec(`${comm}\n${exe ?? ""}`);
+  return versioned ? AGENT_PROCESS_NAMES[versioned[1]!]! : null;
+}
+
+let nearestAgentCache: AgentProcess | null | undefined;
+
+/**
+ * The agent CLI nearest above this process, or null when the chain shows none
+ * (a detached shell, or Windows, where only parent pids are read here). The
+ * answer cannot change while this process lives, so it is read once.
+ */
+function nearestAgentProcess(): AgentProcess | null {
+  if (nearestAgentCache !== undefined) return nearestAgentCache;
+  nearestAgentCache = null;
+  if (process.platform === "win32") return null;
+  let listed: Map<number, { ppid: number; comm: string }> | undefined;
+  let pid: number | null = process.ppid;
+  for (let hop = 0; hop < 20 && pid !== null && pid > 1; hop++) {
+    let comm: string;
+    let exe: string | undefined;
+    let parent: number | null;
+    try {
+      comm = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+      exe = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")[0] || undefined;
+      parent = readPpid(pid);
+    } catch {
+      // No procfs (macOS, BSD): one `ps` for the whole chain.
+      listed ??= listProcesses();
+      const row = listed.get(pid);
+      if (!row) break;
+      comm = row.comm;
+      parent = row.ppid;
+    }
+    const agent = agentProcessName(pid, comm, exe);
+    if (agent) {
+      nearestAgentCache = agent;
+      break;
+    }
+    pid = parent;
+  }
+  return nearestAgentCache;
+}
+
+function listProcesses(): Map<number, { ppid: number; comm: string }> {
+  const rows = new Map<number, { ppid: number; comm: string }>();
+  const out = spawnSync("ps", ["-A", "-o", "pid=,ppid=,comm="], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 2000,
+  });
+  for (const line of (out.stdout ?? "").split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+    if (match) rows.set(Number(match[1]), { ppid: Number(match[2]), comm: match[3]! });
+  }
+  return rows;
+}
+
+/**
+ * Is this process running in an OpenCode tool shell, and for which session?
+ *
+ * One OpenCode server hosts many sessions and keeps the environment it was
+ * started with. Started from another agent's shell, every shell it opens still
+ * carries that agent's session variables, so here only OpenCode's own variable
+ * may name the session. `sessionId` is null when the shell is OpenCode's but
+ * names no session (OpenCode before 2.3.2): callers must then report nobody,
+ * not fall back to an inherited id.
+ *
+ * The reverse nesting looks the same in the environment: Codex started from an
+ * OpenCode shell inherits OpenCode's variables. The process chain tells them
+ * apart, since the nearest agent CLI owns the shell. When the chain shows no
+ * agent, OpenCode's markers decide, unless the platform variable names another
+ * adapter.
+ *
+ * Null outside an OpenCode shell, and whenever the caller set
+ * `HARNERY_AGENT_COORD_SESSION_ID`, which stays the deliberate override.
+ */
+function openCodeToolShell(): { sessionId: string | null } | null {
+  if (process.env.HARNERY_AGENT_COORD_SESSION_ID?.trim()) return null;
+  const sessionId = process.env.OPENCODE_SESSION_ID?.trim() || null;
+  const platform = process.env.HARNERY_AGENT_COORD_PLATFORM?.trim();
+  const marked = process.env.OPENCODE?.trim() === "1" || platform === "opencode";
+  if (!sessionId && !marked) return null;
+  const nearest = nearestAgentProcess();
+  if (nearest) return nearest === "opencode" ? { sessionId } : null;
+  return marked && (!platform || platform === "opencode") ? { sessionId } : null;
+}
 
 /**
  * First adapter/bridge-stamped session id from the environment, WITHOUT the
@@ -694,6 +814,8 @@ export function sessionIdentityFromEnv(): string | null {
 // [] means no environment hint. null means a verified terminal child:
 // do not try PID, singleton, or raw session-id fallback.
 function sessionIdsFromEnv(root?: string): string[] | null {
+  const openCode = openCodeToolShell();
+  if (openCode) return openCode.sessionId ? [openCode.sessionId] : [];
   for (const key of SESSION_ID_ENV_VARS) {
     const v = process.env[key]?.trim();
     if (!v) continue;
@@ -841,7 +963,13 @@ export function resolveSingleActiveOwner(root: string): string | null {
 function adapterCandidatesFromEnv(): Array<
   "claude-code" | "codex" | "cursor" | "opencode" | "antigravity"
 > {
-  const value = process.env.HARNERY_AGENT_COORD_PLATFORM?.trim();
+  if (openCodeToolShell()) return ["opencode"];
+  let value = process.env.HARNERY_AGENT_COORD_PLATFORM?.trim();
+  // Another agent started from an OpenCode shell inherits this marker.
+  if (value === "opencode" && !process.env.HARNERY_AGENT_COORD_SESSION_ID?.trim()) {
+    const nearest = nearestAgentProcess();
+    if (nearest && nearest !== "opencode") value = undefined;
+  }
   if (
     value === "claude-code" ||
     value === "codex" ||
