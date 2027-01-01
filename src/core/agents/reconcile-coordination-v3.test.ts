@@ -20,7 +20,9 @@ describe("reconcileCoordinationV3", () => {
     seedV3Session(root, "live", { adapter: "claude-code", sessionId: "live-session" });
     const heartbeat = writeStaleHeartbeat(root, "live", "live-session", "claude-code");
 
-    const result = reconcileCoordinationV3(root);
+    // The sweep also reads ledger activity, which the seed just recorded.
+    const now = new Date(Date.now() + 15 * 60_000);
+    const result = reconcileCoordinationV3(root, { now });
 
     // The sweep half ran and reported its count.
     expect(result.swept_heartbeats).toBe(1);
@@ -56,7 +58,7 @@ describe("reconcileCoordinationV3", () => {
 
     // Second pass: the echo must not produce another request, and the already
     // deleted cache row must not be swept twice.
-    const again = reconcileCoordinationV3(root);
+    const again = reconcileCoordinationV3(root, { now });
     expect(again.swept_heartbeats).toBe(0);
     expect(
       listSessionFinalizationRequestsV3(root).filter((r) => r.trigger === "stale_sweep"),

@@ -247,16 +247,20 @@ describe("event ledger V3 door check: a bad row stops only its own session (b)",
     // X's producer applied its claim to the disposable cache after the row was
     // durably queued; its heartbeat has since gone stale.
     const heartbeat = join(root, ".harnery", "active", "x.json");
+    const patchRow = (path: string, patch: Record<string, unknown>) =>
+      writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), ...patch }));
     const stale = (files: string[]) =>
-      writeFileSync(
-        heartbeat,
-        JSON.stringify({
-          ...JSON.parse(readFileSync(heartbeat, "utf8")),
-          files_touched: files,
-          last_heartbeat: "2020-01-01T00:00:00.000Z",
-        }),
-      );
+      patchRow(heartbeat, { files_touched: files, last_heartbeat: "2020-01-01T00:00:00.000Z" });
     stale(["docs/held.md"]);
+    // The sweep also reads ledger activity, which the fixture just recorded, so
+    // it runs an hour later with only Lead still active.
+    const sweep = () => {
+      const now = Date.now() + 3_600_000;
+      patchRow(join(root, ".harnery", "active", "lead.json"), {
+        last_heartbeat: new Date(now).toISOString(),
+      });
+      return staleSweep(root, now);
+    };
     const groupRelease = () =>
       releaseClaimOnBehalfV3({
         coordRoot: root,
@@ -275,7 +279,7 @@ describe("event ledger V3 door check: a bad row stops only its own session (b)",
             event.event_type === "coord.claim_changed" && event.payload.operation === "released",
         );
 
-    expect(staleSweep(root).heartbeatsRemoved).toEqual([]);
+    expect(sweep().heartbeatsRemoved).toEqual([]);
     expect(existsSync(heartbeat)).toBe(true);
     expect(groupRelease()).toEqual({ state: "skipped", reason: "generation_rows_waiting" });
     expect(readLedgerV3(root)).toMatchObject({ complete: true, diagnostics: [] });
@@ -295,7 +299,7 @@ describe("event ledger V3 door check: a bad row stops only its own session (b)",
     );
     // The release rewrote X's cache; X is still gone, so age it again.
     stale([]);
-    expect(staleSweep(root).heartbeatsRemoved).toEqual(["x.json"]);
+    expect(sweep().heartbeatsRemoved).toEqual(["x.json"]);
     expect(types()).toContain("lifecycle.sweep_observed");
     expect(readLedgerV3(root)).toMatchObject({ complete: true, diagnostics: [] });
     expect(readCoordinationViewV3(root).global_diagnostics).toEqual([]);

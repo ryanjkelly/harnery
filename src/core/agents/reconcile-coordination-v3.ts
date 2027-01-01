@@ -57,7 +57,8 @@ export function reconcileCoordinationV3(
   let sweptPeerHashes = 0;
   const sweepDiagnostics: string[] = [];
   try {
-    const sweep = staleSweep(coordRoot);
+    // Both halves judge age by the same clock.
+    const sweep = staleSweep(coordRoot, options.now?.getTime());
     sweptHeartbeats = sweep.heartbeatsRemoved.length;
     sweptPidmaps = sweep.pidmapsRemoved;
     sweptPeerHashes = sweep.peerHashesRemoved;
