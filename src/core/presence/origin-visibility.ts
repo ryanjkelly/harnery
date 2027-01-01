@@ -168,7 +168,7 @@ function originUrls(root: string): string[] {
 function probe(root: string, target: Extract<ProbeTarget, { kind: "http" }>): OriginVerdict {
   const home = mkdtempSync(join(tmpdir(), "harnery-origin-"));
   try {
-    const env: NodeJS.ProcessEnv = {};
+    const env = {} as NodeJS.ProcessEnv;
     for (const [key, value] of Object.entries(process.env)) {
       const reachesHost = /^GIT_(?:EXEC_PATH|SSL_CAINFO|SSL_CAPATH|SSL_NO_VERIFY)$/i.test(key);
       if (reachesHost || !/^(?:GIT_|SSH_ASKPASS|LC_|LANG)/i.test(key)) env[key] = value;
