@@ -100,6 +100,11 @@ adapter are unchanged.
 New epochs also approve the OpenCode profile that releases through 0.59.0
 declare. Without it, an older release replaces the new epoch and the new release
 replaces it back, on every hook, for as long as both run in one project. With
-it, both use the same epoch after the one replacement. An OpenCode session
-recorded by the older release still has to restart if it moves to the newer one
-inside that epoch, because a session keeps the profile it started with.
+it, both use the same epoch after the one replacement.
+
+Running both is still only a stopgap. An OpenCode session that moves between
+the two releases inside that epoch stops being recorded, and resuming it does
+not help, because a session keeps the profile it started with. Start a new
+session instead. Releases through 0.59.0 also drop events for subagents that a
+newer release recorded, because they refuse producer state with a field they do
+not know.
