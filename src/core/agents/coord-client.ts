@@ -780,7 +780,7 @@ function listProcesses(): Map<number, { ppid: number; comm: string }> {
  * Null outside an OpenCode shell, and whenever the caller set
  * `HARNERY_AGENT_COORD_SESSION_ID`, which stays the deliberate override.
  */
-function openCodeToolShell(): { sessionId: string | null } | null {
+export function openCodeToolShell(): { sessionId: string | null } | null {
   if (process.env.HARNERY_AGENT_COORD_SESSION_ID?.trim()) return null;
   const sessionId = process.env.OPENCODE_SESSION_ID?.trim() || null;
   const platform = process.env.HARNERY_AGENT_COORD_PLATFORM?.trim();

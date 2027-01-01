@@ -60,6 +60,7 @@ import {
   monorepoRoot,
   nativeSessionIdentity,
   normalizeAdapter,
+  openCodeToolShell,
   resolveOwner,
   resolveOwnerAcrossRoots,
   resolveOwnerBySessionEnv,
@@ -1786,7 +1787,27 @@ interface CommandSessionBootstrap {
   sessionId: string;
 }
 
+/**
+ * The session a command may register for the shell it runs in. A session chosen
+ * with `HARNERY_AGENT_COORD_SESSION_ID` is never swapped for one the shell
+ * inherited: when its adapter is unknown, nothing is registered.
+ */
 function commandSessionBootstrap(): CommandSessionBootstrap | null {
+  const native = nativeSessionBootstrap();
+  const chosen = process.env.HARNERY_AGENT_COORD_SESSION_ID?.trim();
+  if (!chosen || native?.sessionId === chosen) return native;
+  return process.env.HARNERY_AGENT_COORD_PLATFORM?.trim() === "opencode"
+    ? { adapter: "opencode", sessionId: chosen }
+    : null;
+}
+
+function nativeSessionBootstrap(): CommandSessionBootstrap | null {
+  // First, because an OpenCode shell can carry every variable read below from
+  // the agent that started its server. One that names no session is nobody's.
+  const openCode = openCodeToolShell();
+  if (openCode) {
+    return openCode.sessionId ? { adapter: "opencode", sessionId: openCode.sessionId } : null;
+  }
   const cursorSessionId = cursorEnvSessionId();
   if (process.env.CURSOR_AGENT === "1" && cursorSessionId) {
     return { adapter: "cursor", sessionId: cursorSessionId };
@@ -1809,11 +1830,11 @@ function commandSessionBootstrap(): CommandSessionBootstrap | null {
 function ensureAdapterSession(root: string): void {
   const bootstrap = commandSessionBootstrap();
   if (!bootstrap) return;
-  // Claude Code and Antigravity own a native SessionStart hook. Their
+  // Claude Code, OpenCode and Antigravity send their own session start. Their
   // environment is accepted by the explicit `agents heal` recovery path, but
   // ordinary identity and status commands must not impersonate that hook. The
   // heal bootstrap records derived provenance instead.
-  if (bootstrap.adapter === "claude-code" || bootstrap.adapter === "antigravity") return;
+  if (bootstrap.adapter !== "cursor" && bootstrap.adapter !== "codex") return;
   // Explicit owner override means the caller already knows who they are.
   // Bootstrapping sessionStart inherits that env into the child hook, which
   // re-projects a fresh heartbeat onto the override owner and can wipe an
