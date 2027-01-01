@@ -89,7 +89,10 @@ did not complete. Harnery does not ship the bridge.
 **Skipped guards stay visible.** For Codex events, `agent-hook` writes a start
 marker under `.harnery/active/hook-runs/` before it reads stdin and removes it
 on completion. `harn doctor` reports markers from the last 24 hours whose run
-outlived its timeout and whose process is gone (`codex:hook runs`). Bridge
+outlived its timeout and whose process is gone (`codex:hook runs`). Amended
+2027-01-01: markers are grouped by adapter, because Antigravity hooks have
+timeouts too, and each holds the process start token where one can be read
+without starting a process, so a reused PID no longer hides a killed run. Bridge
 faults are recorded by the bridge itself, outside Harnery.
 
 ## Result and gotchas

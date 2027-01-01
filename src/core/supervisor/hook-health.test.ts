@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 import type { HarneryLogRecordV1 } from "../storage/jsonl.ts";
 import type { SupervisorLogFeed } from "./contract.ts";
 import {
+  parseCompletedHookHealth,
   projectHookHealth,
   SUPERVISOR_HIGH_COMPLETED_HOOK_RSS_BYTES,
   SUPERVISOR_SLOW_COMPLETED_HOOK_MS,
+  slowCompletedHookMs,
 } from "./hook-health.ts";
 
 describe("supervisor completed hook health", () => {
@@ -54,6 +56,36 @@ describe("supervisor completed hook health", () => {
       duration_p95_ms: SUPERVISOR_SLOW_COMPLETED_HOOK_MS,
       rss_end_max_bytes: SUPERVISOR_HIGH_COMPLETED_HOOK_RSS_BYTES,
     });
+  });
+
+  test("calls a hook slow at 90% of its own timeout, and never above 30 seconds", () => {
+    const limit = (adapter: string, hook_name: string) =>
+      slowCompletedHookMs({ adapter, hook_name });
+    expect(limit("codex", "session-end")).toBe(2_700);
+    expect(limit("codex", "pre-tool-use")).toBe(18_000);
+    expect(limit("antigravity", "stop")).toBe(18_000);
+    // No timeout: an adapter without one, Harnery's own worker, an unknown adapter.
+    expect(limit("claude-code", "pre-tool-use")).toBe(SUPERVISOR_SLOW_COMPLETED_HOOK_MS);
+    expect(limit("codex", "session-end-tail")).toBe(SUPERVISOR_SLOW_COMPLETED_HOOK_MS);
+    expect(limit("unknown", "stop")).toBe(SUPERVISOR_SLOW_COMPLETED_HOOK_MS);
+
+    const slow = (hook_name: string, duration_ms: number, adapter = "codex") =>
+      projectHookHealth(feed([receipt(1, { adapter, hook_name, duration_ms })])).summary.slow_count;
+    expect(slow("session-end", 2_699)).toBe(0);
+    expect(slow("session-end", 2_700)).toBe(1);
+    expect(slow("pre-tool-use", 17_999)).toBe(0);
+    expect(slow("pre-tool-use", 18_000)).toBe(1);
+    // Two completed runs from the same incident that the 30-second limit missed.
+    expect(slow("session-end", 2_800)).toBe(1);
+    expect(slow("pre-tool-use", 19_100)).toBe(1);
+    expect(slow("pre-tool-use", 19_100, "claude-code")).toBe(0);
+  });
+
+  test("keeps valid phase timings and ignores bad ones without losing the receipt", () => {
+    expect(
+      parseCompletedHookHealth(receipt(1, { phase_input_ms: 4, phase_record_ms: -1 }))?.phase_ms,
+    ).toEqual({ input: 4 });
+    expect(parseCompletedHookHealth(receipt(1))).not.toHaveProperty("phase_ms");
   });
 
   test("marks truncated or malformed evidence partial without retaining bad rows", () => {

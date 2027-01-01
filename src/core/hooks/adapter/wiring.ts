@@ -21,6 +21,7 @@ import {
   type AdapterSpec,
   type HookEntryShape,
   type HookEvent,
+  hookTimeoutFor,
 } from "./events.ts";
 import { checkOpenCodePlugin, isOwnedOpenCodePlugin } from "./opencode-plugin.ts";
 
@@ -185,12 +186,6 @@ export function expectedCommandWindows(
     adapter,
     options.windowsBridgeEntryPoint,
   );
-}
-
-/** The `timeout` init writes on one event's Harnery hook, or undefined for none. */
-export function hookTimeoutFor(spec: AdapterSpec, subcommand: string): number | undefined {
-  if (!spec.hookTimeouts) return undefined;
-  return spec.hookTimeouts.bySubcommand?.[subcommand] ?? spec.hookTimeouts.default;
 }
 
 /** Pin Cursor Stop followups to Harnery's loop cap. Returns true when the entry changed. */

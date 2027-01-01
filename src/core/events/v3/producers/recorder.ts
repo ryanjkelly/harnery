@@ -1022,6 +1022,7 @@ function processHookSignalLocked(
           instance_id: input.instance_id,
           signal: input.signal,
           session_hash: sessionHash,
+          reason: onboardingReason(input, sessionHash),
           ...(behavior.midFlightDiagnosticContext?.(input.payload) ?? {}),
         });
       }
@@ -4407,6 +4408,24 @@ function archivedStateForOnboarding(
       session_hash: sessionHash,
       error: String(error),
     });
+    return undefined;
+  }
+}
+
+/**
+ * Why a running session had no state in this epoch. A replaced ledger leaves
+ * the session open in an archive; otherwise its start was never recorded. Only
+ * a diagnostic uses the answer, so an unreadable archive gives none.
+ */
+function onboardingReason(
+  input: RecordHookSignalV3Input,
+  sessionHash: `hid_${string}`,
+): "ledger_replaced" | "start_not_recorded" | undefined {
+  try {
+    return openArchivedProducerState(input.coordRoot, input.adapter, sessionHash)
+      ? "ledger_replaced"
+      : "start_not_recorded";
+  } catch {
     return undefined;
   }
 }

@@ -58,7 +58,7 @@ When Codex runs on Windows against a repository inside WSL (`\\wsl.localhost` or
 
 1. Task identity crosses the boundary via `CODEX_THREAD_ID`, which must be listed in `WSLENV` so child WSL commands inherit the same session identity.
 2. A project that sets `hooks.codexWindowsBridge.entryPoint` in `.harnery/config.jsonc` gets a `commandWindows` field on every Codex hook entry so Windows-native Codex hands WSL paths directly to that bridge.
-3. `harn doctor` runs three dedicated checks (`codex:WSL bridge`, `codex:Windows hook route`, and `codex:hook runs`) and flags recent `mid_flight_onboarding` identity drops.
+3. `harn doctor` runs three dedicated checks (`codex:WSL bridge`, `codex:Windows hook route`, and `codex:hook runs`) and flags recent `mid_flight_onboarding` records whose session identity was missing.
 4. In this hybrid setup, the Linux Codex binary inside WSL may differ from the Windows Desktop process, so `doctor` reports hook authorization as unverified instead of reading the wrong trust store. See [`harn doctor`](/cli/doctor/#windows-native-codex-with-a-wsl-project).
 
 ## Workflows (`harn run`)

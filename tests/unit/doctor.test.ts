@@ -12,6 +12,7 @@ import {
   doctorReport,
   finalizationRootChecks,
   findAlternateSignedInProfile,
+  keptIdentity,
   ledgerChecks,
   missingLoginDetail,
   nodeCheck,
@@ -196,6 +197,75 @@ describe("harn doctor", () => {
       detail:
         "thread identity forwarded through WSLENV (Ubuntu); 1 Codex mid-flight onboarding recorded in the last 48h",
     });
+  });
+
+  test("shows the forwarding hint only when forwarding can be at fault", () => {
+    const root = mkdtempSync(join(tmpdir(), "harn-doctor-identity-"));
+    sandboxes.push(root);
+    const directory = join(root, ".harnery", "ledgers", "v3", "diagnostics");
+    mkdirSync(directory, { recursive: true });
+    const now = Date.parse("2026-08-27T18:00:00.000Z");
+    let written = 0;
+    const write = (fields: Record<string, unknown>) =>
+      writeFileSync(
+        join(directory, `mid_flight_onboarding-${written++}.json`),
+        JSON.stringify({
+          recorded_at: "2026-08-27T17:00:00.000Z",
+          category: "mid_flight_onboarding",
+          adapter: "codex",
+          ...fields,
+        }),
+      );
+    const healthy = {
+      ok: true,
+      detail: "forwarded",
+      threadIdPresent: true,
+      wslenvForwardsThreadId: true,
+    };
+    const check = (status: Parameters<typeof codexWslBridgeCheck>[0] = healthy) =>
+      codexWslBridgeCheck(
+        status,
+        countRecentCodexMidFlightOnboardings(root, now),
+        countRecentCodexMidFlightOnboardings(root, now, undefined, keptIdentity),
+      );
+
+    write({
+      thread_id_present: true,
+      wslenv_names: "CODEX_THREAD_ID",
+      identity_recovery_source: "native_session_id",
+    });
+    // WSLENV lists the variable, Codex did not set it for the hook, and the
+    // payload carried the identity.
+    write({
+      thread_id_present: false,
+      wslenv_names: "CODEX_THREAD_ID:OTHER",
+      identity_recovery_source: "native_session_id",
+    });
+    write({ reason: "ledger_replaced", thread_id_present: false, wslenv_names: "" });
+    for (const status of [healthy, null]) {
+      const intact = check(status);
+      expect(intact?.severity).toBe("info");
+      expect(intact?.hint).toBeUndefined();
+      expect(intact?.detail).toContain("3 Codex mid-flight onboardings in the last 48h kept");
+    }
+
+    const broken = check({ ...healthy, ok: false, detail: "WSLENV does not forward" });
+    expect(broken?.severity).toBe("warn");
+    expect(broken?.hint).toContain("WSLENV");
+
+    // Forwarding was missing, and a record from before the fields existed.
+    write({
+      reason: "start_not_recorded",
+      thread_id_present: false,
+      wslenv_names: "PATH",
+      identity_recovery_source: "native_session_id",
+    });
+    write({});
+    const mixed = check();
+    expect(mixed?.severity).toBe("warn");
+    expect(mixed?.hint).toContain("WSLENV");
+    expect(mixed?.detail).toContain("2 Codex mid-flight onboardings recorded");
+    expect(mixed?.detail).toContain("3 Codex mid-flight onboardings in the last 48h kept");
   });
 
   describe("runtime and environment scope", () => {

@@ -5,6 +5,22 @@ export const HOOK_HEALTH_EVENT = "agent_hook.completed" as const;
 export const HOOK_HEALTH_RECEIPT_VERSION = 1 as const;
 export const HOOK_HEALTH_ERROR_PHASE_LIMIT = 8;
 
+/**
+ * Consecutive parts of one hook run, in order. `startup` is the runtime's own
+ * start before `main`, which `duration_ms` leaves out and the harness's timeout
+ * does not. `rest` is everything after the last mark.
+ */
+export const HOOK_HEALTH_PHASES = [
+  "startup",
+  "input",
+  "owner",
+  "prepare",
+  "record",
+  "rest",
+] as const;
+export type HookHealthPhase = (typeof HOOK_HEALTH_PHASES)[number];
+type PhaseField = `phase_${HookHealthPhase}_ms`;
+
 export type HookHealthOutcome = "completed" | "skipped" | "degraded" | "faulted";
 
 export interface HookHealthState {
@@ -18,9 +34,11 @@ export interface HookHealthState {
   skipped_reason?: string;
   v3_state?: string;
   error_phases: string[];
+  /** When each finished phase ended, in milliseconds since process start. */
+  phase_ends: Partial<Record<HookHealthPhase, number>>;
 }
 
-export interface HookHealthReceipt {
+export interface HookHealthReceipt extends Partial<Record<PhaseField, number>> {
   receipt_version: typeof HOOK_HEALTH_RECEIPT_VERSION;
   hook_name: string;
   adapter: Adapter | "unknown";
@@ -52,7 +70,35 @@ export function beginHookHealth(input: {
     ...input,
     coord_root: null,
     error_phases: [],
+    phase_ends: {},
   };
+}
+
+/** Note that a phase just ended. Only elapsed time is kept, never content. */
+export function markHookPhase(
+  state: HookHealthState | undefined,
+  phase: Exclude<HookHealthPhase, "rest">,
+  atMs: number,
+): void {
+  if (state && Number.isFinite(atMs)) state.phase_ends[phase] = atMs;
+}
+
+/** Duration of each marked phase, plus `rest`. Empty when nothing was marked. */
+function phaseFields(
+  state: HookHealthState,
+  finishedAtMs: number,
+): Partial<Record<PhaseField, number>> {
+  const fields: Partial<Record<PhaseField, number>> = {};
+  const ends = { ...state.phase_ends, rest: finishedAtMs };
+  if (Object.keys(ends).length === 1) return fields;
+  let previous = 0;
+  for (const phase of HOOK_HEALTH_PHASES) {
+    const end = ends[phase];
+    if (end === undefined) continue;
+    fields[`phase_${phase}_ms`] = boundedInteger(end - previous);
+    previous = Math.max(previous, end);
+  }
+  return fields;
 }
 
 export function observeHookDebug(
@@ -109,6 +155,7 @@ export function finalizeHookHealth(
     ...(state.owner_id ? { owner_id: state.owner_id } : {}),
     ...(state.skipped_reason ? { skipped_reason: state.skipped_reason } : {}),
     ...(state.v3_state ? { v3_state: state.v3_state } : {}),
+    ...phaseFields(state, input.finished_at_ms),
   };
 }
 

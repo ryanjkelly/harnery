@@ -20,7 +20,7 @@ Harnery's own tools directory (`~/.local/share/harnery/tools`), which
 ## Severity model
 
 - `✓ ok`: present and recent enough
-- `ℹ info`: a configured feature is not set up on this machine; never fails doctor
+- `ℹ info`: a configured feature is not set up on this machine, or a past event that needs no action; never fails doctor
 - `⚠ warn`: optional dep missing (the dependent feature degrades; Harnery's core still works)
 - `✗ fail`: required dep missing (Node, git); commands will throw
 
@@ -89,9 +89,9 @@ scope, and `environmentFindings` echoes the setting in effect.
 | `git hooks` | optional | Reports whether the project has Harnery's managed git-hook regions ([ADR 0068](/decisions/0068-managed-git-hook-lifecycle/)) and whether they are current. A project that never ran `init` gets a warn naming what is missing (commit guard, claim pruning) with the `init` remedy; never an error, and `init --check` stays green for it |
 | `adapter hooks`| optional | Compares wired `agent-hook` entries against the current adapter spec. Also flags an adapter whose CLI is installed but which has no Harnery hooks at all (for OpenCode, no Harnery plugin), reports invalid JSON, a stale or hand-edited OpenCode plugin, and, for Codex, strict-schema fields or event names that make Codex reject the whole file (see [Keeping hooks current](#keeping-hooks-current-after-an-upgrade)) |
 | `codex:hook authorization` | optional | Uses Codex app-server's read-only `hooks/list` method to distinguish trusted and enabled Harnery commands from new, modified, disabled, or unverifiable hooks. It never grants trust |
-| `codex:WSL bridge` | optional | In a Windows-native Codex task running inside WSL, verifies that `CODEX_THREAD_ID` arrived and that `WSLENV` will forward it to later WSL processes. It also warns when Codex mid-flight onboarding was recorded during the last 48 hours, even if the current bridge is healthy |
+| `codex:WSL bridge` | optional | In a Windows-native Codex task running inside WSL, verifies that `CODEX_THREAD_ID` arrived and that `WSLENV` will forward it to later WSL processes. It also warns when Codex mid-flight onboarding was recorded during the last 48 hours and the session identity was missing, even if the current bridge is healthy. Onboardings that kept the identity are `info` |
 | `codex:Windows hook route` | optional | Shown when the project sets `hooks.codexWindowsBridge`: confirms the entry point Windows-native Codex hooks hand off to, or warns that an invalid value was ignored |
-| `codex:hook runs` | optional | Warns about Codex hook runs from the last 24 hours that started but never finished. Codex kills a hook at its `timeout` and the tool proceeds without that hook's checks |
+| `codex:hook runs` / `antigravity:hook runs` | optional | Warns about that adapter's hook runs from the last 24 hours that started but never finished: they crashed, were stopped, or outlived their `timeout` and were killed. Codex runs a tool when its `pre-tool-use` hook times out, so that tool may have skipped Harnery's checks |
 | `event ledger` | required | Shown only when a newer Harnery release wrote this project's ledger (`epoch_schema_unknown` or `epoch_capability_unknown`). This installation then records nothing here; update it. The ledger is intact, so do not recover or replace it |
 | `ledger builds` | optional | Warns when two Harnery builds took turns writing to this project's ledger in the last 24 hours. An ordinary upgrade does not warn. Releases through 0.60.0 are noticed only when their schema or an adapter's capability profile differs ([ADR 0316](/decisions/0316-keep-work-safe-when-releases-share-a-project/)) |
 | `workflow:claude-code` / `workflow:codex` / `workflow:cursor` / `workflow:opencode` / `workflow:antigravity` | optional | Spawn targets for [`harn run`](/cli/run/): is the adapter CLI installed, and how will headless children bill (subscription login vs API key)? When no adapter CLI is installed, each missing one warns with the vendor's official install one-liner + login command. When at least one is installed, a missing one is `info` marked optional, with no install hint, because a machine needs one adapter and not all of them. Installed-but-unauthenticated warns with the login hint |
@@ -227,6 +227,12 @@ The live check is only one part of the result. `doctor` also reads recent,
 privacy-safe `mid_flight_onboarding` diagnostics. This catches intermittent
 identity drops that have already cleared. The diagnostics record forwarded
 environment variable names, never their values.
+
+Not every onboarding is an identity drop. `doctor` reports one as `info`, without
+the forwarding advice, when the ledger was replaced under a running session
+(`reason: ledger_replaced`), when `CODEX_THREAD_ID` arrived, or when `WSLENV`
+already listed it and the hook payload carried the session identity. A record
+from a release that did not save these fields still warns.
 
 Harnery does not add Git safe-directory entries or approve Codex hooks. Those
 are machine-level trust decisions. The diagnostic reports bridge drift but

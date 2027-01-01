@@ -10,7 +10,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../../tests/helpers/remove-dir.ts";
-import { ADAPTER_SPECS, type AdapterId, CLAUDE_CODE_EVENTS } from "./events.ts";
+import {
+  ADAPTER_SPECS,
+  type AdapterId,
+  CLAUDE_CODE_EVENTS,
+  hookTimeoutFor,
+  wiredHookTimeoutSec,
+} from "./events.ts";
 import { installOpenCodePlugin, OPENCODE_PLUGIN_ENTRY } from "./opencode-plugin.ts";
 import {
   agentHookPathForProject,
@@ -20,7 +26,6 @@ import {
   harneryPackageRoot,
   hookCommand,
   hookCommandWindows,
-  hookTimeoutFor,
   loadAdapterWiring,
   type SettingsFile,
   summarizeAdapterWiring,
@@ -228,6 +233,10 @@ describe("diffWiring", () => {
     expect(hookTimeoutFor(ADAPTER_SPECS.codex, "pre-tool-use")).toBe(20);
     expect(hookTimeoutFor(ADAPTER_SPECS.codex, "session-end")).toBe(3);
     expect(hookTimeoutFor(CLAUDE, "stop")).toBeUndefined();
+    expect(wiredHookTimeoutSec("codex", "session-end")).toBe(3);
+    // Harnery's own worker runs under the adapter's name but has no timeout.
+    expect(wiredHookTimeoutSec("codex", "session-end-tail")).toBeUndefined();
+    expect(wiredHookTimeoutSec("unknown", "stop")).toBeUndefined();
   });
 
   test("a hand-set timeout on an adapter without declared timeouts is not drift", () => {

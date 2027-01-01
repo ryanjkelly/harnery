@@ -1,11 +1,12 @@
+import { wiredHookTimeoutSec } from "../hooks/adapter/events.ts";
 import type { SupervisorFindingEvidence, SupervisorFindingSeverity } from "./contract.ts";
 import {
   type CompletedHookHealth,
   type HookHealthAggregate,
   SUPERVISOR_HIGH_COMPLETED_HOOK_RSS_BYTES,
   SUPERVISOR_HOOK_RETRY_CLUSTER_COUNT,
-  SUPERVISOR_SLOW_COMPLETED_HOOK_MS,
   type SupervisorHookHealth,
+  slowCompletedHookMs,
 } from "./hook-health.ts";
 
 export interface HookHealthAlert {
@@ -35,12 +36,12 @@ export function evaluateHookHealthAlerts(health: SupervisorHookHealth): readonly
     );
     if (problem) alerts.push(problemAlert(aggregate, problem));
     const slow = maxReceipt(receipts, (receipt) => receipt.duration_ms);
-    if (slow && slow.duration_ms >= SUPERVISOR_SLOW_COMPLETED_HOOK_MS) {
+    if (slow && slow.duration_ms >= slowCompletedHookMs(slow)) {
       alerts.push({
         finding_kind: "hook.execution-slow",
         severity: "warning",
         scope_id: aggregate.key,
-        summary: `${aggregate.hook_name} completed in ${slow.duration_ms} milliseconds.`,
+        summary: slowSummary(slow),
         observed_value: slow.duration_ms,
         unit: "milliseconds",
         source: slow,
@@ -77,6 +78,14 @@ export function evaluateHookHealthAlerts(health: SupervisorHookHealth): readonly
     }
   }
   return alerts.slice(0, 12);
+}
+
+function slowSummary(receipt: CompletedHookHealth): string {
+  const timeoutSec = wiredHookTimeoutSec(receipt.adapter, receipt.hook_name);
+  const limit = timeoutSec === undefined ? "" : ` of its ${timeoutSec * 1000} millisecond timeout`;
+  const phases = Object.entries(receipt.phase_ms ?? {}).sort((a, b) => b[1] - a[1]);
+  const longest = phases[0] ? ` Longest phase: ${phases[0][0]}, ${phases[0][1]} milliseconds.` : "";
+  return `${receipt.hook_name} completed in ${receipt.duration_ms} milliseconds${limit}.${longest}`;
 }
 
 function problemAlert(

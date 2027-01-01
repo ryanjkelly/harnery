@@ -281,3 +281,21 @@ export const ADAPTER_SPECS: Record<AdapterId, AdapterSpec> = {
     hookTimeouts: { default: 20 },
   },
 };
+
+/**
+ * Seconds the harness allows one wired hook before killing it, or undefined
+ * when the adapter sets no limit or never fires this event (Harnery's own
+ * background workers, for example).
+ */
+export function wiredHookTimeoutSec(adapter: string, subcommand: string): number | undefined {
+  if (!Object.hasOwn(ADAPTER_SPECS, adapter)) return undefined;
+  const spec = ADAPTER_SPECS[adapter as AdapterId];
+  if (!spec.events.some((event) => event.subcommand === subcommand)) return undefined;
+  return hookTimeoutFor(spec, subcommand);
+}
+
+/** The `timeout` init writes on one event's Harnery hook, or undefined for none. */
+export function hookTimeoutFor(spec: AdapterSpec, subcommand: string): number | undefined {
+  if (!spec.hookTimeouts) return undefined;
+  return spec.hookTimeouts.bySubcommand?.[subcommand] ?? spec.hookTimeouts.default;
+}

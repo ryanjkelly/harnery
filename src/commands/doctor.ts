@@ -5,7 +5,8 @@
  * version, and OS-specific install hints. Returns a checklist:
  *
  *   ✓ ok: dep is present and recent enough
- *   ℹ info: a configured feature is not set up on this machine
+ *   ℹ info: a configured feature is not set up on this machine, or a past
+ *     event that needs no action
  *   ⚠ warn: optional dep missing (feature degrades)
  *   ✗ fail: required dep missing (commands will throw)
  *
@@ -62,7 +63,7 @@ import {
   type CodexWslBridgeStatus,
   inspectCodexWslBridge,
 } from "../core/hooks/codex-wsl-bridge.ts";
-import { findUnfinishedHookRuns } from "../core/hooks/run-markers.ts";
+import { findUnfinishedHookRuns, type HookRunProcessProbe } from "../core/hooks/run-markers.ts";
 import {
   ADAPTER_BINARIES,
   ADAPTER_INSTALL_HINTS,
@@ -224,8 +225,12 @@ export async function runChecks(): Promise<Check[]> {
   const root = findCoordProjectRoot();
   const codexWslStatus = inspectCodexWslBridge();
   const recentCodexMidFlightCount = root ? countRecentCodexMidFlightOnboardings(root) : 0;
-  const codexWslBridge = codexWslBridgeCheck(codexWslStatus, recentCodexMidFlightCount);
-  const codexHookRuns = codexHookRunsCheck(root);
+  const codexWslBridge = codexWslBridgeCheck(
+    codexWslStatus,
+    recentCodexMidFlightCount,
+    root ? countRecentCodexMidFlightOnboardings(root, undefined, undefined, keptIdentity) : 0,
+  );
+  const hookRuns = hookRunsChecks(root);
   const codexWindowsRoute = codexWindowsBridgeCheck(root);
   const backupSetup = backupSetupCheck(root);
   // Probe the adapter CLIs before the hook check runs, not in output order:
@@ -257,7 +262,7 @@ export async function runChecks(): Promise<Check[]> {
     checkGitHookRegions(),
     ...(codexWslBridge ? [codexWslBridge] : []),
     ...(codexWindowsRoute ? [codexWindowsRoute] : []),
-    ...(codexHookRuns ? [codexHookRuns] : []),
+    ...hookRuns,
     ...(root ? ledgerChecks(root) : []),
     ...workflow.map((w) => w.check),
     ...(openCodeRuntime ? [openCodeRuntime] : []),
@@ -404,50 +409,68 @@ function checkGitHookRegions(): Check {
   }
 }
 
+/**
+ * The forwarding advice appears only on evidence of a forwarding fault: a bad
+ * live bridge, or an onboarding whose session identity was missing or unknown.
+ * `identityIntact` counts the onboardings that ruled it out.
+ */
 export function codexWslBridgeCheck(
   status: CodexWslBridgeStatus | null,
   recentMidFlightCount = 0,
+  identityIntact = 0,
 ): Check | null {
   if (!status && recentMidFlightCount === 0) return null;
-  const historical =
-    recentMidFlightCount === 0
-      ? null
-      : `${recentMidFlightCount} Codex mid-flight onboarding${recentMidFlightCount === 1 ? "" : "s"} recorded in the last 48h`;
+  const suspect = recentMidFlightCount - identityIntact;
+  const onboardings = (count: number) =>
+    `${count} Codex mid-flight onboarding${count === 1 ? "" : "s"}`;
+  const detail = [
+    status?.detail,
+    suspect > 0 ? `${onboardings(suspect)} recorded in the last 48h` : undefined,
+    identityIntact > 0
+      ? `${onboardings(identityIntact)} in the last 48h kept the session identity, so forwarding was not the cause`
+      : undefined,
+  ];
+  const faulty = suspect > 0 || status?.ok === false;
   return {
     name: "codex:WSL bridge",
     scope: "runtime",
-    severity: status?.ok && !historical ? "ok" : "warn",
-    detail: [status?.detail, historical].filter(Boolean).join("; "),
-    hint:
-      status?.ok && !historical
-        ? undefined
-        : "forward CODEX_THREAD_ID through WSLENV in the Codex shell environment policy, then start a fresh task",
+    severity: faulty ? "warn" : identityIntact > 0 ? "info" : "ok",
+    detail: detail.filter(Boolean).join("; "),
+    hint: faulty
+      ? "forward CODEX_THREAD_ID through WSLENV in the Codex shell environment policy, then start a fresh task"
+      : undefined,
   };
 }
 
 /**
- * Hook runs that started but never finished (ADR 0197). Codex kills a hook at
- * its timeout and the tool proceeds without that hook's checks; the start
- * marker is the only trace such a run leaves.
+ * Hook runs that started but never finished (ADR 0197), one check per adapter.
+ * The start marker is the only trace such a run leaves, and it does not say
+ * why the run ended.
  */
-export function codexHookRunsCheck(
+export function hookRunsChecks(
   coordRoot: string | null,
   nowMs = Date.now(),
-  isAlive?: (pid: number) => boolean,
-): Check | null {
-  if (!coordRoot) return null;
-  const runs = findUnfinishedHookRuns(coordRoot, nowMs, undefined, isAlive);
-  if (runs.count === 0) return null;
-  const events = runs.events.map((e) => `${e.event} ×${e.count}`).join(", ");
-  return {
-    name: "codex:hook runs",
-    scope: "runtime",
-    severity: "warn",
-    detail:
-      `${runs.count} hook run${runs.count === 1 ? "" : "s"} started but never finished in the last 24h ` +
-      `(${events}; latest ${runs.latest}); their tools proceeded without those hooks' checks`,
-    hint: "a hook that outlives its timeout is killed; look for a stalled WSL session or a slow hook",
-  };
+  probe?: HookRunProcessProbe,
+): Check[] {
+  if (!coordRoot) return [];
+  return findUnfinishedHookRuns(coordRoot, nowMs, undefined, probe).map((runs) => {
+    const events = runs.events.map((e) => `${e.event} ×${e.count}`).join(", ");
+    // Only a Codex pre-tool-use timeout is known to let the tool run anyway.
+    const unchecked =
+      runs.adapter === "codex" && runs.events.some((e) => e.event === "pre-tool-use");
+    return {
+      name: `${runs.adapter}:hook runs`,
+      scope: "runtime",
+      severity: "warn",
+      detail:
+        `${runs.count} hook run${runs.count === 1 ? "" : "s"} started but never finished in the last 24h ` +
+        `(${events}; latest ${runs.latest})` +
+        (unchecked
+          ? "; Codex runs a tool when its pre-tool-use hook times out, so those tools may have skipped Harnery's checks"
+          : ""),
+      hint: "the run crashed, was stopped, or outlived its timeout and was killed; look for a slow hook, a busy machine or a stalled WSL session",
+    };
+  });
 }
 
 /**
@@ -569,12 +592,29 @@ export function codexWindowsBridgeCheck(coordRoot: string | null): Check | null 
 
 const CODEX_MID_FLIGHT_HISTORY_WINDOW_MS = 48 * 60 * 60 * 1000;
 
+/**
+ * Whether an onboarding record rules out a forwarding fault. Either the ledger
+ * was replaced under a running session, or the session identity arrived: as
+ * CODEX_THREAD_ID, or in the hook payload while WSLENV already listed it.
+ * Records from before these fields existed rule out nothing.
+ */
+export function keptIdentity(record: Readonly<Record<string, unknown>>): boolean {
+  if (record.reason === "ledger_replaced" || record.thread_id_present === true) return true;
+  return (
+    typeof record.wslenv_names === "string" &&
+    record.wslenv_names.split(":").includes("CODEX_THREAD_ID") &&
+    typeof record.identity_recovery_source === "string" &&
+    record.identity_recovery_source.startsWith("native_")
+  );
+}
+
 /** Count bounded, privacy-safe recovery diagnostics so a healthy environment
  * now does not hide an intermittent Codex-to-WSL identity drop. */
 export function countRecentCodexMidFlightOnboardings(
   coordRoot: string,
   nowMs = Date.now(),
   windowMs = CODEX_MID_FLIGHT_HISTORY_WINDOW_MS,
+  matches: (record: Readonly<Record<string, unknown>>) => boolean = () => true,
 ): number {
   // Occurrences past the producer's loose-exemplar bound live in summary
   // files instead of loose diagnostics; count them too so the mitigation
@@ -586,7 +626,9 @@ export function countRecentCodexMidFlightOnboardings(
       listing.summaries,
       nowMs - windowMs,
       (summary) =>
-        summary.category === "mid_flight_onboarding" && summary.metadata.adapter === "codex",
+        summary.category === "mid_flight_onboarding" &&
+        summary.metadata.adapter === "codex" &&
+        matches(summary.metadata),
       nowMs,
     );
   } catch {
@@ -597,18 +639,18 @@ export function countRecentCodexMidFlightOnboardings(
   for (const name of readdirSync(directory)) {
     if (!name.startsWith("mid_flight_onboarding-") || !name.endsWith(".json")) continue;
     try {
-      const row = JSON.parse(readFileSync(path.join(directory, name), "utf8")) as {
-        recorded_at?: unknown;
-        category?: unknown;
-        adapter?: unknown;
-      };
+      const row = JSON.parse(readFileSync(path.join(directory, name), "utf8")) as Record<
+        string,
+        unknown
+      >;
       const recordedAt = typeof row.recorded_at === "string" ? Date.parse(row.recorded_at) : NaN;
       if (
         row.category === "mid_flight_onboarding" &&
         row.adapter === "codex" &&
         Number.isFinite(recordedAt) &&
         recordedAt <= nowMs &&
-        nowMs - recordedAt <= windowMs
+        nowMs - recordedAt <= windowMs &&
+        matches(row)
       ) {
         count += 1;
       }

@@ -48,7 +48,12 @@ import {
   readEventV3ControlState,
   sha256V3,
 } from "../core/events/v3/index.ts";
-import { ADAPTER_SPECS, type AdapterId, type AdapterSpec } from "../core/hooks/adapter/events.ts";
+import {
+  ADAPTER_SPECS,
+  type AdapterId,
+  type AdapterSpec,
+  hookTimeoutFor,
+} from "../core/hooks/adapter/events.ts";
 import {
   checkOpenCodePlugin,
   installOpenCodePlugin,
@@ -64,7 +69,6 @@ import {
   type HookGroup,
   hookCommand,
   hooksBucketKey,
-  hookTimeoutFor,
   isAgentHookCommand,
   makeEntry,
   orderHandlerKeys,

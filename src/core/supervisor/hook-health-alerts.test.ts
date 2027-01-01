@@ -37,6 +37,28 @@ describe("hook health alerts", () => {
     });
   });
 
+  test("reports a hook that nearly reached its timeout, with its longest phase", () => {
+    const slow = (override: Partial<CompletedHookHealth>) =>
+      evaluateHookHealthAlerts(health([receipt(override)], 0)).map((alert) => alert.summary);
+    expect(
+      slow({
+        hook_name: "pre-tool-use",
+        duration_ms: 19_100,
+        phase_ms: { input: 20, record: 18_000, rest: 1_080 },
+      }),
+    ).toEqual([
+      "pre-tool-use completed in 19100 milliseconds of its 20000 millisecond timeout. Longest phase: record, 18000 milliseconds.",
+    ]);
+    expect(slow({ hook_name: "session-end", duration_ms: 2_700 })).toEqual([
+      "session-end completed in 2700 milliseconds of its 3000 millisecond timeout.",
+    ]);
+    expect(slow({ hook_name: "session-end", duration_ms: 2_699 })).toEqual([]);
+    expect(slow({ adapter: "claude-code", duration_ms: 29_999 })).toEqual([]);
+    expect(slow({ adapter: "claude-code", duration_ms: 30_000 })).toEqual([
+      "stop completed in 30000 milliseconds.",
+    ]);
+  });
+
   test("does not infer health findings from an unavailable source", () => {
     const value = health([receipt()], 0);
     value.capability = {

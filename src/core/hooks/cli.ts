@@ -127,7 +127,7 @@ import { stableScopeId } from "../run/scope-id.ts";
 import { closeProcessLoggers, legacyLogFields, processLogger } from "../storage/logger.ts";
 import { type AdapterBehavior, adapterBehavior } from "./adapter/behaviors/index.ts";
 import { detectAdapter, shouldSkipHookAdapter } from "./adapter/detect.ts";
-import { ADAPTER_SPECS } from "./adapter/events.ts";
+import { ADAPTER_SPECS, hookTimeoutFor, wiredHookTimeoutSec } from "./adapter/events.ts";
 import {
   extractBashCommand,
   extractToolDescription,
@@ -136,7 +136,6 @@ import {
   type ParsedPayload,
   parsePayload,
 } from "./adapter/parse.ts";
-import { hookTimeoutFor } from "./adapter/wiring.ts";
 import { autoUpdateHookContext } from "./autoupdate-cue.ts";
 import {
   captureImages,
@@ -157,6 +156,7 @@ import { writeToolFilePath, writeToolTargets } from "./guard-targets.ts";
 import {
   beginHookHealth,
   type HookHealthState,
+  markHookPhase,
   observeHookDebug,
   observeHookError,
   writeHookHealthCompletion,
@@ -801,11 +801,7 @@ async function main(): Promise<number> {
   const behavior = adapter ? adapterBehavior(adapter) : null;
   // Adapters that kill a hook at its timeout get a start marker, so a killed
   // run leaves evidence for doctor (ADR 0197). Written before stdin is read.
-  const markerSpec = adapter ? ADAPTER_SPECS[adapter] : undefined;
-  const markerTimeout =
-    markerSpec && eventName && markerSpec.events.some((e) => e.subcommand === eventName)
-      ? hookTimeoutFor(markerSpec, eventName)
-      : undefined;
+  const markerTimeout = adapter && eventName ? wiredHookTimeoutSec(adapter, eventName) : undefined;
   if (markerTimeout !== undefined && adapter && eventName && coordEnv("AGENT_COORD_OFF") !== "1") {
     const markerRoot = resolveCoordRoot(process.cwd());
     if (markerRoot) {
@@ -818,6 +814,7 @@ async function main(): Promise<number> {
     }
   }
   const raw = await readStdin();
+  const inputReadAt = performance.now();
   // Read-only: it answers before anything that records, plays or repairs.
   if (eventName === STOP_CHECK_EVENT) return runStopCheck(adapter, raw);
   hookHealthState = beginHookHealth({
@@ -827,6 +824,10 @@ async function main(): Promise<number> {
     adapter,
     payload_bytes: raw.length,
   });
+  // `performance.now()` counts from process start, so the first mark is the
+  // runtime's own start-up, which the harness's timeout also covers.
+  markHookPhase(hookHealthState, "startup", hookStartedAt);
+  markHookPhase(hookHealthState, "input", inputReadAt);
 
   // Cursor executes the Claude Code project hooks too on hosts wired for both
   // adapters, piping them its own payload (identifiable by the top-level
@@ -989,6 +990,7 @@ async function main(): Promise<number> {
     return 0;
   }
   hookHealthState.owner_id = owner.instance_id;
+  markHookPhase(hookHealthState, "owner", performance.now());
 
   const sessionId = payload?.session_id ?? payload?.conversation_id ?? owner.instance_id;
 
@@ -1103,7 +1105,9 @@ async function main(): Promise<number> {
     bridge,
     turnRitual,
   };
+  markHookPhase(hookHealthState, "prepare", performance.now());
   recordSignal(run);
+  markHookPhase(hookHealthState, "record", performance.now());
   // The prompt hook already gave this prompt its context and side effects when
   // it was submitted. Its delivery only moves the turn boundary, and a delivery
   // that opened no turn must not mark the session as working.
@@ -2698,6 +2702,7 @@ async function handleCompletedResponse(run: CompletedResponseRun): Promise<numbe
     appendDebug(coordRoot, { ...debugBase, skipped: "no-owner-resolved" });
     return 0;
   }
+  markHookPhase(hookHealthState, "owner", performance.now());
   const row = readLiveCoordinationRow(coordRoot, owner.instance_id);
   const name = sessionNameDisplayPending(row);
   const text = typeof payload?.raw.text === "string" ? payload.raw.text : "";
@@ -2740,6 +2745,7 @@ async function handleCompletedResponse(run: CompletedResponseRun): Promise<numbe
   // field so turn correlation remains available to the producer.
   const { text: _completedReply, ...privacySafeRaw } = payload?.raw ?? {};
   const privacySafePayload = payload ? { ...payload, raw: privacySafeRaw } : null;
+  markHookPhase(hookHealthState, "prepare", performance.now());
   const v3Result = recordLiveHookSignalV3({
     coordRoot,
     route: ledgerRoute,
@@ -2757,6 +2763,7 @@ async function handleCompletedResponse(run: CompletedResponseRun): Promise<numbe
       session_name_present: name ? assistantTextStartsWithSessionNameBlock(text, name) : false,
     },
   });
+  markHookPhase(hookHealthState, "record", performance.now());
   observeHookDebug(hookHealthState, { event_v3_state: v3Result.state });
   appendDebug(coordRoot, {
     ...debugBase,

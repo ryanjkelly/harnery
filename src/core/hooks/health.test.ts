@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   beginHookHealth,
   finalizeHookHealth,
+  markHookPhase,
   observeHookDebug,
   observeHookError,
 } from "./health.ts";
@@ -44,6 +45,50 @@ describe("hook health receipts", () => {
       owner_id: "inst_owner",
       v3_state: "recorded",
     });
+  });
+
+  test("splits a run into consecutive phases that hold only elapsed time", () => {
+    const state = beginHookHealth({
+      started_at_ms: 40,
+      started_rss_bytes: 0,
+      event_name: "pre-tool-use",
+      adapter: "codex",
+      payload_bytes: 0,
+    });
+    markHookPhase(state, "startup", 40);
+    markHookPhase(state, "input", 45.9);
+    markHookPhase(state, "owner", 60);
+    // A run that returns early never marks `prepare` or `record`.
+    expect(
+      finalizeHookHealth(state, { finished_at_ms: 100, finished_rss_bytes: 0, pid: 1 }),
+    ).toMatchObject({
+      duration_ms: 60,
+      phase_startup_ms: 40,
+      phase_input_ms: 5,
+      phase_owner_ms: 14,
+      phase_rest_ms: 40,
+    });
+  });
+
+  test("a bad clock reading or a missing state never throws", () => {
+    const state = beginHookHealth({
+      started_at_ms: 0,
+      started_rss_bytes: 0,
+      event_name: "stop",
+      adapter: "codex",
+      payload_bytes: 0,
+    });
+    markHookPhase(undefined, "input", 1);
+    markHookPhase(state, "startup", Number.NaN);
+    markHookPhase(state, "input", 50);
+    markHookPhase(state, "owner", 20);
+    const receipt = finalizeHookHealth(state, {
+      finished_at_ms: 60,
+      finished_rss_bytes: 0,
+      pid: 1,
+    });
+    expect(receipt).not.toHaveProperty("phase_startup_ms");
+    expect(receipt).toMatchObject({ phase_input_ms: 50, phase_owner_ms: 0, phase_rest_ms: 10 });
   });
 
   test("prefers degraded over skipped when an internal phase failed", () => {

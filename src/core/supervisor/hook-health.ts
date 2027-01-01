@@ -1,8 +1,11 @@
 import { type EventAdapterIdV3, normalizeEventAdapterIdV3 } from "../events/v3/adapter-id.ts";
+import { wiredHookTimeoutSec } from "../hooks/adapter/events.ts";
 import {
   HOOK_HEALTH_EVENT,
+  HOOK_HEALTH_PHASES,
   HOOK_HEALTH_RECEIPT_VERSION,
   type HookHealthOutcome,
+  type HookHealthPhase,
 } from "../hooks/health.ts";
 import type { HarneryLogRecordV1 } from "../storage/jsonl.ts";
 import type { SupervisorLogFeed } from "./contract.ts";
@@ -11,6 +14,8 @@ export const SUPERVISOR_HOOK_HEALTH_SCHEMA_VERSION = 1 as const;
 export const SUPERVISOR_HOOK_HEALTH_RECENT_LIMIT = 50;
 export const SUPERVISOR_HOOK_HEALTH_AGGREGATE_LIMIT = 40;
 export const SUPERVISOR_SLOW_COMPLETED_HOOK_MS = 30_000;
+/** Share of a hook's own timeout at which a completed run counts as slow. */
+export const SUPERVISOR_SLOW_HOOK_TIMEOUT_SHARE = 0.9;
 export const SUPERVISOR_HIGH_COMPLETED_HOOK_RSS_BYTES = 512 * 1024 * 1024;
 export const SUPERVISOR_HOOK_RETRY_CLUSTER_COUNT = 3;
 export const SUPERVISOR_HOOK_RETRY_CLUSTER_WINDOW_MS = 5 * 60_000;
@@ -33,6 +38,22 @@ export interface CompletedHookHealth {
   owner_id?: string;
   skipped_reason?: string;
   v3_state?: string;
+  /** Milliseconds per phase, for receipts that recorded them. */
+  phase_ms?: Partial<Record<HookHealthPhase, number>>;
+}
+
+/**
+ * Duration at which a completed hook counts as slow: most of the way to the
+ * timeout its adapter kills it at, and never above the general limit, which
+ * also applies to hooks without a timeout.
+ */
+export function slowCompletedHookMs(hook: { adapter: string; hook_name: string }): number {
+  const timeoutSec = wiredHookTimeoutSec(hook.adapter, hook.hook_name);
+  if (timeoutSec === undefined) return SUPERVISOR_SLOW_COMPLETED_HOOK_MS;
+  return Math.min(
+    SUPERVISOR_SLOW_COMPLETED_HOOK_MS,
+    Math.round(timeoutSec * 1000 * SUPERVISOR_SLOW_HOOK_TIMEOUT_SHARE),
+  );
 }
 
 export interface HookHealthAggregate {
@@ -113,9 +134,8 @@ export function projectHookHealth(feed: SupervisorLogFeed, now = new Date()): Su
       invocation_count: parsed.length,
       degraded_count: parsed.filter((receipt) => receipt.outcome === "degraded").length,
       faulted_count: parsed.filter((receipt) => receipt.outcome === "faulted").length,
-      slow_count: parsed.filter(
-        (receipt) => receipt.duration_ms >= SUPERVISOR_SLOW_COMPLETED_HOOK_MS,
-      ).length,
+      slow_count: parsed.filter((receipt) => receipt.duration_ms >= slowCompletedHookMs(receipt))
+        .length,
       high_memory_count: parsed.filter(
         (receipt) => receipt.rss_end_bytes >= SUPERVISOR_HIGH_COMPLETED_HOOK_RSS_BYTES,
       ).length,
@@ -188,7 +208,20 @@ export function parseCompletedHookHealth(
     ...optionalToken("owner_id", record.fields.owner_id),
     ...optionalToken("skipped_reason", record.fields.skipped_reason),
     ...optionalToken("v3_state", record.fields.v3_state),
+    ...phaseDurations(record.fields),
   };
+}
+
+/** Phase timings explain a receipt but never decide whether it is valid. */
+function phaseDurations(
+  fields: HarneryLogRecordV1["fields"],
+): Pick<CompletedHookHealth, "phase_ms"> {
+  const phases: Partial<Record<HookHealthPhase, number>> = {};
+  for (const phase of HOOK_HEALTH_PHASES) {
+    const value = integer(fields[`phase_${phase}_ms`]);
+    if (value !== undefined) phases[phase] = value;
+  }
+  return Object.keys(phases).length > 0 ? { phase_ms: phases } : {};
 }
 
 function aggregateHookHealth(receipts: readonly CompletedHookHealth[]): HookHealthAggregate[] {

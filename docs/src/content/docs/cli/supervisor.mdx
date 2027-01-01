@@ -38,6 +38,10 @@ outcome of `completed`, `skipped`, `degraded`, or `faulted`. It excludes raw
 payloads, commands, prompts, tool input and output, paths, and error messages.
 The supervisor keeps at most 50 recent receipts and 40 per-hook aggregates.
 
+A receipt also splits the run into phases, in milliseconds: `startup` (the
+runtime's own start, which `duration_ms` leaves out), `input`, `owner`,
+`prepare`, `record` and `rest`. A phase the run never reached is absent.
+
 Completed hook RSS is a start and completion point sample for the hook process.
 It is not a process-tree peak or proof of a leak. The existing live hook rows
 remain the source for processes that are still running.
@@ -127,8 +131,11 @@ its bounded log evidence is truncated, malformed, or unreadable. Atomic private
 JSON writes prevent dashboard readers from seeing partial frames.
 
 The completed-hook projection opens findings for degraded or faulted internal
-outcomes, completed invocations lasting at least 30 seconds, completed RSS
-samples of at least 512 MiB, and three retry workers inside five minutes. These
+outcomes, slow completed invocations, completed RSS samples of at least 512 MiB,
+and three retry workers inside five minutes. An invocation is slow at 90% of the
+timeout its adapter sets for that hook (18 seconds for most Codex and
+Antigravity hooks, 2.7 seconds for Codex `session-end`), or at 30 seconds when
+the hook has no timeout. These
 thresholds only create evidence for inspection. They do not change hook or
 adapter behavior.
 

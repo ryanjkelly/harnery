@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5391,6 +5392,37 @@ describe("event ledger V3 hook intake spool", () => {
     );
     expect(afterEnd.state).toBe("missing_session_start");
   });
+
+  test("an onboarding diagnostic tells a replaced ledger from a start never recorded", () => {
+    const reasonFor = (prepare: (root: string) => void): unknown => {
+      const root = candidateRoot();
+      prepare(root);
+      recordHookSignalV3(
+        baseInput(root, "user-prompt-submit", parsed({ session_id: "s", prompt: "p" })),
+      );
+      const directory = join(root, LEDGER_ROOT, "diagnostics");
+      const names = readdirSync(directory).filter((n) => n.startsWith("mid_flight_onboarding-"));
+      expect(names).toHaveLength(1);
+      return JSON.parse(readFileSync(join(directory, names[0]!), "utf8")).reason;
+    };
+    const archiveState = (root: string, corrupt = false) => {
+      recordHookSignalV3(baseInput(root, "session-start", parsed({ session_id: "s" })));
+      const live = statePathFor(root);
+      const archived = join(
+        root,
+        ".harnery/ledgers/v3-archives/epoch-20270101000000000/private-producers/claude-code",
+        basename(live),
+      );
+      mkdirSync(dirname(archived), { recursive: true });
+      renameSync(live, archived);
+      if (corrupt) writeFileSync(archived, "{");
+    };
+    expect(reasonFor(() => {})).toBe("start_not_recorded");
+    expect(reasonFor((root) => archiveState(root))).toBe("ledger_replaced");
+    // An unreadable archive still onboards the session, without a reason.
+    expect(reasonFor((root) => archiveState(root, true))).toBeUndefined();
+    // Three ledgers, each with durable writes, are slow on a busy machine.
+  }, 30_000);
 
   test("onboarding opens a turn for in-turn signals and abstains for the rest", () => {
     // A turn terminal is the sharpest case: before onboarding opened a turn,
