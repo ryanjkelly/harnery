@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import { TUNNEL_DIR_ENV } from "../../lib/tunnel/state.ts";
 import {
@@ -169,7 +169,8 @@ describe("artifact delivery cards", () => {
           webPort: 5100,
           mobile,
         });
-      const folder = created.path.slice(realpathSync(repoRoot).length);
+      // A URL path, so always "/" even where the folder's own path uses "\".
+      const folder = created.path.slice(realpathSync(repoRoot).length).replaceAll(sep, "/");
 
       const office = render(false);
       expect(office.markdown).toContain(

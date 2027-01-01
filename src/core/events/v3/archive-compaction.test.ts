@@ -82,7 +82,9 @@ describe("closed epoch compaction", () => {
     expect(contents().sort()).toEqual(["active.ndjson.zst", "genesis.json"]);
     expect(readEventFileV3(eventFileV3(old)!).toString()).toBe(rows);
     expect(lstatSync(eventFileV3(old)!).size).toBeLessThan(rows.length / 10);
-    expect(lstatSync(eventFileV3(old)!).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(lstatSync(eventFileV3(old)!).mode & 0o777).toBe(0o600);
+    }
     const entry = inventoryEventV3Archives(repo, { now, policy }).find((row) => row.path === old);
     expect(entry?.last_modified_at).toBe(daysAgo(9).toISOString());
     for (const kept of [recent, newest]) {
