@@ -1744,7 +1744,8 @@ describe("the agent-hook bridge when its launcher cannot start", () => {
 
   test("a spawn that throws at once is a failed result, not a rejection", async () => {
     // Node and Bun both refuse a NUL byte in an argument before starting anything.
-    expect(await launch("./agent\0hook", tmpdir())).toMatchObject({
+    // It is in the folder name, because Windows runs another file of that folder.
+    expect(await launch("./bin\0/agent-hook", tmpdir())).toMatchObject({
       exitCode: null,
       timedOut: false,
       error: expect.stringContaining("null bytes"),
