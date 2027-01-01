@@ -4,7 +4,7 @@
  * process chain of fake agent programs.
  */
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +12,10 @@ import { join, resolve } from "node:path";
 import { readLedgerV3 } from "../../src/core/events/v3/reader.ts";
 import { initializeV3Fixture } from "../helpers/event-v3-runtime.ts";
 import { removeDir } from "../helpers/remove-dir.ts";
+
+// Each test starts several real CLI processes that flush to disk, which can pass
+// Bun's five-second default on a loaded machine. This is a hang guard only.
+setDefaultTimeout(15_000);
 
 const HARN = resolve(import.meta.dir, "../../bin/harn.mjs");
 const sandboxes: string[] = [];
