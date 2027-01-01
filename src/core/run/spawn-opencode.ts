@@ -2,8 +2,8 @@
  * opencode spawn adapter: runs one subagent as a headless `opencode run`
  * subprocess with `--format json`.
  *
- * Contract notes (verified 2026-09-20 against opencode v2.0.11: a
- * `--format json` run streams NDJSON parts and a `PONG` probe round-trips):
+ * Contract notes (verified 2027-01-01 against opencode v2.3.2: a
+ * `--format json` run with a scripted model streams NDJSON parts):
  * - `opencode run --format json --model <provider/model#variant> "<prompt>"`
  *   prints one JSON object per line (NDJSON). Each line carries `sessionID`;
  *   the assistant answer is the concatenation of `type:"text"` parts.

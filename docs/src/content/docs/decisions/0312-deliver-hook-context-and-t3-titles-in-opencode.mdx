@@ -10,7 +10,9 @@ sidebar:
 **Status:** Accepted. Amends [ADR 0189](/decisions/0189-opencode-adapter/) and
 [ADR 0247](/decisions/0247-set-the-session-title-on-the-client/) and, for
 OpenCode workers, [ADR 0268](/decisions/0268-link-client-delegated-workers/).
-Amended 2027-01-01: see [the update](#update-store-reads-that-fail-and-sessions-named-before-the-lookup).
+Amended 2027-01-01: see the updates on
+[the thread lookup](#update-store-reads-that-fail-and-sessions-named-before-the-lookup)
+and [the closing reply](#update-what-counts-as-the-closing-reply).
 
 ## Context
 
@@ -154,3 +156,20 @@ Leaving older sessions alone was considered, since a stored surface is otherwise
 final. The conditions above were preferred because they cannot replace a title
 somebody chose, and the alternative was a placeholder title for the rest of the
 session.
+
+## Update: what counts as the closing reply
+
+The first version read the newest assistant message. That message can hold no
+text, can belong to a newer turn, or can be unavailable. Each case could be recorded
+as a missing status box.
+
+**The closing reply is the newest assistant message with text in the turn that
+ended.** A status box shown before a later tool call still counts when the agent
+writes nothing after that call. If it writes more text, that text is the closing
+reply and must contain the box. Text written before a prompt that joined the
+running turn does not answer that prompt, so it is not used.
+
+**A reply that could not be read is unknown.** The plugin then sends no reply
+text, and Harnery records no closing-step results for that turn. The next prompt
+does not say that a step was missed. A turn that was read and had no text is
+different: its box is recorded as missing.
