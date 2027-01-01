@@ -5,13 +5,13 @@
  */
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { readLedgerV3 } from "../../src/core/events/v3/reader.ts";
 import { initializeV3Fixture } from "../helpers/event-v3-runtime.ts";
 import { removeDir } from "../helpers/remove-dir.ts";
+import { runProcess } from "../helpers/run-process.ts";
 
 // Each test starts several real CLI processes that flush to disk, which can pass
 // Bun's five-second default on a loaded machine. This is a hang guard only.
@@ -37,9 +37,9 @@ function harnAgents(chain: string[], env: Record<string, string>, args = ["heal"
     return program;
   });
   const argv = [...programs, process.execPath, HARN, "agents", ...args, "--json"];
-  const out = spawnSync(argv[0]!, argv.slice(1), {
+  const phase = `harn agents ${args.join(" ")} under ${chain.join(" > ") || "no agent"}`;
+  const out = runProcess(phase, argv, {
     cwd: root,
-    encoding: "utf8",
     env: { HOME: root, PATH: process.env.PATH ?? "", HARNERY_COORD_ROOT_OVERRIDE: root, ...env },
   });
   const started = readLedgerV3(root)

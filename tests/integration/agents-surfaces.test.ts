@@ -1,5 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -32,6 +31,11 @@ import {
 import { readLedgerV3 } from "../../src/core/events/v3/reader.ts";
 import { peerInbox } from "../../src/core/inbox/peer-messages.ts";
 import { removeDir } from "../helpers/remove-dir.ts";
+import { runProcess } from "../helpers/run-process.ts";
+
+// Every test starts real CLI processes. The limit must outlast the deadline
+// `runProcess` gives each one, so a hang is reported by command.
+setDefaultTimeout(15_000);
 
 const HARNERY_DIR = path.resolve(import.meta.dir, "../..");
 // The `.mjs` launcher through the running runtime, not the bash wrapper, which
@@ -90,9 +94,8 @@ function makeSandbox(): string {
 }
 
 function harn(root: string, args: string[], extraEnv: Record<string, string> = {}) {
-  return spawnSync(process.execPath, [HARN, ...args], {
+  return runProcess(`harn ${args.join(" ")}`, [process.execPath, HARN, ...args], {
     cwd: root,
-    encoding: "utf8",
     env: {
       ...process.env,
       HARNERY_COORD_ROOT_OVERRIDE: root,
@@ -545,48 +548,54 @@ process.exit(73);
     expect(`${result.stdout}\n${result.stderr}`).not.toContain("no_pidmap_entry");
   });
 
-  test("CLI operation replay preserves one child message and exposes unknown parent evidence", () => {
-    const root = makeSandbox();
-    addTarget(root);
-    const args = [
-      "agents",
-      "ping",
-      "Target",
-      "same exact intent",
-      "--operation-id",
-      "cli-frozen-operation",
-      "--json",
-    ];
-    const first = harn(root, args);
-    const second = harn(root, args);
-    expect(first.status).toBe(0);
-    expect(second.status).toBe(0);
-    const data = JSON.parse(first.stdout);
-    expect(data).toMatchObject({
-      operation_id: "cli-frozen-operation",
-      complete: true,
-      child: { ok: true, target: { instance_id: TARGET } },
-      parent_reference: { state: "unknown" },
-      parent_copy: { state: "skipped" },
-    });
-    expect(JSON.parse(second.stdout).child.message_id).toBe(data.child.message_id);
-    expect(peerInbox(root).pending(TARGET)).toHaveLength(1);
-    const conflict = harn(root, [
-      "agents",
-      "ping",
-      "Target",
-      "changed intent",
-      "--operation-id",
-      "cli-frozen-operation",
-      "--json",
-    ]);
-    expect(conflict.status).toBe(1);
-    expect(JSON.parse(conflict.stdout)).toMatchObject({
-      ok: false,
-      code: "operation_conflict",
-      complete: false,
-    });
-  });
+  // Replay across three separate processes is the point here. The limit leaves
+  // room for two slow starts before a third that hangs.
+  test(
+    "CLI operation replay preserves one child message and exposes unknown parent evidence",
+    () => {
+      const root = makeSandbox();
+      addTarget(root);
+      const args = [
+        "agents",
+        "ping",
+        "Target",
+        "same exact intent",
+        "--operation-id",
+        "cli-frozen-operation",
+        "--json",
+      ];
+      const first = harn(root, args);
+      const second = harn(root, args);
+      expect(first.status).toBe(0);
+      expect(second.status).toBe(0);
+      const data = JSON.parse(first.stdout);
+      expect(data).toMatchObject({
+        operation_id: "cli-frozen-operation",
+        complete: true,
+        child: { ok: true, target: { instance_id: TARGET } },
+        parent_reference: { state: "unknown" },
+        parent_copy: { state: "skipped" },
+      });
+      expect(JSON.parse(second.stdout).child.message_id).toBe(data.child.message_id);
+      expect(peerInbox(root).pending(TARGET)).toHaveLength(1);
+      const conflict = harn(root, [
+        "agents",
+        "ping",
+        "Target",
+        "changed intent",
+        "--operation-id",
+        "cli-frozen-operation",
+        "--json",
+      ]);
+      expect(conflict.status).toBe(1);
+      expect(JSON.parse(conflict.stdout)).toMatchObject({
+        ok: false,
+        code: "operation_conflict",
+        complete: false,
+      });
+    },
+    { timeout: 30_000 },
+  );
 
   // A real V3 ledger and three fresh CLI processes can exceed five seconds on
   // a shared runner. Keep the same bounded allowance as the other CLI checks.
