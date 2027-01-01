@@ -11,8 +11,14 @@
  *   rather than a single result envelope (there is no `type:"result"` line).
  * - `run` connects to the shared background service by default; a workflow
  *   child inherits whatever service is discovered, matching interactive runs.
- * - No per-run cost surface in the stream (cost lives in `session export`) →
- *   left undefined. No max-turns equivalent → `maxTurns` accepted and ignored.
+ * - Cost is the sum of the `step_finish` lines: the observed step cost of this
+ *   session, kept on a failed run. It is a minimum, because helper sessions,
+ *   titles and compaction are not in the stream, and it stays undefined when
+ *   OpenCode reports no price. `session export` is the fuller record.
+ * - No max-turns equivalent → `maxTurns` accepted and ignored.
+ * - A binary older than `opencodeFacts.minimumVersion` is refused before launch:
+ *   its tool shells carry no session id, so a worker's coordination commands
+ *   could run as another agent. An unreadable version launches as before.
  * - OpenCode selects reasoning through the model id variant, so there is no
  *   effort flag; `effortValues` is empty and a supplied effort is rejected.
  *
@@ -21,7 +27,12 @@
  * environment.
  */
 
-import { opencodeProfile, parseOpenCodeStream } from "../../lib/agent-launch/index.ts";
+import {
+  opencodeFacts,
+  opencodeProfile,
+  parseOpenCodeStream,
+} from "../../lib/agent-launch/index.ts";
+import { checkMinimumVersion, probeCliVersion } from "../../lib/agent-launch/version.ts";
 import { exec } from "../../lib/exec.ts";
 import { builtinAdapterProfile, validateAdapterEffort } from "../adapters/profiles.ts";
 import type { AdapterInvocation, AdapterRawResult } from "../adapters/types.ts";
@@ -52,6 +63,17 @@ export function normalizeOpenCodeResult(raw: AdapterRawResult): SpawnResult {
   return spawnResultFromReply(opencodeProfile.parseReply(toRawRun(raw)), raw);
 }
 
+/** The refusal for an OpenCode older than the minimum, or undefined when it may launch. */
+export function openCodeVersionRefusal(versionLine: string | null): string | undefined {
+  if (checkMinimumVersion(opencodeFacts, versionLine) !== "below") return undefined;
+  const version = /\d+\.\d+\.\d+\S*/.exec(versionLine ?? "")?.[0];
+  return (
+    `opencode ${version} is older than ${opencodeFacts.minimumVersion}, the first supported version: ` +
+    "its tool shells do not say which session they belong to. " +
+    `Upgrade with: opencode upgrade ${opencodeFacts.minimumVersion}`
+  );
+}
+
 export const openCodeSpawner: Spawner = async (req: SpawnRequest): Promise<SpawnResult> => {
   const t0 = Date.now();
   let invocation: AdapterInvocation;
@@ -61,12 +83,27 @@ export const openCodeSpawner: Spawner = async (req: SpawnRequest): Promise<Spawn
     return { ok: false, text: "", durationMs: 0, error: (error as Error).message };
   }
 
+  const env = buildChildEnv(req.runId, {
+    subscriptionOnly: req.subscriptionOnly,
+    agentId: req.agentId,
+  });
+  const refusal = openCodeVersionRefusal(
+    await probeCliVersion(opencodeFacts.binary, { cwd: req.cwd, env, timeoutMs: req.timeoutMs }),
+  );
+  if (refusal) {
+    // Like a missing binary: this machine's setup, not the worker's work.
+    return {
+      ok: false,
+      text: "",
+      durationMs: Date.now() - t0,
+      error: refusal,
+      class: "environment",
+    };
+  }
+
   const r = await exec(invocation.argv, {
     cwd: req.cwd,
-    env: buildChildEnv(req.runId, {
-      subscriptionOnly: req.subscriptionOnly,
-      agentId: req.agentId,
-    }),
+    env,
     timeout: req.timeoutMs,
     processGroup: true,
   });

@@ -91,6 +91,11 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 const name = ${JSON.stringify(name)};
 const args = process.argv.slice(2);
+// A version probe is not a launch, so it is answered without being recorded.
+if (name === "opencode" && args[0] === "--version") {
+  console.log("opencode v999.0.0");
+  process.exit(0);
+}
 const file = join(${JSON.stringify(captureDir)}, process.pid + "." + name + ".json");
 writeFileSync(file, JSON.stringify({ argv: [name, ...args], env: process.env }));
 switch (name) {

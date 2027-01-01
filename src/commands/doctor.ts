@@ -45,6 +45,7 @@ import {
 } from "../core/events/v3/producers/diagnostic-summaries.ts";
 import { eventV3DiagnosticsRootV3 } from "../core/events/v3/writer.ts";
 import { ADAPTER_SPECS, type AdapterId } from "../core/hooks/adapter/events.ts";
+import { OPENCODE_PLUGIN_ENTRY } from "../core/hooks/adapter/opencode-plugin.ts";
 import { loadAdapterWiring, summarizeAdapterWiring } from "../core/hooks/adapter/wiring.ts";
 import {
   type CodexHookAuthorizationResult,
@@ -67,9 +68,12 @@ import {
   scheduleProblemHint,
 } from "../core/schedule/cue.ts";
 import { probeBilling } from "../lib/agent-launch/billing.ts";
+import { opencodeFacts } from "../lib/agent-launch/clis/opencode.ts";
+import { checkMinimumVersion } from "../lib/agent-launch/version.ts";
 import { checkGitHooks, gitHooksInstalled } from "../lib/instructions/git-hooks.ts";
 import { findRg, installRg, managedRgPath, rgInstallSupported } from "../lib/tools/ripgrep.ts";
 import { type RouteInstance, readT3Instances } from "../lib/usage-route.ts";
+import { whichBin } from "../lib/which.ts";
 
 type Severity = "ok" | "info" | "warn" | "fail";
 
@@ -223,6 +227,11 @@ export async function runChecks(): Promise<Check[]> {
   const probed = BUILTIN_ADAPTER_IDS.map((id) => ({ id, ...checkWorkflowAdapter(id) }));
   const workflow = optionalWhenAnotherAdapterIsInstalled(probed);
   const installed = workflow.filter((w) => w.installed).map((w) => w.id as AdapterId);
+  const openCodeRuntime = openCodeRuntimeCheck({
+    executable: whichBin(opencodeFacts.binary),
+    versionLine: workflow.find((w) => w.id === "opencode")?.version ?? null,
+    plugin: root ? installedOpenCodePlugin(root) : null,
+  });
   const codexAuthorization = await checkCodexHookAuthorization(installed, codexWslStatus);
   const schedule = root
     ? scheduleDoctorChecks(await assessScheduleHealth({ coordRoot: root }), resolveBinName(root))
@@ -243,6 +252,7 @@ export async function runChecks(): Promise<Check[]> {
     ...(codexWindowsRoute ? [codexWindowsRoute] : []),
     ...(codexHookRuns ? [codexHookRuns] : []),
     ...workflow.map((w) => w.check),
+    ...(openCodeRuntime ? [openCodeRuntime] : []),
     checkRestic(),
     ...(backupSetup ? [backupSetup] : []),
     ...schedule,
@@ -665,7 +675,11 @@ function whichVersion(bin: string, args: string[] = ["--version"]): { ok: boolea
  * Reports `installed` alongside the check so `checkAdapterHooks` can reuse the
  * probe instead of spawning every adapter CLI a second time.
  */
-function checkWorkflowAdapter(adapter: AdapterName): { check: Check; installed: boolean } {
+function checkWorkflowAdapter(adapter: AdapterName): {
+  check: Check;
+  installed: boolean;
+  version?: string;
+} {
   const bin = ADAPTER_BINARIES[adapter];
   const name = `workflow:${adapter}`;
   const r = whichVersion(bin);
@@ -693,6 +707,7 @@ function checkWorkflowAdapter(adapter: AdapterName): { check: Check; installed: 
           detail: `${missingLoginDetail(r.out, probe.loginLocation)} (signed in via ${other})`,
         },
         installed: true,
+        version: r.out,
       };
     }
     return {
@@ -704,6 +719,7 @@ function checkWorkflowAdapter(adapter: AdapterName): { check: Check; installed: 
         hint: ADAPTER_LOGIN_HINTS[adapter],
       },
       installed: true,
+      version: r.out,
     };
   }
   const billing =
@@ -715,6 +731,68 @@ function checkWorkflowAdapter(adapter: AdapterName): { check: Check; installed: 
   return {
     check: { name, scope: "runtime", severity: "ok", detail: `${r.out} — ${billing}` },
     installed: true,
+    version: r.out,
+  };
+}
+
+/** The Harnery plugin installed in this project, as its own header states it. */
+export interface InstalledOpenCodePlugin {
+  /** The source hash in the ownership header; null when the file is not Harnery's. */
+  hash: string | null;
+  /** Whether it matches what this Harnery would install. */
+  current: boolean;
+}
+
+function installedOpenCodePlugin(root: string): InstalledOpenCodePlugin | null {
+  let content: string;
+  try {
+    content = readFileSync(path.join(root, OPENCODE_PLUGIN_ENTRY), "utf8");
+  } catch {
+    return null;
+  }
+  return {
+    hash: /^\/\/ harnery:generated opencode-plugin v=([0-9a-f]{8});/.exec(content)?.[1] ?? null,
+    current: !loadAdapterWiring(root).some((status) => status.adapter === "opencode"),
+  };
+}
+
+/**
+ * Which OpenCode a shell on this machine starts, and whether it is new enough.
+ * Null when there is neither a CLI nor a plugin. Only the PATH executable is
+ * read: an app can bundle its own OpenCode at another version, and a running
+ * server keeps the version and plugin it loaded at start. `adapter hooks` owns
+ * the remedy for a plugin that is out of date, so this only names the build.
+ */
+export function openCodeRuntimeCheck(input: {
+  executable: string | undefined;
+  versionLine: string | null;
+  plugin: InstalledOpenCodePlugin | null;
+  home?: string;
+}): Check | null {
+  const { executable, versionLine, plugin } = input;
+  if (!executable && !plugin) return null;
+  const base = { name: "opencode runtime", scope: "runtime" as const };
+  const pluginText = plugin
+    ? `plugin ${plugin.hash ?? "not harnery's"} (${plugin.current ? "current" : "not current"})`
+    : "no harnery plugin in this project";
+  if (!executable) {
+    return { ...base, severity: "info", detail: `opencode is not on PATH; ${pluginText}` };
+  }
+  const where = `${formatHomePath(executable, input.home)} (${versionLine ?? "version unreadable"})`;
+  const minimum = opencodeFacts.minimumVersion;
+  const standing = checkMinimumVersion(opencodeFacts, versionLine);
+  if (standing === "ok") return { ...base, severity: "ok", detail: `${where}; ${pluginText}` };
+  return {
+    ...base,
+    severity: "warn",
+    detail:
+      standing === "below"
+        ? `${where} is older than ${minimum}: workflow launches refuse it, and its tool shells do not name their session; ${pluginText}`
+        : `${where}; cannot confirm it is ${minimum} or newer; ${pluginText}`,
+    hint:
+      standing === "below"
+        ? `opencode upgrade ${minimum}  (then restart any running OpenCode server)`
+        : "run `opencode --version` to see why it cannot be read",
   };
 }
 

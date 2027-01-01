@@ -71,6 +71,11 @@ export interface CliFacts {
   binary: string;
   installHint: string;
   loginHint: string;
+  /**
+   * The oldest CLI version whose behavior Harnery relies on, as `x.y.z`.
+   * `doctor` warns below it and a workflow launch refuses. Absent: no minimum.
+   */
+  minimumVersion?: string;
   /** The API-key variable that would bill per token instead of the subscription. */
   apiKeyEnv: string;
   effortValues: readonly string[];
@@ -127,6 +132,7 @@ export interface CliReply {
   ok: boolean;
   text: string;
   sessionId?: string;
+  /** Cost the CLI reported. Absent means unknown, never free. Kept on a failed reply when known. */
   costUsd?: number;
   /** Actions Antigravity's read-only rules refused. */
   deniedActions?: string[];

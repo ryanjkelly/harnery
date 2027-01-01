@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
   bunCheck,
   type Check,
@@ -14,6 +14,7 @@ import {
   findAlternateSignedInProfile,
   missingLoginDetail,
   nodeCheck,
+  openCodeRuntimeCheck,
   optionalWhenAnotherAdapterIsInstalled,
   runChecks,
 } from "../../src/commands/doctor.ts";
@@ -426,5 +427,40 @@ describe("findAlternateSignedInProfile", () => {
       }),
     });
     expect(found).toBeNull();
+  });
+});
+
+describe("opencode runtime", () => {
+  const home = join(tmpdir(), "doctor-opencode-home");
+  const executable = join(home, "bin", "opencode");
+  const plugin = { hash: "abcd1234", current: true };
+  const check = (versionLine: string | null, extra = {}) =>
+    openCodeRuntimeCheck({ executable, versionLine, plugin, home, ...extra });
+
+  test("below the minimum warns with the executable, version and upgrade", () => {
+    const old = check("opencode v2.0.11");
+    expect(old).toMatchObject({ severity: "warn", scope: "runtime" });
+    expect(old?.detail).toContain(`~${sep}bin${sep}opencode (opencode v2.0.11) is older than 2.3.2`);
+    expect(old?.hint).toStartWith("opencode upgrade 2.3.2");
+  });
+
+  test("at or above the minimum is ok and names the plugin build", () => {
+    for (const line of ["opencode v2.3.2", "opencode v2.10.0"]) {
+      expect(check(line)).toMatchObject({ severity: "ok" });
+      expect(check(line)?.detail).toContain("plugin abcd1234 (current)");
+    }
+    expect(check("opencode v2.3.2", { plugin: { hash: null, current: false } })?.detail).toContain(
+      "plugin not harnery's (not current)",
+    );
+  });
+
+  test("an unreadable version warns without calling it old", () => {
+    expect(check(null)?.severity).toBe("warn");
+    expect(check(null)?.detail).toContain("cannot confirm it is 2.3.2 or newer");
+  });
+
+  test("a missing binary is informational with a plugin, silent without one", () => {
+    expect(check(null, { executable: undefined })).toMatchObject({ severity: "info" });
+    expect(check(null, { executable: undefined, plugin: null })).toBeNull();
   });
 });
