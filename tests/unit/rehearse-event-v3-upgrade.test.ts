@@ -11,6 +11,7 @@ import {
   type Fingerprint,
   failedCases,
   measureRoot,
+  openCodePayload,
   PLANNED_ADDED_CAPABILITY_DIGESTS,
   parseArgs,
   parseCheck,
@@ -61,7 +62,7 @@ describe("rehearsal arguments", () => {
   test("defaults and flags", () => {
     expect(parseArgs([], "/checkout")).toEqual({
       candidate: "/checkout",
-      baselines: ["0.53.1", "0.59.0"],
+      baselines: ["0.53.1", "0.59.0", "0.60.0"],
       json: false,
       keep: false,
     });
@@ -94,6 +95,10 @@ describe("case data", () => {
       "baseline-meets-candidate-epoch",
       "rotation-with-both",
       "alternation",
+      "opencode-alternation",
+      "opencode-session-crosses-cutover",
+      "opencode-session-crosses-builds",
+      "opencode-subagent-crosses-builds",
       "baseline-explicit-init",
       "baseline-explicit-initialize",
       "baseline-late-writer",
@@ -113,6 +118,10 @@ describe("case data", () => {
     const kinds = Object.fromEntries(CASES.map((entry) => [entry.name, entry.kind]));
     expect(kinds["baseline-explicit-init"]).toBe("record");
     expect(kinds["baseline-late-writer"]).toBe("record");
+    expect(kinds["opencode-alternation"]).toBe("must");
+    expect(kinds["opencode-session-crosses-cutover"]).toBe("record");
+    expect(kinds["opencode-session-crosses-builds"]).toBe("record");
+    expect(kinds["opencode-subagent-crosses-builds"]).toBe("record");
     expect(kinds["capability-digests-equal"]).toBe("must");
     expect(kinds["candidate-antigravity-hook"]).toBe("must");
   });
@@ -138,12 +147,42 @@ describe("case data", () => {
       action: "stage-late-rows",
       from: ["b-a", "b-b"],
     });
+    expect(
+      parseStep("c-t hook user-prompt-submit adapter=opencode session=child parent=main"),
+    ).toMatchObject({ adapter: "opencode", session: "child", parent: "main" });
+    expect(() => parseStep("c-t hook user-prompt-submit session=child")).toThrow("bad step");
     expect(() => parseStep("c-x hook")).toThrow("bad step");
     expect(() => parseStep("wipe init")).toThrow("bad step");
     expect(() => parseStep("c-x launch")).toThrow("bad step");
   });
 
+  test("every OpenCode step has a payload, and a subagent names its parent", () => {
+    for (const step of CASES.flatMap((entry) => entry.steps)) {
+      if (step.adapter !== "opencode") continue;
+      expect(openCodePayload(step, "/root")).toMatchObject({ cwd: "/root" });
+    }
+    const spec = (event: string) =>
+      parseStep(`c-t hook ${event} adapter=opencode session=child parent=main`);
+    const ids = { parent_session_id: "ses_rehearsal_main" };
+    expect(openCodePayload(spec("user-prompt-submit"), "/root")).toMatchObject({
+      ...ids,
+      session_id: "ses_rehearsal_child",
+      agent_id: "ses_rehearsal_child",
+    });
+    expect(openCodePayload(spec("sub-agent-stop"), "/root")).toMatchObject({
+      ...ids,
+      session_id: "ses_rehearsal_main",
+      subagent_id: "ses_rehearsal_child",
+    });
+    expect(() => openCodePayload(spec("notification"), "/root")).toThrow("no OpenCode payload");
+  });
+
   test("check specs", () => {
+    expect(parseCheck("appended b-1 shared")).toEqual({
+      type: "appended",
+      step: "b-1",
+      shared: true,
+    });
     expect(parseCheck("archives b-1..c-2 = 3 fenced")).toEqual({
       type: "archives",
       from: "b-1",
@@ -189,6 +228,13 @@ describe("expectation evaluator", () => {
     expect(evaluateCheck(check, [wrote], differentSchema).verdict).toBe("fail");
     const passing = record("b", facts(), facts());
     expect(evaluateCheck(check, [passing], same).verdict).toBe("pass");
+  });
+
+  test("a failed shared check is vacuous only while the epoch contracts differ", () => {
+    const dropped = record("b", facts(), facts());
+    const check = parseCheck("appended b shared");
+    expect(evaluateCheck(check, [dropped], newer).verdict).toBe("vacuous");
+    expect(evaluateCheck(check, [dropped], same).verdict).toBe("fail");
   });
 
   test("archive deltas span from before the first step to after the last", () => {

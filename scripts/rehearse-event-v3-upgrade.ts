@@ -11,16 +11,18 @@
  * run with Node as an install would run them.
  *
  * Every case runs in its own temporary coordination root. Each step records
- * both builds' `ledger-v3 status`, the archive folder count, the genesis id
- * and the active file's size and sha256 before and after, so "appended
- * nothing" and "replaced nothing" are measured facts. Expectations are data
+ * the archive folder count, the genesis id and the active file's size and
+ * sha256 before and after, so "appended nothing" and "replaced nothing" are
+ * measured facts. A case that checks a status also records both builds'
+ * `ledger-v3 status` at each step. Expectations are data
  * (CASES below): `must` cases fail the run, `record` cases only report.
  *
  *   bun scripts/rehearse-event-v3-upgrade.ts [--candidate <checkout>]
  *     [--baseline <version>]... [--case <name>] [--json] [--keep]
  *
- * By default it rehearses two baselines. A release whose epoch contract equals
- * the candidate's shares an epoch with it, so only an older one shows the fence.
+ * By default it rehearses three baselines. A release whose epoch contract equals
+ * the candidate's shares an epoch with it, so only an older one shows the fence,
+ * and only a sharing one can show that both builds' signals are recorded.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -38,20 +40,27 @@ const ACTIONS = [
   "stage-late-rows",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
+const ADAPTERS = ["claude-code", "antigravity", "opencode"] as const;
+export type Adapter = (typeof ADAPTERS)[number];
 
 export interface Step {
   label: string;
   build?: BuildName;
   action: Action;
   event?: string; // hook event for `hook` steps
-  adapter?: "claude-code" | "antigravity"; // hook adapter (default: claude-code)
+  adapter?: Adapter; // hook adapter (default: claude-code)
+  session?: string; // OpenCode session name (default: one session per build)
+  parent?: string; // OpenCode parent session name, for a subagent's signals
   rotate?: boolean; // set the rotation threshold to the active size, so this step rotates once
   from?: string[]; // `stage-late-rows`: steps whose last appended row is staged
 }
 
-/** `fenced` checks describe a baseline meeting a newer epoch; see `sameEpochContract`. */
+/**
+ * `fenced` checks describe a baseline meeting a newer epoch, `shared` checks two
+ * builds writing to one epoch; see `sameEpochContract`.
+ */
 type StepCheck = "appended" | "unchanged" | "genesis_changed" | "staged_absent";
-export type Check = { fenced?: boolean } & (
+export type Check = { fenced?: boolean; shared?: boolean } & (
   | { type: StepCheck; step: string }
   | { type: "archives"; from: string; to: string; equals: number }
   | { type: "genesis_same"; from: string; to: string }
@@ -114,7 +123,8 @@ const SESSION: Record<BuildName, string> = {
 // ── case data ────────────────────────────────────────────────────────────────
 
 /**
- * Step spec: `<label> <action> [hook event] [rotate] [from=<label>,...]`.
+ * Step spec: `<label> <action> [hook event] [rotate] [from=<label>,...]
+ *   [adapter=<id>] [session=<name>] [parent=<name>]`.
  * A `b-` label runs the baseline build, a `c-` label the candidate.
  */
 export function parseStep(spec: string): Step {
@@ -127,12 +137,15 @@ export function parseStep(spec: string): Step {
     if (token === "rotate") step.rotate = true;
     else if (token.startsWith("from=")) step.from = token.slice(5).split(",");
     else if (token.startsWith("adapter=")) {
-      const adapter = token.slice(8);
-      if (adapter !== "claude-code" && adapter !== "antigravity") {
-        throw new Error(`bad step: ${spec}`);
-      }
+      const adapter = ADAPTERS.find((id) => id === token.slice(8));
+      if (!adapter) throw new Error(`bad step: ${spec}`);
       step.adapter = adapter;
-    } else step.event = token;
+    } else if (token.startsWith("session=")) step.session = token.slice(8);
+    else if (token.startsWith("parent=")) step.parent = token.slice(7);
+    else step.event = token;
+  }
+  if ((step.session || step.parent) && step.adapter !== "opencode") {
+    throw new Error(`bad step: ${spec}`);
   }
   const runsBuild = ["init", "hook", "command", "initialize"].includes(action);
   if (runsBuild !== (step.build !== undefined) || (action === "hook") !== !!step.event) {
@@ -142,7 +155,7 @@ export function parseStep(spec: string): Step {
 }
 
 /**
- * Check spec, optionally ending in `fenced`:
+ * Check spec, optionally ending in `fenced` or `shared`:
  *   appended|unchanged|genesis-changed|staged-absent <step>
  *   archives <from>..<to> = <n>          (folders added from before <from> to after <to>)
  *   genesis-same <from>..<to>
@@ -151,11 +164,14 @@ export function parseStep(spec: string): Step {
  */
 export function parseCheck(spec: string): Check {
   const words = spec.trim().split(/\s+/);
-  const fenced = words.at(-1) === "fenced";
-  if (fenced) words.pop();
+  const flag: Pick<Check, "fenced" | "shared"> = {};
+  const scope = words.at(-1);
+  if (scope === "fenced" || scope === "shared") {
+    flag[scope] = true;
+    words.pop();
+  }
   const [kind, target = "", op, value = ""] = words;
   const [from = "", to = ""] = target.split("..");
-  const flag = fenced ? { fenced } : {};
   switch (kind) {
     case "appended":
     case "unchanged":
@@ -201,6 +217,17 @@ const alternation = Array.from(
   (_, i) => `b-${i + 1} ${PROMPT}; c-${i + 1} ${PROMPT}`,
 );
 
+const OPENCODE = "adapter=opencode";
+/** A prompt inside an open OpenCode turn adds no row, so each round starts or ends one. */
+const openCodeTurns = Array.from({ length: 10 }, (_, i) => {
+  const event = i % 2 === 0 ? PROMPT : "hook stop";
+  return `b-${i + 1} ${event} ${OPENCODE}; c-${i + 1} ${event} ${OPENCODE}`;
+});
+const appended = (labels: string[], scope = ""): string =>
+  labels.map((label) => `appended ${label} ${scope}`).join("; ");
+const rounds = (build: "b" | "c", count: number): string[] =>
+  Array.from({ length: count }, (_, i) => `${build}-${i + 1}`);
+
 export const CASES: CaseDef[] = [
   define(
     "candidate-serves-baseline-epoch",
@@ -241,6 +268,45 @@ export const CASES: CaseDef[] = [
     "must",
     `b-init init; b-start ${START}; c-start ${START}; ${alternation.join("; ")}`,
     "archives b-1..c-10 = 0; genesis-same c-start..c-10",
+  ),
+  // Each build has its own OpenCode session. A stable epoch is not enough:
+  // every signal must also have been recorded.
+  define(
+    "opencode-alternation",
+    "must",
+    `b-init init; c-start ${START} ${OPENCODE}; b-start ${START} ${OPENCODE};` +
+      openCodeTurns.join("; "),
+    `archives b-1..c-10 = 0; genesis-same c-start..c-10; ${appended(rounds("c", 10))};` +
+      appended(rounds("b", 10), "shared"),
+  ),
+  // A baseline session that was running when the candidate replaced the epoch,
+  // before and after it is resumed.
+  define(
+    "opencode-session-crosses-cutover",
+    "record",
+    `b-init init; b-start ${START} ${OPENCODE}; b-1 ${PROMPT} ${OPENCODE}; c-start ${START} ${OPENCODE};` +
+      `b-2 hook stop ${OPENCODE}; b-resume ${START} ${OPENCODE}; b-3 ${PROMPT} ${OPENCODE};` +
+      `b-4 hook stop ${OPENCODE}`,
+    `archives b-2..b-4 = 0; appended b-1; ${appended(["b-2", "b-3", "b-4"], "shared")}`,
+  ),
+  // One session that moves between the builds. It keeps the capability profile
+  // it started with, so a build that declares another one stops recording it.
+  define(
+    "opencode-session-crosses-builds",
+    "record",
+    `c-init init; c-start ${START} ${OPENCODE} session=both; c-1 ${PROMPT} ${OPENCODE} session=both;` +
+      `b-1 hook stop ${OPENCODE} session=both; c-2 ${PROMPT} ${OPENCODE} session=both;` +
+      `b-resume ${START} ${OPENCODE} session=both; b-2 hook stop ${OPENCODE} session=both`,
+    `archives b-1..b-2 = 0; ${appended(["c-1", "c-2"])}; ${appended(["b-1", "b-2"], "shared")}`,
+  ),
+  // The candidate records a subagent and the baseline then reports its end.
+  define(
+    "opencode-subagent-crosses-builds",
+    "record",
+    `c-init init; c-start ${START} ${OPENCODE} session=main; c-1 ${PROMPT} ${OPENCODE} session=main;` +
+      `c-child hook sub-agent-start ${OPENCODE} session=child parent=main;` +
+      `b-stop hook sub-agent-stop ${OPENCODE} session=child parent=main`,
+    `archives b-stop..b-stop = 0; appended c-child; appended b-stop shared`,
   ),
   define(
     "baseline-explicit-init",
@@ -343,8 +409,11 @@ export function checksForCase(def: CaseDef, prints: Record<BuildName, Fingerprin
 
 // ── pure parts ───────────────────────────────────────────────────────────────
 
-/** The oldest release still rehearsed, and the latest published one. */
-export const DEFAULT_BASELINES: readonly string[] = ["0.53.1", "0.59.0"];
+/**
+ * The oldest release still rehearsed, the last one with the earlier OpenCode
+ * profile, and the latest published one.
+ */
+export const DEFAULT_BASELINES: readonly string[] = ["0.53.1", "0.59.0", "0.60.0"];
 
 export type Options = {
   candidate: string;
@@ -382,7 +451,11 @@ export function parseArgs(argv: string[], defaultCandidate: string): Options {
   return options;
 }
 
-/** Equal epoch contracts mean no fence can be observed, so a failed `fenced` check is vacuous. */
+/**
+ * Equal epoch contracts mean no fence can be observed, so a failed `fenced`
+ * check is vacuous. Different ones mean the baseline is fenced out, so a failed
+ * `shared` check is.
+ */
 export function sameEpochContract(a: Fingerprint, z: Fingerprint): boolean {
   return a.manifest_version === z.manifest_version && a.schema_digest === z.schema_digest;
 }
@@ -398,12 +471,10 @@ export function evaluateCheck(
     return record;
   };
   const result = (ok: boolean, detail: string): CheckResult => {
-    if (!ok && check.fenced && sameEpochContract(prints.baseline, prints.candidate)) {
-      return {
-        check,
-        verdict: "vacuous",
-        detail: `${detail}; candidate epoch contract = baseline`,
-      };
+    const same = sameEpochContract(prints.baseline, prints.candidate);
+    if (!ok && (same ? check.fenced : check.shared)) {
+      const contract = `candidate epoch contract ${same ? "=" : "differs from"} baseline`;
+      return { check, verdict: "vacuous", detail: `${detail}; ${contract}` };
     }
     return { check, verdict: ok ? "pass" : "fail", detail };
   };
@@ -637,6 +708,43 @@ function runBin(
   };
 }
 
+const openCodeSession = (name: string): string => `ses_rehearsal_${name}`;
+
+/** What the OpenCode plugin sends `agent-hook` for each signal the cases use. */
+export function openCodePayload(step: Step, cwd: string): Record<string, unknown> {
+  const own = openCodeSession(step.session ?? step.build!);
+  const parent = step.parent ? openCodeSession(step.parent) : undefined;
+  const from = parent ? { agent_id: own, parent_session_id: parent } : {};
+  const delegation = { session_id: parent, parent_session_id: parent, subagent_id: own, cwd };
+  switch (step.event) {
+    case "session-start":
+      return {
+        hook_event_name: "SessionStart",
+        session_id: own,
+        cwd,
+        source: step.label.endsWith("resume") ? "resume" : "startup",
+        ...(parent ? { parent_session_id: parent } : {}),
+        model: "rehearsal/model",
+      };
+    case "user-prompt-submit":
+      return {
+        hook_event_name: "UserPromptSubmit",
+        session_id: own,
+        ...from,
+        cwd,
+        turn_id: `msg_${step.label}`,
+        prompt: step.label,
+      };
+    case "stop":
+      return { hook_event_name: "Stop", session_id: own, cwd, stop_hook_active: false };
+    case "sub-agent-start":
+      return { hook_event_name: "SubagentStart", ...delegation, agent_type: "general" };
+    case "sub-agent-stop":
+      return { hook_event_name: "SubagentStop", ...delegation, exit_status: "ok" };
+  }
+  throw new Error(`no OpenCode payload for ${step.event}`);
+}
+
 function runAction(step: Step, build: Installed, root: string, env: Record<string, string>): Run {
   const session = SESSION[step.build!];
   const harn = (args: string[], extra = env) => runBin(build, "harn", args, root, extra);
@@ -662,12 +770,14 @@ function runAction(step: Step, build: Installed, root: string, env: Record<strin
               modelName: "rehearsal",
               ...(begin ? {} : { lastUserInput: step.label }),
             })
-          : JSON.stringify({
-              session_id: session,
-              hook_event_name: begin ? "SessionStart" : "UserPromptSubmit",
-              cwd: root,
-              ...(begin ? { source: "startup", model: "rehearsal" } : { prompt: step.label }),
-            });
+          : adapter === "opencode"
+            ? JSON.stringify(openCodePayload(step, root))
+            : JSON.stringify({
+                session_id: session,
+                hook_event_name: begin ? "SessionStart" : "UserPromptSubmit",
+                cwd: root,
+                ...(begin ? { source: "startup", model: "rehearsal" } : { prompt: step.label }),
+              });
       return runBin(build, "agent-hook", [step.event!, "--adapter", adapter], root, env, payload);
     }
   }
@@ -697,6 +807,7 @@ function runCase(def: CaseDef, builds: Record<BuildName, Installed>, keep: boole
   const lastRow = new Map<string, string>(); // step label -> last row it appended
   let priorGenesis: string | null = null;
   let stagedIds: string[] = [];
+  const readsStatus = def.checks.some(({ type }) => type.startsWith("status_"));
   try {
     for (const step of def.steps) {
       const before = measureRoot(root);
@@ -726,7 +837,7 @@ function runCase(def: CaseDef, builds: Record<BuildName, Installed>, keep: boole
       }
       if (after.genesis_id !== before.genesis_id) priorGenesis = before.genesis_id;
       const status: StepRecord["status"] = {};
-      for (const name of BUILDS) {
+      for (const name of readsStatus ? BUILDS : []) {
         const out = runBin(builds[name], "harn", ["ledger-v3", "status", "--root", root], root);
         status[name] = parseStatus(out.stdout || out.stderr, out.exit);
       }
