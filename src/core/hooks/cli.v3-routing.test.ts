@@ -378,37 +378,48 @@ describe("agent-hook V3 hard cut", () => {
       });
     });
 
-    test("a reply that could not be read leaves the status box unknown, not missing", () => {
-      const s = openCodeSession();
-      const box = () => s.rituals().at(-1)?.status_box_present_strict;
-      s.toolTurn("t1");
-      s.hook("stop", { last_assistant_message: `Done.\n\n${BOX}`, assistant_opening_blocks: [] });
-      expect(box()).toMatchObject({ state: "observed", value: true });
-      s.toolTurn("t2");
-      s.hook("stop", { last_assistant_message: "", assistant_opening_blocks: [] });
-      expect(box()).toMatchObject({ state: "observed", value: false });
-      s.toolTurn("t3");
-      s.hook("stop");
-      expect(s.rituals()).toHaveLength(3);
-      expect(s.rituals().at(-1)).toBeUndefined();
-      const next = s.hook("user-prompt-submit", { prompt: "next", turn_id: "t4" });
-      expect(next.stdout).not.toContain("closing step missing");
-    });
+    // Each hook call starts a fresh process that flushes to disk, and these two
+    // tests make many of them in a row. A loaded machine can need more than the
+    // file's default, so they get a longer hang guard, not a latency assertion.
+    test(
+      "a reply that could not be read leaves the status box unknown, not missing",
+      () => {
+        const s = openCodeSession();
+        const box = () => s.rituals().at(-1)?.status_box_present_strict;
+        s.toolTurn("t1");
+        s.hook("stop", { last_assistant_message: `Done.\n\n${BOX}`, assistant_opening_blocks: [] });
+        expect(box()).toMatchObject({ state: "observed", value: true });
+        s.toolTurn("t2");
+        s.hook("stop", { last_assistant_message: "", assistant_opening_blocks: [] });
+        expect(box()).toMatchObject({ state: "observed", value: false });
+        s.toolTurn("t3");
+        s.hook("stop");
+        expect(s.rituals()).toHaveLength(3);
+        expect(s.rituals().at(-1)).toBeUndefined();
+        const next = s.hook("user-prompt-submit", { prompt: "next", turn_id: "t4" });
+        expect(next.stdout).not.toContain("closing step missing");
+      },
+      windowsSlack(45_000),
+    );
 
-    test("the next prompt names the closing steps the last turn missed", () => {
-      const s = openCodeSession();
-      s.toolTurn("t1");
-      const stop = s.hook("stop", {
-        last_assistant_message: "Done.",
-        assistant_opening_blocks: [],
-      });
-      // Observe only: nothing asks OpenCode to continue the turn.
-      expect(stop.stdout).toBe("");
-      const next = s.hook("user-prompt-submit", { prompt: "next", turn_id: "t2" });
-      expect(next.stdout).toContain("closing step missing: ");
-      expect(next.stdout).toContain("the final reply did not show the status output");
-      expect(next.stdout).toContain("the turn never ran `set-task`");
-    });
+    test(
+      "the next prompt names the closing steps the last turn missed",
+      () => {
+        const s = openCodeSession();
+        s.toolTurn("t1");
+        const stop = s.hook("stop", {
+          last_assistant_message: "Done.",
+          assistant_opening_blocks: [],
+        });
+        // Observe only: nothing asks OpenCode to continue the turn.
+        expect(stop.stdout).toBe("");
+        const next = s.hook("user-prompt-submit", { prompt: "next", turn_id: "t2" });
+        expect(next.stdout).toContain("closing step missing: ");
+        expect(next.stdout).toContain("the final reply did not show the status output");
+        expect(next.stdout).toContain("the turn never ran `set-task`");
+      },
+      windowsSlack(45_000),
+    );
 
     test("a second start of a running session continues it", () => {
       const s = openCodeSession();
