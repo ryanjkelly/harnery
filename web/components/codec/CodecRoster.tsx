@@ -8,6 +8,7 @@ import { incidentCitation, primaryIncident } from "@/lib/codec/incident-summary"
 import { summaryIssue } from "@/lib/codec/semantic-brief";
 import { COMMAND_ERROR_LABELS } from "../../../src/core/events/v3/live-observation";
 import styles from "./codecRosterControls.module.css";
+import { WallCaptionLine } from "./WallCaptionLine";
 
 export const InspectAgent = createContext<(id: string) => void>(() => {});
 export function InspectName({ panel, className }: { panel: CodecPanelScene; className?: string }) {
@@ -316,6 +317,7 @@ export function SessionInspector({
           </button>
         </header>
         <p>{panel.identity.task?.value ?? panel.broadcastInheritedTask ?? "No task declared"}</p>
+        <WallCaptionLine panel={panel} />
         <small>
           Updated {stamp(panel.updated_at)}
           {panel.lifecycle.value === "blocked" &&

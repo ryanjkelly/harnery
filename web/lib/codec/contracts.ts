@@ -20,6 +20,7 @@ import type {
 } from "../../../src/core/semantic/contract";
 import type { SemanticServiceStatus } from "../../../src/core/semantic/service-status";
 import type { SemanticUsageAggregate } from "../../../src/core/semantic/usage";
+import type { WallCaption } from "./wall-caption";
 
 export type Confidence = "high" | "medium" | "low";
 export type Provenance = "event" | "projection" | "inferred" | "unknown";
@@ -473,6 +474,8 @@ export interface CodecPanelScene {
   /** The nearest captioned lead's text, for a helper without its own. The agent
    * did not declare it, so it stays out of `identity.task`. */
   broadcastInheritedTask?: string;
+  /** Local dashboard only: this agent's line on the wall this project publishes. */
+  wall_caption?: WallCaption;
   /** Local-only bounded interpretation of this generation's current evidence. */
   semantic?: CodecSemanticChannel;
   /** Present only on panels read from another machine's presence relay. */

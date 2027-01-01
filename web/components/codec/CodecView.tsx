@@ -132,6 +132,7 @@ import { PortraitAtmosphere } from "./PortraitAtmosphere";
 import { PosterCaption } from "./PosterCaption";
 import { type BroadcastHandle, TheaterBroadcast, type TheaterPreview } from "./TheaterBroadcast";
 import { usePortraitVisible } from "./usePortraitVisible";
+import { WallCaptionLine } from "./WallCaptionLine";
 
 /* eslint-disable @next/next/no-img-element -- pack portraits are local
  * runtime assets served by our own route; next/image optimization would
@@ -1150,6 +1151,7 @@ function MobileCodecPanel({
               panel.broadcastInheritedTask ??
               "No task has been declared"}
           </p>
+          <WallCaptionLine panel={panel} />
           <CodecRuntimeStrip panel={panel} />
         </div>
       </div>
@@ -1895,6 +1897,7 @@ const CodecPanel = memo(function CodecPanel({
                       "no declared task"}
                   </p>
                 </Tooltip>
+                <WallCaptionLine panel={panel} />
               </div>
               <div className={styles.cardUtilities}>
                 {!standaloneViewer && panel.has_artifact_workspace && (

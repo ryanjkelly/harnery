@@ -13,6 +13,7 @@ import { deriveExpressiveChannels, type ExpressiveAction } from "./expression";
 import { CODEC_FEED_STALE_AFTER_MS } from "./feed-health";
 import { deriveRelationships } from "./relationships";
 import { tuningFromModel } from "./runtime-labels";
+import { leadCaption } from "./wall-caption";
 
 export interface BroadcastSnapshot {
   frames: BroadcastFrame[];
@@ -87,18 +88,6 @@ function projection<T>(value: T, at: number): Presented<T> {
   return { value, observed_at: iso(at), provenance: "projection", confidence: "medium" };
 }
 
-/** Nobody asks a helper for a caption. Borrow the nearest lead's and name it. */
-function inheritedTask(agent: BroadcastAgent, frame: BroadcastFrame): string | undefined {
-  const seen = new Set([agent.id]);
-  let id = agent.parent;
-  while (id && !seen.has(id)) {
-    seen.add(id);
-    const lead = frame.agents.find((a) => a.id === id);
-    if (lead?.title) return `Helping ${lead.name}: ${lead.title}`;
-    id = lead?.parent;
-  }
-}
-
 function panelFor(
   agent: BroadcastAgent,
   frame: BroadcastFrame,
@@ -151,7 +140,9 @@ function panelFor(
     },
     iso(now),
   );
-  const inherited = agent.title ? undefined : inheritedTask(agent, frame);
+  const inherited = agent.title
+    ? undefined
+    : leadCaption(agent.id, (id) => frame.agents.find((a) => a.id === id));
   const panel: CodecPanelScene = {
     instance_id: scoped(frame, agent.id),
     machine: frame.machine,

@@ -1,4 +1,5 @@
 import type { CodecPanelScene } from "./contracts";
+import { NO_WALL_CAPTION } from "./wall-caption";
 
 // Pick the layout closest to a portrait aspect ratio, with a small cost for
 // empty seats. When cards hit the readability floor the wall scrolls.
@@ -45,7 +46,7 @@ export function theaterCaptions(
   const task =
     panel.identity.task?.value.trim() ||
     panel.broadcastInheritedTask ||
-    (panel.broadcastUncaptioned ? "No task description" : undefined);
+    (panel.broadcastUncaptioned ? NO_WALL_CAPTION : undefined);
   if (
     panel.presence.value !== "online" ||
     panel.activity.value !== "working" ||

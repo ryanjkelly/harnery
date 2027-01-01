@@ -39,7 +39,8 @@ at least every 15 seconds while connected. It aliases IDs per machine,
 retains event times and parent links, and exposes action categories.
 The optional `agents set-task --broadcast-title "Review draft" "private task"`
 caption is visible to the entire audience. Keep personal and confidential
-details out of it. An assignment change clears the caption. A host publish
+details out of it. A new assignment keeps the caption until the agent
+replaces it (amended 2027-01-01). A host publish
 check can refuse the frame before transmission.
 
 From the dashboard package run `bun scripts/build-codec-viewer.ts OUTPUT /api/wall`
@@ -56,3 +57,14 @@ When a viewer reconnects, Theater draws the latest
 portraits without replaying old messages or celebrations. Imagined lines
 come from a small collection indexed by public actions. The viewer never
 needs a local summary, private command, raw error or transcript.
+
+## Amendment, 2027-01-01: captions outlive the task text
+
+An assignment change used to clear the caption. Rewording a task therefore
+blanked the card, even when the caption still fit. The caption was written for
+this audience, so showing it a little late discloses nothing new. It now stays
+until the agent replaces it, passes an empty one or clears its task. The
+`agents set-task` result says when a caption belongs to the previous task.
+
+The local dashboard shows each agent's caption beside its private task. It
+marks a caption written for an earlier task, so a person can compare the two.

@@ -188,7 +188,7 @@ import {
   sendPeerMessage,
 } from "../core/inbox/peer-messages.ts";
 import {
-  missingBroadcastTitleNote,
+  broadcastTitleNote,
   validBroadcastTitle,
   writeBroadcastTitle,
 } from "../core/presence/broadcast-title.ts";
@@ -2318,9 +2318,13 @@ function runSetTask(task: string, opts?: { sessionId?: string; broadcastTitle?: 
 
   const hb = readCurrentCoordinationRow(myOwner);
 
-  if (hb && (opts?.broadcastTitle !== undefined || priorHb?.task !== hb.task)) {
+  // A new task keeps the caption until the agent replaces it. Only clearing the
+  // task, or passing an empty caption, removes it.
+  const declaredTask = normalizedTask && (hb?.task ?? normalizedTask);
+  if (hb && (opts?.broadcastTitle !== undefined || !declaredTask)) {
     try {
-      writeBroadcastTitle(root, hb.v3_instance_id, hb.task, opts?.broadcastTitle ?? "");
+      const title = declaredTask ? (opts?.broadcastTitle ?? "") : "";
+      writeBroadcastTitle(root, hb.v3_instance_id, declaredTask, title);
     } catch {
       emit.error({
         code: "broadcast_title_failed",
@@ -2331,7 +2335,14 @@ function runSetTask(task: string, opts?: { sessionId?: string; broadcastTitle?: 
   }
 
   const broadcastNote =
-    hb && missingBroadcastTitleNote(root, hb.v3_instance_id, hb.task, resolveBinName(root));
+    hb &&
+    broadcastTitleNote(
+      root,
+      hb.v3_instance_id,
+      declaredTask,
+      resolveBinName(root),
+      priorHb?.task !== declaredTask,
+    );
 
   // The naming call: the mutation just stamped `suggested_session_name` for
   // the first time. `first_of_session: true` means exactly "this call produced

@@ -7,6 +7,7 @@ import { buildEventV3 } from "../../../src/core/events/v3/builder";
 import { attestationIdV3, eventIdV3, generationIdV3 } from "../../../src/core/events/v3/ids";
 import { type LiveDisplayRowV3, writeLiveDisplayV3 } from "../../../src/core/events/v3/live-feed";
 import { assertEventV3 } from "../../../src/core/events/v3/validate";
+import { writeBroadcastTitle } from "../../../src/core/presence/broadcast-title";
 import { eventV3Fixture, fixtureObject } from "../../../tests/helpers/event-v3";
 import { __resetCoordRootCache } from "../coord-reader";
 import {
@@ -18,6 +19,7 @@ import {
 import { projectScene } from "./projector";
 import {
   applyLiveFeedOverlay,
+  applyWallCaptions,
   eventsFilePaths,
   listCachedLiveDisplayForCodec,
   mergeRemotePanels,
@@ -62,6 +64,51 @@ test("Codec watches generation-bound heartbeat and remote presence cache changes
     else process.env.HARNERY_COORD_ROOT = priorRoot;
     __resetCoordRootCache();
   }
+});
+
+test("local cards carry the line their agent shows on the published wall", () => {
+  const root = mkdtempSync(join(tmpdir(), "codec-wall-captions-"));
+  roots.push(root);
+  const row = (id: string, task: string) => ({
+    instance_id: id,
+    v3_instance_id: `inst_${id}`,
+    name: id,
+    task,
+  });
+  const snapshot = {
+    active: [row("lead", "one"), row("moved", "two"), row("silent", "three")],
+    stale: [],
+    terminal: [],
+  } as unknown as Parameters<typeof applyWallCaptions>[1];
+  const panel = (id: string, extra = {}) => ({
+    instance_id: id,
+    identity: { display_name: id },
+    ...extra,
+  });
+  const scene = {
+    panels: [
+      panel("lead"),
+      panel("moved"),
+      panel("silent"),
+      panel("helper", { parent_instance_id: { value: "lead" } }),
+      panel("elsewhere", { machine: "laptop" }),
+    ],
+  } as unknown as CodecScene;
+  writeBroadcastTitle(root, "inst_lead", "one", "Prepare the report");
+  writeBroadcastTitle(root, "inst_moved", "before", "Sort the photos");
+
+  applyWallCaptions(scene, snapshot, root);
+  expect(scene.panels.every((p) => p.wall_caption === undefined)).toBe(true);
+
+  writeFileSync(join(root, ".harnery", "private", "codec-broadcast.json"), "{}");
+  applyWallCaptions(scene, snapshot, root);
+  expect(scene.panels.map((p) => p.wall_caption)).toEqual([
+    { text: "Prepare the report", source: "own" },
+    { text: "Sort the photos", source: "earlier" },
+    { text: "No task description", source: "missing" },
+    { text: "Helping lead: Prepare the report", source: "lead" },
+    undefined,
+  ]);
 });
 
 describe("Codec V3 ledger tail", () => {

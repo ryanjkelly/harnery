@@ -74,7 +74,10 @@ export function readBroadcastFrame(root: string, config: BroadcastConfig): Broad
       .map((row) => row.instance_id),
   );
   const captions = Object.fromEntries(
-    rows.map((row) => [row.instance_id, readBroadcastTitle(root, row.v3_instance_id, row.task)]),
+    rows.map((row) => [
+      row.instance_id,
+      readBroadcastTitle(root, row.v3_instance_id, row.task)?.title,
+    ]),
   );
   return projectBroadcastFrame(config, rows, ledger.events, captions, now, openWork);
 }

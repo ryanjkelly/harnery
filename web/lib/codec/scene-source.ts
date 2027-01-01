@@ -27,6 +27,11 @@ import {
   nativeInstanceIdV3,
 } from "../../../src/core/events/v3/live-route-observer";
 import { eventV3Paths } from "../../../src/core/events/v3/reader";
+import {
+  broadcastConfigured,
+  broadcastTitleDirectory,
+  readBroadcastTitle,
+} from "../../../src/core/presence/broadcast-title";
 import { readSemanticServiceStatus } from "../../../src/core/semantic/service-status";
 import { resolveMachineLabel } from "../../../src/lib/machine";
 
@@ -41,6 +46,7 @@ import { sanitizeLine } from "./sanitize";
 import { applySemanticReadModel } from "./semantic";
 import { stripCodecSemantic } from "./semantic-contract";
 import { recentDepartures } from "./theater-events";
+import { leadCaption, NO_WALL_CAPTION } from "./wall-caption";
 
 /** How much of the log tail to fold. ~2KB/row → a few thousand recent rows. */
 const TAIL_BYTES = 4_000_000;
@@ -581,7 +587,55 @@ export async function buildScene(now?: string, source?: CodecSceneSource): Promi
   } catch {
     scene.relationships = [];
   }
+  try {
+    applyWallCaptions(scene, snapshot, coordRoot());
+  } catch {
+    // Captions are optional presentation; the card keeps its task.
+  }
   return scene;
+}
+
+/** Put each local agent's published line beside its private task, so the person
+ * at the dashboard can compare them. Nothing is added when no wall is published. */
+export function applyWallCaptions(
+  scene: CodecScene,
+  snapshot: Pick<AgentsSnapshot, "active" | "stale" | "terminal">,
+  root: string,
+): void {
+  if (!broadcastConfigured(root)) return;
+  const rows = new Map(
+    [...snapshot.active, ...snapshot.stale, ...snapshot.terminal].map((row) => [
+      row.instance_id,
+      row,
+    ]),
+  );
+  const local = new Map(
+    scene.panels
+      .filter((panel) => !panel.machine)
+      .map((panel) => {
+        const row = rows.get(panel.instance_id);
+        const id = row?.v3_instance_id ?? panel.instance_id;
+        const stored = readBroadcastTitle(root, id, row?.task ?? panel.identity.task?.value);
+        return [
+          panel.instance_id,
+          {
+            panel,
+            stored,
+            name: panel.identity.display_name,
+            title: stored?.title,
+            parent: panel.parent_instance_id?.value,
+          },
+        ];
+      }),
+  );
+  for (const [id, { panel, stored }] of local) {
+    const lead = stored ? undefined : leadCaption(id, (key) => local.get(key));
+    panel.wall_caption = stored
+      ? { text: stored.title, source: stored.earlier ? "earlier" : "own" }
+      : lead
+        ? { text: lead, source: "lead" }
+        : { text: NO_WALL_CAPTION, source: "missing" };
+  }
 }
 
 /** Merge sparse relay panels without letting remote or duplicate rows replace
@@ -634,6 +688,8 @@ export function eventsFilePaths(): string[] {
   if (fs.existsSync(remoteRoot)) watched.push(remoteRoot);
   const liveRoot = path.join(root, EVENT_V3_LIVE_RELATIVE_ROOT);
   if (fs.existsSync(liveRoot)) watched.push(liveRoot);
+  const captionRoot = broadcastTitleDirectory(root);
+  if (fs.existsSync(captionRoot)) watched.push(captionRoot);
   return watched;
 }
 

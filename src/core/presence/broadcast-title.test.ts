@@ -3,21 +3,28 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  missingBroadcastTitleNote,
+  broadcastTitleNote,
   readBroadcastTitle,
   validBroadcastTitle,
   writeBroadcastTitle,
 } from "./broadcast-title.ts";
 
-test("a viewer caption belongs only to its declared assignment", () => {
+test("a caption outlives its task and says it was written for an earlier one", () => {
   const dir = mkdtempSync(join(tmpdir(), "broadcast-title-"));
   try {
     writeBroadcastTitle(dir, "a", "private", "Build the viewer");
-    expect(readBroadcastTitle(dir, "a", "private")).toBe("Build the viewer");
+    const title = "Build the viewer";
+    expect(readBroadcastTitle(dir, "a", "private")).toEqual({ title, earlier: false });
+    expect(readBroadcastTitle(dir, "a", "changed")).toEqual({ title, earlier: true });
+    expect(readBroadcastTitle(dir, "a", undefined)).toEqual({ title, earlier: true });
     expect(readBroadcastTitle(dir, "b", "private")).toBeUndefined();
+    writeBroadcastTitle(dir, "a", "changed", "Test the viewer");
+    expect(readBroadcastTitle(dir, "a", "changed")).toEqual({
+      title: "Test the viewer",
+      earlier: false,
+    });
+    writeBroadcastTitle(dir, "a", "changed", "");
     expect(readBroadcastTitle(dir, "a", "changed")).toBeUndefined();
-    writeBroadcastTitle(dir, "a", "private", "");
-    expect(readBroadcastTitle(dir, "a", "private")).toBeUndefined();
     for (const value of ["  ", "a\nb", "a\u202eb", "a".repeat(97)])
       expect(validBroadcastTitle(value)).toBe(false);
   } finally {
@@ -25,19 +32,20 @@ test("a viewer caption belongs only to its declared assignment", () => {
   }
 });
 
-test("asks for a caption only when a published task has none", () => {
+test("asks for a caption when there is none, and once when the task moves on", () => {
   const dir = mkdtempSync(join(tmpdir(), "broadcast-title-"));
+  const note = (task: string | undefined, changed: boolean) =>
+    broadcastTitleNote(dir, "a", task, "harn", changed);
   try {
-    expect(missingBroadcastTitleNote(dir, "a", "private", "harn")).toBeUndefined();
+    expect(note("private", true)).toBeUndefined();
     mkdirSync(join(dir, ".harnery", "private"), { recursive: true });
     writeFileSync(join(dir, ".harnery", "private", "codec-broadcast.json"), "{}");
-    const note = missingBroadcastTitleNote(dir, "a", "private", "harn");
-    expect(note).toContain("harn agents set-task");
-    expect(note).toContain("--broadcast-title");
-    expect(missingBroadcastTitleNote(dir, "a", undefined, "harn")).toBeUndefined();
+    expect(note("private", false)).toContain("harn agents set-task");
+    expect(note(undefined, true)).toBeUndefined();
     writeBroadcastTitle(dir, "a", "private", "Build the viewer");
-    expect(missingBroadcastTitleNote(dir, "a", "private", "harn")).toBeUndefined();
-    expect(missingBroadcastTitleNote(dir, "a", "changed", "harn")).toBeTruthy();
+    expect(note("private", true)).toBeUndefined();
+    expect(note("changed", true)).toContain("Build the viewer");
+    expect(note("changed", false)).toBeUndefined();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
