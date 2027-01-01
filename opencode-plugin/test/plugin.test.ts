@@ -8,12 +8,12 @@ import {
   appendToToolResult,
   type Bridge,
   type BridgeResult,
+  closedTurn,
   createHarneryOpenCodePlugin,
   HarneryDeny,
   type HookPayload,
   harneryToolName,
   interpretHookStdout,
-  lastAssistantText,
   loadHarneryOpenCodeConfig,
   OPENCODE_SESSION_ENV,
   type OpenCodeBusEvent,
@@ -93,33 +93,73 @@ describe("pure translation helpers", () => {
     ]);
   });
 
-  test("reads the closing reply from the newest assistant message", () => {
-    const assistant = (created: number, ...content: unknown[]) => ({
-      type: "assistant",
-      time: { created },
-      content,
-    });
-    const text = (value: string) => ({ type: "text", text: value });
-    const user = { type: "user", time: { created: 1 }, text: "hi" };
+  test("reads the closed turn's reply from its newest assistant text", () => {
     const turn = [
-      user,
+      user("u1", 1),
       assistant(2, text("Working on it."), { type: "tool", name: "shell" }),
       assistant(3, { type: "reasoning", text: "hidden" }, text("Answer."), text("box")),
     ];
-    expect(lastAssistantText(turn)).toBe("Answer.\n\nbox");
-    // A newer turn that has already started does not replace this one's reply.
+    expect(closedTurn(turn)?.reply).toBe("Answer.\n\nbox");
+    // The box came with a last tool call, and the message after it has no text.
     expect(
-      lastAssistantText(
-        [...turn, { type: "user", time: { created: 5 } }, assistant(6, text("next"))],
-        4,
-      ),
-    ).toBe("Answer.\n\nbox");
-    // An earlier message is not the closing reply of a turn that ended on a tool.
+      closedTurn([
+        user("u1", 1),
+        assistant(2, text("box"), { type: "tool" }),
+        assistant(3, { type: "reasoning", text: "done" }),
+      ])?.reply,
+    ).toBe("box");
+    // Read, and the agent wrote nothing: that is an answer, not a failed read.
+    expect(closedTurn([user("u1", 1), assistant(2, { type: "tool" })])?.reply).toBe("");
+    // Nothing of this turn is there, so nothing is known about it.
+    expect(closedTurn([assistant(1, text("old")), idle("e0", 2), user("u1", 3)])).toBeUndefined();
+    expect(closedTurn([])).toBeUndefined();
+    expect(closedTurn(undefined)).toBeUndefined();
+  });
+
+  test("a turn end handled late still reads its own turn", () => {
+    const messages = [
+      user("u1", 1),
+      assistant(2, text("first")),
+      idle("e1", 4),
+      // OpenCode delivered this prompt in the same millisecond the turn ended.
+      user("u2", 4),
+      assistant(5, text("second")),
+      idle("e2", 6),
+    ];
+    expect(closedTurn(messages, { id: "evt_e1", created: 4 })).toMatchObject({
+      reply: "first",
+      promptIDs: ["u1"],
+    });
+    expect(closedTurn(messages, { id: "evt_e2", created: 6 })).toMatchObject({
+      reply: "second",
+      promptIDs: ["u2"],
+    });
+    // Without the event's id, its time picks the turn.
+    expect(closedTurn(messages.slice(0, 3), { created: 4 })?.reply).toBe("first");
     expect(
-      lastAssistantText([user, assistant(2, text("a")), assistant(3, { type: "tool" })]),
-    ).toBeUndefined();
-    expect(lastAssistantText([assistant(1, text("old")), user])).toBeUndefined();
-    expect(lastAssistantText(undefined)).toBeUndefined();
+      closedTurn([user("u1", 1), assistant(2, text("first")), user("u2", 5)], { created: 4 })
+        ?.reply,
+    ).toBe("first");
+  });
+
+  test("text before a prompt that joined the turn does not answer that prompt", () => {
+    const joined = [user("u1", 1), assistant(2, text("box")), user("u2", 3)];
+    expect(closedTurn(joined)).toMatchObject({ promptIDs: ["u2", "u1"] });
+    expect(closedTurn(joined)).not.toHaveProperty("reply");
+    expect(closedTurn([...joined, assistant(4, text("new"))])?.reply).toBe("new");
+  });
+
+  test("collects the one-line code blocks that open a text, and no other text", () => {
+    const block = "```\nAgent Maya - Auth\n```";
+    const turn = closedTurn([
+      assistant(1, text("```\nolder turn\n```")),
+      idle("e0", 2),
+      user("u1", 3),
+      assistant(4, text(`${block}\nprivate prose`), { type: "tool" }),
+      assistant(5, text("```\ntwo\nlines\n```"), text("prose first\n```\nx\n```")),
+      assistant(6, text("Answer.")),
+    ]);
+    expect(turn?.openingBlocks).toEqual([block]);
   });
 
   test("appends a labeled notice to every known result shape", () => {
@@ -141,6 +181,22 @@ describe("pure translation helpers", () => {
       output: "a",
       content: [{ type: "text", text: "a" }, added],
     });
+    // OpenCode shows `output` only while `content` is empty, so adding the
+    // notice alone would hide the tool's own output from the model.
+    expect(append({ output: "a", content: [] }).result).toEqual({
+      output: "a",
+      content: [{ type: "text", text: "a" }, added],
+    });
+    // Structured output stays structured for a script, and readable for the model.
+    expect(append({ output: { n: 1 } }).result).toEqual({
+      output: { n: 1 },
+      content: [{ type: "text", text: '{"n":1}' }, added],
+    });
+    expect(append({ output: { n: 1 }, content: [{ type: "text", text: "one" }] }).result).toEqual({
+      output: { n: 1 },
+      content: [{ type: "text", text: "one" }, added],
+    });
+    expect(append({ content: [] }).result).toEqual({ content: [added] });
     expect(append({ other: 1 })).toEqual({ ok: false, result: { other: 1 } });
     expect(append(undefined).ok).toBe(false);
   });
@@ -290,18 +346,199 @@ describe("Harnery OpenCode plugin", () => {
     expect(request.system).toEqual([]);
   });
 
-  test("context from calls inside an execute script lands on the script's own result", async () => {
-    const h = await harness({ "post-tool-use": ok(context("PostToolUse", "note")) });
-    const script = { tool: "execute", sessionID: "ses_1", id: "c1", input: { code: "x" } };
-    const inner = { tool: "t3-code-666ff6ccaa5b3c07_x", sessionID: "ses_1", id: "c2", input: {} };
-    await h.fire("tool:execute.before", script);
-    await h.fire("tool:execute.before", inner);
-    const innerDone = { ...inner, status: "completed", result: { output: "{}" } };
-    await h.fire("tool:execute.after", innerDone);
-    expect(innerDone.result).toEqual({ output: "{}" });
-    const scriptDone = { ...script, status: "completed", result: { output: "ok" } };
-    await h.fire("tool:execute.after", scriptDone);
-    expect(JSON.stringify(scriptDone.result)).toContain("note\\n\\nnote");
+  describe("tool context reaches the right call", () => {
+    const M1 = { sessionID: "ses_1", messageID: "msg_a1" };
+    const script = (id: string, at = M1) => ({ ...at, tool: "execute", id, input: { code: "x" } });
+    const inner = (id: string, at = M1) => ({ ...at, tool: "t3-code-666f_x", id, input: {} });
+    const shell = (id: string, at = M1) => ({ ...at, tool: "shell", id, input: { command: id } });
+    /** Every event answers with its own name, so a misplaced notice is visible. */
+    const named = () =>
+      harness({}, ok(""), {}, (subcommand, payload) =>
+        subcommand.startsWith("p") && payload.tool_use_id
+          ? ok(
+              context(
+                "PostToolUse",
+                `<${subcommand === "pre-tool-use" ? "pre" : "post"}:${payload.tool_use_id}>`,
+              ),
+            )
+          : ok(""),
+      );
+    type H = Awaited<ReturnType<typeof harness>>;
+    const start = (h: H, call: object) => h.fire("tool:execute.before", call);
+    const finish = async (h: H, call: object, result: unknown = { output: "out" }) => {
+      const event = { ...call, status: "completed", result };
+      await h.fire("tool:execute.after", event);
+      return tags(event.result);
+    };
+    const fail = (h: H, call: object) =>
+      h.fire("tool:execute.after", { ...call, status: "error", error: new Error("no") });
+    const nextModelCall = async (h: H) => {
+      const request = { sessionID: "ses_1", system: [] as unknown[] };
+      await h.fire("session:context", request);
+      return tags(request.system);
+    };
+    const tags = (value: unknown) => JSON.stringify(value).match(/<(pre|post):[^>]+>/g) ?? [];
+
+    test("overlapping calls each keep their own", async () => {
+      const h = await named();
+      await Promise.all([start(h, shell("a")), start(h, shell("b"))]);
+      expect(await finish(h, shell("b"))).toEqual(["<pre:b>", "<post:b>"]);
+      expect(await finish(h, shell("a"))).toEqual(["<pre:a>", "<post:a>"]);
+      expect(await nextModelCall(h)).toEqual([]);
+    });
+
+    test("a script's inner calls report on the script, whose result the model reads", async () => {
+      const h = await named();
+      await start(h, script("s"));
+      await start(h, inner("i"));
+      expect(await finish(h, inner("i"))).toEqual([]);
+      expect(await finish(h, script("s"))).toEqual(["<pre:s>", "<pre:i>", "<post:i>", "<post:s>"]);
+    });
+
+    test("a tool the model called beside a script keeps its own", async () => {
+      const h = await named();
+      await start(h, script("s"));
+      await Promise.all([start(h, shell("d")), start(h, inner("i"))]);
+      expect(await finish(h, shell("d"))).toEqual(["<pre:d>", "<post:d>"]);
+      await finish(h, inner("i"));
+      expect(await finish(h, script("s"))).toEqual(["<pre:s>", "<pre:i>", "<post:i>", "<post:s>"]);
+    });
+
+    test("without a tool list, a call beside a script reports on the script", async () => {
+      const h = await named();
+      h.tools.list = async () => {
+        throw new Error("not available");
+      };
+      await start(h, script("s"));
+      await start(h, shell("d"));
+      expect(await finish(h, shell("d"))).toEqual([]);
+      expect(await finish(h, script("s"))).toContain("<post:d>");
+      expect(h.logs.map((l) => l.event)).toContain("tool_list_failure");
+    });
+
+    test("two parallel scripts deliver each inner notice once", async () => {
+      const h = await named();
+      await Promise.all([start(h, script("s1")), start(h, script("s2"))]);
+      await start(h, inner("i1"));
+      await finish(h, inner("i1"));
+      await start(h, inner("i2"));
+      const first = await finish(h, script("s1"));
+      await finish(h, inner("i2"));
+      const second = await finish(h, script("s2"));
+      expect(first).toEqual(["<pre:s1>", "<pre:i1>", "<post:i1>", "<pre:i2>", "<post:s1>"]);
+      expect(second).toEqual(["<pre:s2>", "<post:i2>", "<post:s2>"]);
+    });
+
+    test("a failed script hands its notices to the next model call", async () => {
+      const h = await named();
+      await start(h, script("s"));
+      await start(h, inner("i"));
+      await fail(h, inner("i"));
+      await fail(h, script("s"));
+      expect(await nextModelCall(h)).toEqual(["<pre:s>", "<pre:i>", "<post:i>", "<post:s>"]);
+      expect(await nextModelCall(h)).toEqual([]);
+    });
+
+    test("an aborted script holds back nothing that comes after it", async () => {
+      const h = await named();
+      await start(h, script("s"));
+      // No execute.after: OpenCode does not run it for an interrupted call.
+      const later = { sessionID: "ses_1", messageID: "msg_a2" };
+      await start(h, shell("same-turn", later));
+      expect(await finish(h, shell("same-turn", later))).toHaveLength(2);
+      await h.bus({ type: "session.execution.interrupted", data: { sessionID: "ses_1" } });
+      await start(h, inner("direct"));
+      expect(await finish(h, inner("direct"))).toEqual(["<pre:direct>", "<post:direct>"]);
+      expect(await nextModelCall(h)).toEqual([]);
+    });
+
+    test("a script still running after its turn reports on its own result", async () => {
+      const h = await named();
+      await start(h, script("s"));
+      await h.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+      await start(h, inner("i"));
+      await finish(h, inner("i"));
+      const later = { sessionID: "ses_1", messageID: "msg_b1" };
+      await start(h, shell("d", later));
+      expect(await finish(h, shell("d", later))).toEqual(["<pre:d>", "<post:d>"]);
+      expect(await finish(h, script("s"))).toContain("<post:i>");
+    });
+
+    test("a turn end handled late leaves the newer turn's tools alone", async () => {
+      const h = await named();
+      const ended = Date.now() - 1_000;
+      await start(h, script("s"));
+      await start(h, inner("i"));
+      await h.bus({
+        type: "session.execution.interrupted",
+        created: ended,
+        data: { sessionID: "ses_1" },
+      });
+      await finish(h, inner("i"));
+      expect(await finish(h, script("s"))).toEqual(["<pre:s>", "<pre:i>", "<post:i>", "<post:s>"]);
+    });
+  });
+
+  describe("prompt context lasts for its own turn", () => {
+    const echo = () =>
+      harness({}, ok(""), {}, (subcommand, payload) =>
+        subcommand === "user-prompt-submit"
+          ? ok(context("UserPromptSubmit", `for ${payload.turn_id}`))
+          : ok(""),
+      );
+    type H = Awaited<ReturnType<typeof harness>>;
+    const prompt = (h: H, messageID: string) =>
+      h.fire("session:prompt", { sessionID: "ses_1", messageID, prompt: { text: "hi" } });
+    const delivered = (h: H, inboxID: string) =>
+      h.bus({ type: "session.inbox.delivered", data: { sessionID: "ses_1", inboxID } });
+    const ended = (h: H, created = Date.now()) =>
+      h.bus({ type: "session.execution.succeeded", created, data: { sessionID: "ses_1" } });
+    const system = async (h: H) => {
+      const request = { sessionID: "ses_1", system: [] as Array<{ text: string }> };
+      await h.fire("session:context", request);
+      return request.system.map((part) => part.text);
+    };
+
+    test("a prompt waiting behind a turn keeps its context when that turn ends", async () => {
+      const h = await echo();
+      await prompt(h, "m1");
+      await delivered(h, "m1");
+      await prompt(h, "m2");
+      await ended(h);
+      expect(await system(h)).toEqual(["for m2"]);
+      await delivered(h, "m2");
+      await ended(h);
+      expect(await system(h)).toEqual([]);
+    });
+
+    test("prompts that join one turn both reach the model and end together", async () => {
+      const h = await echo();
+      await Promise.all([prompt(h, "m1"), prompt(h, "m2")]);
+      expect(await system(h)).toEqual(["for m1", "for m2"]);
+      await delivered(h, "m1");
+      await delivered(h, "m2");
+      await ended(h);
+      expect(await system(h)).toEqual([]);
+    });
+
+    test("a late turn end spares a newer prompt when deliveries are not reported", async () => {
+      const h = await echo();
+      await prompt(h, "m2");
+      await ended(h, Date.now() - 1_000);
+      expect(await system(h)).toEqual(["for m2"]);
+      await ended(h);
+      expect(await system(h)).toEqual([]);
+    });
+
+    test("a cancelled prompt leaves nothing behind", async () => {
+      const h = await echo();
+      await prompt(h, "m1");
+      await h.bus({
+        type: "session.inbox.cancelled",
+        data: { sessionID: "ses_1", inboxID: "m1" },
+      });
+      expect(await system(h)).toEqual([]);
+    });
   });
 
   test("context from a failed tool goes into the next model call once", async () => {
@@ -333,9 +570,22 @@ describe("Harnery OpenCode plugin", () => {
     await h.bus({ type: "session.execution.failed", data: { sessionID: "ses_1" } });
     expect(h.calls[0]).toMatchObject({
       subcommand: "stop",
-      payload: { last_assistant_message: "Answer." },
+      payload: { last_assistant_message: "Answer.", assistant_opening_blocks: [] },
     });
     expect(h.calls[1]!.payload).not.toHaveProperty("last_assistant_message");
+  });
+
+  test("a turn read without any text says so, unlike one that could not be read", async () => {
+    const h = await harness({}, undefined, {
+      context: async () => [user("u1", 1), assistant(2, { type: "tool" })],
+    });
+    await h.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+    expect(h.calls[0]!.payload.last_assistant_message).toBe("");
+
+    const blind = await harness();
+    await blind.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+    expect(blind.calls[0]!.payload).not.toHaveProperty("last_assistant_message");
+    expect(blind.calls[0]!.payload).not.toHaveProperty("assistant_opening_blocks");
   });
 
   test("an unreadable conversation still records the turn, without a reply", async () => {
@@ -369,6 +619,29 @@ describe("Harnery OpenCode plugin", () => {
       "user-prompt-submit",
     ]);
     expect(h.calls[0]!.payload).toMatchObject({ session_id: "ses_1", cwd: "/repo/sub" });
+  });
+
+  test("a reload starts a running session once more, as a resume", async () => {
+    const h = await harness({}, undefined, {
+      get: async () => ({ id: "ses_1" }),
+      context: async () => [user("u1", 1), assistant(2, text("earlier"))],
+    });
+    const prompt = { sessionID: "ses_1", prompt: { text: "hi" } };
+    await Promise.all([h.fire("session:prompt", prompt), h.fire("session:prompt", prompt)]);
+    expect(h.calls.map((c) => c.subcommand)).toEqual([
+      "session-start",
+      "user-prompt-submit",
+      "user-prompt-submit",
+    ]);
+    expect(h.calls[0]!.payload.source).toBe("resume");
+  });
+
+  test("a child whose turn ends after a reload is still a child", async () => {
+    const h = await harness({}, undefined, {
+      get: async () => ({ id: "ses_child", parentID: "ses_parent" }),
+    });
+    await h.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_child" } });
+    expect(h.calls.map((c) => c.subcommand)).toEqual(["sub-agent-stop"]);
   });
 
   test("a child session's first prompt never starts it as a session of its own", async () => {
@@ -576,13 +849,12 @@ describe("Harnery OpenCode plugin", () => {
     expect(h.logs.filter((l) => l.event === "bridge_failure")).toHaveLength(2);
   });
 
-  test("a Stop verdict (exit 2) is observed, never re-prompted", async () => {
-    const h = await harness({
-      stop: { exitCode: 2, stdout: "", stderr: "End-of-turn ritual incomplete.", timedOut: false },
-    });
+  test("a missed closing step is never re-prompted", async () => {
+    // agent-hook always answers 0 for OpenCode; any other code is a failure.
+    const h = await harness({ stop: { exitCode: 2, stdout: "", stderr: "x", timedOut: false } });
     await h.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
     expect(h.synthetic).toEqual([]);
-    expect(h.logs).toContainEqual(expect.objectContaining({ event: "stop_verdict_observed" }));
+    expect(h.logs).toContainEqual(expect.objectContaining({ event: "bridge_failure" }));
   });
 
   test("cleanup aborts the bus subscription and disposes every registration", async () => {
@@ -596,6 +868,19 @@ describe("Harnery OpenCode plugin", () => {
 // ── harness ──────────────────────────────────────────────────────────────────
 
 type Handler = (event: unknown) => Promise<void> | void;
+
+const text = (value: string) => ({ type: "text", text: value });
+const user = (id: string, created: number) => ({ id, type: "user", time: { created } });
+const assistant = (created: number, ...content: unknown[]) => ({
+  type: "assistant",
+  time: { created },
+  content,
+});
+const idle = (id: string, created: number) => ({
+  id: `msg_${id}`,
+  type: "idle",
+  time: { created },
+});
 
 function ok(stdout: string): BridgeResult {
   return { exitCode: 0, stdout, stderr: "", timedOut: false };
@@ -617,7 +902,9 @@ async function harness(
   responses: Record<string, BridgeResult> = {},
   fallback: BridgeResult = ok(""),
   session: Pick<OpenCodePluginContext["session"], "context" | "get"> = {},
+  respond?: (subcommand: string, payload: HookPayload) => BridgeResult,
 ): Promise<{
+  tools: { list: () => Promise<unknown> };
   hooks: Map<string, Handler>;
   calls: Array<{ subcommand: string; payload: HookPayload }>;
   logs: Array<{ event: string; detail?: Record<string, unknown> }>;
@@ -635,7 +922,14 @@ async function harness(
   const state = { disposed: 0, aborted: false };
   const bridge: Bridge = async (subcommand, payload) => {
     calls.push({ subcommand, payload });
-    return responses[subcommand] ?? fallback;
+    return respond?.(subcommand, payload) ?? responses[subcommand] ?? fallback;
+  };
+  // OpenCode offers built-in tools directly and connected servers' tools to scripts.
+  const tools = {
+    list: async (): Promise<unknown> => [
+      { id: "shell", options: { codemode: false } },
+      { id: "t3-code-666f_x", options: {} },
+    ],
   };
   // The bus is driven by the test: a queue the async iterator drains.
   const queue: OpenCodeBusEvent[] = [];
@@ -658,7 +952,7 @@ async function harness(
       synthetic: async (input: { sessionID: string; text: string; description?: string }) =>
         void synthetic.push(input),
     },
-    tool: { hook: register("tool") },
+    tool: { hook: register("tool"), list: () => tools.list() },
     permission: { hook: register("permission") },
     shell: { hook: register("shell") },
     event: {
@@ -698,6 +992,7 @@ async function harness(
   await Promise.resolve();
 
   return {
+    tools,
     hooks,
     calls,
     logs,

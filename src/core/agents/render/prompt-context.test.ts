@@ -104,6 +104,26 @@ describe("renderPromptContext on the V3 coordination projection", () => {
     expect(render({ turnRitualNudge: "opencode" })).toBe(first);
   });
 
+  test("the reminder names the step the last turn missed", () => {
+    markTurnRitualBounced(root, "self", ["stop-hook.git_not_finalized"]);
+    expect(render({ turnRitualNudge: "opencode" })).toStartWith(
+      "Your previous turn ended with a closing step missing: your work was not committed and pushed. Turn ritual:",
+    );
+    markTurnRitualBounced(root, "self", ["stop-hook.rule_1_3", "stop-hook.rule_2_3"]);
+    expect(render({ turnRitualNudge: "opencode" })).toContain(
+      "missing: the closing status check did not pass; the final reply did not show the status output. ",
+    );
+    markTurnRitualBounced(root, "self", ["stop-hook.rule_3_3"]);
+    expect(render({ turnRitualNudge: "claude-code" })).toStartWith(
+      "The Stop hook refused your previous turn: the turn never ran `set-task`. Turn ritual:",
+    );
+    // A rule this version has no words for still brings the reminder back.
+    markTurnRitualBounced(root, "self", ["stop-hook.some_later_rule"]);
+    expect(render({ turnRitualNudge: "opencode" })).toStartWith(
+      "Your previous turn ended with a closing step missing. Turn ritual:",
+    );
+  });
+
   test("the turn ritual asks for a caption only where a wall is published", () => {
     expect(render({ turnRitualNudge: "opencode" })).not.toContain("--broadcast-title");
     mkdirSync(join(root, ".harnery", "private"), { recursive: true });
@@ -266,6 +286,27 @@ describe("renderPromptContext on the V3 coordination projection", () => {
     clearNudgeHash();
     updateSelfRow({ session_title_fallback_for: name });
     expect(render({ sessionNameNudge: true })).toContain("still pending display");
+  });
+
+  test("a pending title is asked for again when it moves to another surface", () => {
+    const name = "Agent Maya - Current focus";
+    updateSelfRow({
+      suggested_session_name: name,
+      session_name_seen_for: undefined,
+      session_title_surface: "name-block",
+    });
+    expect(render({ sessionNameNudge: true })).toContain("send this exact block");
+    expect(render({ sessionNameNudge: true })).toBe("");
+
+    const thread = "0f8c5c3e-6a3b-4c1e-9d43-2f0a7b9e1c55";
+    updateSelfRow({
+      session_title_surface: "t3-code",
+      session_title_client_thread: thread,
+    });
+    expect(render({ sessionNameNudge: true })).toBe(
+      t3CodeSurface.reminder(name, { adapter: "codex", env: {}, clientThreadId: thread }),
+    );
+    expect(render({ sessionNameNudge: true })).toBe("");
   });
 
   test("the peer hash retains no rendered identities", () => {

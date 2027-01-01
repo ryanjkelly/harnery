@@ -146,7 +146,7 @@ export const BUILTIN_ADAPTER_PROFILES = {
     // OpenCode exposes no separate effort dial for Harnery to map. It also has
     // no vendor sandbox to remove, so it declares no full-access rendering and
     // a worker on it is never granted one (ADR 0192).
-    verified: { date: "2026-09-20", version: "opencode v2.0.11" },
+    verified: { date: "2027-01-01", version: "opencode v2.3.2" },
     capabilities: capabilities({
       effortSelection: unsupported(
         "OpenCode selects reasoning through the model id variant; there is no separate effort flag.",

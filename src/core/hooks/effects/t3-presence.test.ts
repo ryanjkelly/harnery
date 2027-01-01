@@ -51,6 +51,17 @@ function createT3Store(dir: string, messages: SeedMessage[], wal = false): strin
   return dbPath;
 }
 
+function linkOpenCodeSession(dbPath: string, sessionId: string, threadId: string): void {
+  const db = new Database(dbPath);
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_threads (thread_id TEXT, driver TEXT, updated_at TEXT, payload_json TEXT)",
+  );
+  db.query(
+    "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, 'opencode', '2026-12-04', ?)",
+  ).run(threadId, JSON.stringify({ nativeThreadRef: { nativeId: sessionId } }));
+  db.close();
+}
+
 describe("detectT3Presence", () => {
   let root: string;
 
@@ -60,6 +71,37 @@ describe("detectT3Presence", () => {
 
   afterAll(() => {
     removeDir(root);
+  });
+
+  test("an OpenCode session is found in T3's store, whatever thread its server inherited", () => {
+    const homeDir = mkdtempSync(join(root, "case-"));
+    const message = (threadId: string, creationSource: string): SeedMessage => ({
+      messageId: `m-${threadId}`,
+      threadId,
+      role: "user",
+      createdAt: "2026-12-04T02:00:00.000Z",
+      payload: { creationSource, createdBy: "user" },
+    });
+    const delegated = `${T3_DELEGATED_THREAD_PREFIX}1`;
+    const dbPath = createT3Store(homeDir, [
+      message("thread-inherited", "web"),
+      message("thread-own", "mobile"),
+      message(delegated, "mobile"),
+    ]);
+    linkOpenCodeSession(dbPath, "ses_own", "thread-own");
+    linkOpenCodeSession(dbPath, "ses_child", delegated);
+    const env = { T3CODE_THREAD_ID: "thread-inherited" };
+    const opencode = (nativeSessionId?: string) =>
+      detectT3Presence({ adapter: "opencode", nativeSessionId, env, homeDir });
+    expect(opencode("ses_own")).toMatchObject({ kind: "detected", state: "mobile" });
+    expect(opencode("ses_child")).toEqual({ kind: "ignore", reason: "delegated-thread" });
+    // An unknown session says nothing; it never falls back to the inherited thread.
+    expect(opencode("ses_other")).toEqual({ kind: "unavailable", reason: "no-thread-id" });
+    expect(opencode()).toEqual({ kind: "unavailable", reason: "no-thread-id" });
+    // Every other adapter keeps the variable T3 set in its own environment.
+    expect(
+      detectT3Presence({ adapter: "codex", nativeSessionId: "ses_own", env, homeDir }),
+    ).toMatchObject({ kind: "detected", state: "office" });
   });
 
   test("maps human mobile and web user messages and uses the latest user row", () => {

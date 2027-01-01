@@ -9,6 +9,10 @@
  * databases on every turn while reading committed WAL frames in under a
  * millisecond via the `(thread_id, created_at, message_id)` index.
  *
+ * OpenCode is the exception: T3 runs all its OpenCode threads through one
+ * shared server, whose environment can name whichever thread started it. There
+ * the thread comes from T3's own record of the native session.
+ *
  * Uses `bun:sqlite` under Bun and `node:sqlite` under Node (22.5+), loaded
  * lazily so importing this module never throws on either runtime.
  */
@@ -16,12 +20,13 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import type { PresenceState } from "../../../lib/presence.ts";
+import type { Adapter } from "../../adapter.ts";
 import {
   T3_DELEGATED_THREAD_PREFIX,
   T3_THREAD_ID_ENV,
 } from "../../agents/session-title/surfaces/t3-code.ts";
 import { t3CodeStorePath } from "../../schedule/readers/t3-code.ts";
-import { loadT3StoreReader, type T3StoreHandle } from "./t3-store.ts";
+import { loadT3StoreReader, type T3StoreHandle, t3ThreadIdForOpenCodeSession } from "./t3-store.ts";
 
 export type T3HumanCreationSource = "mobile" | "web";
 
@@ -40,6 +45,9 @@ export type T3PresenceProbe =
     };
 
 export interface T3PresenceOptions {
+  adapter?: Adapter;
+  /** The adapter's own session id, which names an OpenCode session's thread. */
+  nativeSessionId?: string;
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   dbPath?: string;
@@ -70,7 +78,10 @@ function nonEmptyString(value: unknown): string | null {
  */
 export function detectT3Presence(options: T3PresenceOptions = {}): T3PresenceProbe {
   const env = options.env ?? process.env;
-  const threadId = env[T3_THREAD_ID_ENV]?.trim();
+  const threadId =
+    options.adapter === "opencode"
+      ? t3ThreadIdForOpenCodeSession(options.nativeSessionId, options)
+      : env[T3_THREAD_ID_ENV]?.trim();
   if (!threadId) return { kind: "unavailable", reason: "no-thread-id" };
   if (threadId.startsWith(T3_DELEGATED_THREAD_PREFIX)) {
     return { kind: "ignore", reason: "delegated-thread" };

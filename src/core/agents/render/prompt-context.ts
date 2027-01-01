@@ -55,6 +55,7 @@ import { broadcastConfigured } from "../../presence/broadcast-title.ts";
 import { type RemoteMachine, readRemoteMachines } from "../../presence/index.ts";
 import { readResourceStatus } from "../../resources/status.ts";
 import { sessionNameDisplayBlock, sessionNameDisplayPending } from "../session-name-display.ts";
+import { upgradeTitleSurfaceAtPrompt } from "../session-title/prompt-upgrade.ts";
 import {
   resolveTitleSurface,
   titleSurfaceContext,
@@ -277,12 +278,36 @@ function captionOption(coordRoot: string): string {
     : "";
 }
 
+/** What the next prompt says about each step the Stop rules found missing. */
+const MISSED_STEP: Readonly<Record<string, string>> = {
+  "stop-hook.git_not_finalized": "your work was not committed and pushed",
+  "stop-hook.rule_1_3": "the closing status check did not pass",
+  "stop-hook.rule_2_3": "the final reply did not show the status output",
+  "stop-hook.rule_3_3": "the turn never ran `set-task`",
+  "stop-hook.session_name": "the session name was not shown",
+};
+
 /**
- * Called by the Stop hook when it blocks a turn for a missing ritual step, so
- * the next prompt carries the reminder again.
+ * Called by the Stop hook when a turn ended, or was refused, with a ritual
+ * step missing, so the next prompt carries the reminder again and names the
+ * steps. `rules` are Stop rule ids; no reply text or path is stored.
  */
-export function markTurnRitualBounced(coordRoot: string, instanceId: string): void {
-  writeHashFile(turnRitualStatePath(coordRoot, instanceId), TURN_RITUAL_BOUNCED);
+export function markTurnRitualBounced(
+  coordRoot: string,
+  instanceId: string,
+  rules: readonly string[] = [],
+): void {
+  writeHashFile(
+    turnRitualStatePath(coordRoot, instanceId),
+    [TURN_RITUAL_BOUNCED, ...new Set(rules)].join(" "),
+  );
+}
+
+/** The missed steps in words, or undefined when the last turn missed none. */
+function missedSteps(state: string): string[] | undefined {
+  const [marker, ...rules] = state.split(" ");
+  if (marker !== TURN_RITUAL_BOUNCED) return undefined;
+  return rules.flatMap((rule) => MISSED_STEP[rule] ?? []);
 }
 
 function renderTurnRitualReminder(
@@ -309,11 +334,16 @@ function renderTurnRitualReminder(
   const observeOnly = adapter === "opencode";
   if (previous === key && !observeOnly) return "";
   writeHashFile(statePath, key);
-  const bounced =
-    previous !== TURN_RITUAL_BOUNCED
-      ? ""
-      : observeOnly
-        ? "Your previous turn ended with a closing step missing. "
+  const missed = missedSteps(previous ?? "");
+  const steps = missed?.join("; ");
+  const bounced = !missed
+    ? ""
+    : observeOnly
+      ? steps
+        ? `Your previous turn ended with a closing step missing: ${steps}. `
+        : "Your previous turn ended with a closing step missing. "
+      : steps
+        ? `The Stop hook refused your previous turn: ${steps}. `
         : "The Stop hook refused your previous turn. ";
 
   const bin = resolveBinName(coordRoot);
@@ -382,24 +412,30 @@ function computeFocusNudgeIfChanged(
   let needsNudge = false;
   let message = "";
   let nudgeKind = "";
+  let pendingSurface = "";
+  // An OpenCode session can move to the client's own title here, once.
+  const titleRow = opts.sessionNameNudge
+    ? upgradeTitleSurfaceAtPrompt(coordRoot, normalizeAdapter(hb.platform), hb)
+    : hb;
 
-  const pendingSessionName = sessionNameDisplayPending(hb);
-  if (opts.sessionNameNudge && (!hb.suggested_session_name || pendingSessionName)) {
+  const pendingSessionName = sessionNameDisplayPending(titleRow);
+  if (opts.sessionNameNudge && (!titleRow.suggested_session_name || pendingSessionName)) {
     // Keyed on "a name was ever produced", not task_updated_at: a bare clear
     // as the first declaration must not end the naming window.
     needsNudge = true;
     nudgeKind = pendingSessionName ? "session-name-pending" : "session-name-unminted";
     // The row's stored surface wins; before the mint, the adapter and the
     // client environment decide which surface the mint will choose.
-    const titleCtx = titleSurfaceContext(normalizeAdapter(hb.platform), opts.env, hb);
+    const titleCtx = titleSurfaceContext(normalizeAdapter(hb.platform), opts.env, titleRow);
     if (pendingSessionName) {
-      const surface = titleSurfaceForRequest(titleCtx, hb, pendingSessionName);
+      const surface = titleSurfaceForRequest(titleCtx, titleRow, pendingSessionName);
+      if (surface.id !== NAME_BLOCK_SURFACE_ID) pendingSurface = `|surface=${surface.id}`;
       message =
         surface.id === NAME_BLOCK_SURFACE_ID
           ? `This session name is still pending display. Before any prose or another tool call, send this exact block as your next assistant text:\n\n${sessionNameDisplayBlock(pendingSessionName)}`
           : surface.reminder(pendingSessionName, titleCtx);
     } else {
-      const surface = resolveTitleSurface(titleCtx, hb);
+      const surface = resolveTitleSurface(titleCtx, titleRow);
       const displayClause =
         surface.id === NAME_BLOCK_SURFACE_ID
           ? "When it returns `first_of_session: true`, send its `suggested_session_name` as the exact fenced block requested by the PostToolUse instruction before any prose or another tool call. "
@@ -442,12 +478,13 @@ function computeFocusNudgeIfChanged(
     return message;
   }
 
-  // A pending reminder is keyed only to the minted name: changing the task
+  // A pending reminder is keyed to the minted name and where it is shown, so a
+  // session that moves to another surface is asked there. Changing the task
   // must not reconstruct or re-request that older title. Task reminders retain
   // their own task-state key.
   const state =
     nudgeKind === "session-name-pending"
-      ? `${nudgeKind}|name=${pendingSessionName ?? ""}`
+      ? `${nudgeKind}|name=${pendingSessionName ?? ""}${pendingSurface}`
       : `${nudgeKind}|task=${taskValue}|updated=${hb.task_updated_at ?? ""}|threshold=${threshold}`;
   const newHash = sha256Hex16(state);
   const oldHash = safeRead(hashFile);

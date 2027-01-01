@@ -551,6 +551,7 @@ function buildEventData(
         typeof p?.raw.last_assistant_message === "string"
           ? p.raw.last_assistant_message
           : undefined;
+      const openingBlocks = stringList(p?.raw.assistant_opening_blocks);
       const fileLinkTelemetry =
         adapterBehavior(ctx.adapter).fileLinkTelemetry?.(
           ctx.coordRoot,
@@ -589,12 +590,24 @@ function buildEventData(
           p?.transcript_path,
           lastAssistantMessage,
         ),
+        // OpenCode has no transcript file, so the reply its plugin read is the
+        // only evidence. Without it the box is unknown, which is not "missing".
+        ...(ctx.adapter === "opencode" && lastAssistantMessage === undefined
+          ? { assistant_reply_unavailable: true }
+          : {}),
         // Whether the session's suggested name is satisfied as of this turn,
         // and which name that refers to. Reported on every stop while a name
         // exists (the stop-hook.session_name verdict reads it per turn); the
         // transcript scan itself stops once the name has been sighted.
-        ...sessionNamePresence(ctx.coordRoot, ctx.instanceId, (name) =>
-          inspectSessionNameDisplayImmediately(
+        ...sessionNamePresence(ctx.coordRoot, ctx.instanceId, (name) => {
+          // An adapter without a transcript file reports the blocks its
+          // assistant texts opened with.
+          if (openingBlocks) {
+            return openingBlocks.some((text) => assistantTextStartsWithSessionNameBlock(text, name))
+              ? { state: "present" }
+              : { state: "absent" };
+          }
+          return inspectSessionNameDisplayImmediately(
             // Some adapters omit transcript_path on stop; the behavior may
             // discover the transcript by session id so the naming ritual can
             // verify and stamp there too.
@@ -602,8 +615,8 @@ function buildEventData(
               adapterBehavior(ctx.adapter).discoverTranscript?.(p?.session_id ?? ctx.instanceId),
             name,
             assistantTextStartsWithSessionNameBlock,
-          ),
-        ),
+          );
+        }),
         ...(fileLinkTelemetry ?? {}),
         stop_hook_active: p?.stop_hook_active,
       };
@@ -707,6 +720,22 @@ function objectRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+function stringList(value: unknown): string[] | undefined {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : undefined;
+}
+
+/**
+ * Drop the assistant text a Stop payload carried for the ritual checks. Once
+ * they have run, only their results belong in the durable hook intake.
+ */
+function withoutAssistantText(payload: ParsedPayload | null): ParsedPayload | null {
+  if (!payload) return null;
+  const { last_assistant_message: _reply, assistant_opening_blocks: _blocks, ...raw } = payload.raw;
+  return { ...payload, raw };
 }
 
 function stringField(value: unknown): string | undefined {
@@ -1003,7 +1032,7 @@ async function main(): Promise<number> {
     instanceId: owner.instance_id,
   });
   const turnRitual =
-    norm.event_type === "turn.completed"
+    norm.event_type === "turn.completed" && data.assistant_reply_unavailable !== true
       ? {
           status_box_present: data.status_box_present === true,
           status_box_present_strict: data.status_box_present_strict === true,
@@ -1045,7 +1074,7 @@ async function main(): Promise<number> {
     behavior,
     eventName,
     norm,
-    payload,
+    payload: adapter === "opencode" ? withoutAssistantText(payload) : payload,
     raw,
     owner,
     sessionId,
@@ -1065,9 +1094,12 @@ async function main(): Promise<number> {
   recordContextTelemetry(run);
 
   // Client-delegated workers (ADR 0268): a child's start or a parent's
-  // delegate tool result records one side of the link. Fails open.
+  // delegate tool result records one side of the link. OpenCode can announce a
+  // session before the client records its thread, so its prompts try again.
+  // Fails open.
   if (
     norm.event_type === "session.started" ||
+    (norm.event_type === "turn.started" && run.adapter === "opencode") ||
     (norm.event_type === "tool.completed" &&
       eventName === "post-tool-use" &&
       delegationSurfaceForTool(run.payload?.tool_name))
@@ -1859,6 +1891,8 @@ async function handleTurnStarted(run: HookRun): Promise<void> {
   if (behavior.soundEffects) resetSoundCounters(sessionId);
   if (topLevelSession && !stopRemediation) {
     detectTurnPresence({
+      adapter,
+      nativeSessionId: payload?.session_id,
       prompt: (payload?.raw?.prompt as string | undefined) ?? "",
       allowPromptFallback: behavior.promptPresenceDetection,
     });
@@ -2049,7 +2083,11 @@ async function handleStop(run: HookRun): Promise<number | undefined> {
     // session's first prompt so the per-prompt context stays small.
     try {
       const { markTurnRitualBounced } = await import("../agents/render/prompt-context.ts");
-      markTurnRitualBounced(coordRoot, owner.instance_id);
+      // Healing leaves only the steps it refused; OpenCode is never healed.
+      const missed = Array.isArray(heal.debug.refused_rules)
+        ? (heal.debug.refused_rules as string[])
+        : (rawVerdict.pending_blocks ?? [verdict]).map((block) => block.rule);
+      markTurnRitualBounced(coordRoot, owner.instance_id, missed);
     } catch (err) {
       logError(coordRoot, err, { phase: "stop-ritual-rearm" });
     }
@@ -2356,6 +2394,7 @@ async function handlePostToolUse(run: HookRun): Promise<void> {
       {
         toolName: payload?.tool_name,
         toolInput: payload?.tool_input,
+        toolServer: payload?.tool_server,
         toolResponse: payload?.tool_response,
       },
       minted,
@@ -2438,6 +2477,7 @@ async function handlePostToolUseFailure(run: HookRun): Promise<void> {
     const fallback = failedTitleAttempt(request, row, {
       toolName: payload?.tool_name,
       toolInput: payload?.tool_input,
+      toolServer: payload?.tool_server,
       toolResponse: payload?.tool_response ?? payload?.raw.error,
     });
     if (fallback) {
@@ -2758,6 +2798,7 @@ async function enforcePendingSessionNameDisplay(
   const decision = preToolTitleDecision(request, coordination, {
     toolName: payload?.tool_name,
     toolInput: payload?.tool_input,
+    toolServer: payload?.tool_server,
   });
   if (decision.kind === "suppressed") {
     stampSessionNameSeen(coordRoot, instanceId, name);

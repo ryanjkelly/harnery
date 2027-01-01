@@ -17,6 +17,7 @@ import {
   listSessionFinalizationRequestsV3,
   requestSessionEndExplicitV3,
 } from "../agents/session-finalizer-v3.ts";
+import { t3OpenCodeServerName } from "../agents/session-title/surfaces/t3-code.ts";
 import {
   readLiveCoordinationRow,
   readLiveCoordinationRows,
@@ -309,6 +310,155 @@ describe("agent-hook V3 hard cut", () => {
     expect(waits()).toBe(0);
     hook("permission-request", ask("ask"));
     expect(waits()).toBe(1);
+  });
+
+  describe("OpenCode", () => {
+    const SESSION = "ses_opencode";
+    const NAME = "Agent Maya - Auth refactor";
+    const BLOCK = `\`\`\`\n${NAME}\n\`\`\``;
+    const BOX = "```\n┌─ agent-Maya ─┐\n│ task  Auth   │\n└──────────────┘\n```";
+
+    function openCodeSession() {
+      const root = candidateRoot("opencode");
+      const hook = (event: string, payload: Record<string, unknown> = {}) => {
+        const result = run(
+          AGENT_HOOK,
+          [event, "--adapter", "opencode"],
+          { session_id: SESSION, cwd: root, ...payload },
+          root,
+        );
+        expect(result.status).toBe(0);
+        return result;
+      };
+      hook("session-start", { source: "startup" });
+      const instanceId = readLiveCoordinationRows(root)[0]?.instance_id;
+      if (!instanceId) throw new Error("session owner was not projected");
+      const row = () => readLiveCoordinationRow(root, instanceId);
+      const seed = (extra: Record<string, unknown>) =>
+        writeFileSync(
+          join(root, ".harnery", "active", `${instanceId}.json`),
+          JSON.stringify({
+            ...row(),
+            instance_id: instanceId,
+            suggested_session_name: NAME,
+            ...extra,
+          }),
+          "utf8",
+        );
+      const toolTurn = (id: string) => {
+        hook("user-prompt-submit", { prompt: "go", turn_id: id });
+        const call = { tool_name: "Shell", tool_use_id: id, tool_input: { command: "ls" } };
+        hook("pre-tool-use", call);
+        hook("post-tool-use", { ...call, tool_response: "ok" });
+      };
+      const rituals = () =>
+        readLedgerV3(root).events.flatMap(({ event }) =>
+          event.event_type === "turn.completed" ? [event.payload.ritual] : [],
+        );
+      const minted = JSON.stringify({ suggested_session_name: NAME, first_of_session: true });
+      return { root, hook, row, seed, toolTurn, rituals, minted };
+    }
+
+    test("Stop closes the name block that one of the turn's texts opened with", () => {
+      const s = openCodeSession();
+      s.seed({ session_title_surface: "name-block" });
+      s.toolTurn("t1");
+      const stop = { last_assistant_message: "Answer." };
+      s.hook("stop", { ...stop, assistant_opening_blocks: ["```\nsomething else\n```"] });
+      expect(s.row()?.session_name_seen_for).toBeUndefined();
+
+      s.toolTurn("t2");
+      s.hook("stop", { ...stop, assistant_opening_blocks: [BLOCK] });
+      expect(s.row()?.session_name_seen_for).toBe(NAME);
+      const next = s.hook("user-prompt-submit", { prompt: "next", turn_id: "t3" });
+      expect(next.stdout).not.toContain("pending display");
+      expect(s.rituals().at(-1)?.session_name).toMatchObject({
+        state: "observed",
+        value: { required: true, present: true },
+      });
+    });
+
+    test("a reply that could not be read leaves the status box unknown, not missing", () => {
+      const s = openCodeSession();
+      const box = () => s.rituals().at(-1)?.status_box_present_strict;
+      s.toolTurn("t1");
+      s.hook("stop", { last_assistant_message: `Done.\n\n${BOX}`, assistant_opening_blocks: [] });
+      expect(box()).toMatchObject({ state: "observed", value: true });
+      s.toolTurn("t2");
+      s.hook("stop", { last_assistant_message: "", assistant_opening_blocks: [] });
+      expect(box()).toMatchObject({ state: "observed", value: false });
+      s.toolTurn("t3");
+      s.hook("stop");
+      expect(s.rituals()).toHaveLength(3);
+      expect(s.rituals().at(-1)).toBeUndefined();
+      const next = s.hook("user-prompt-submit", { prompt: "next", turn_id: "t4" });
+      expect(next.stdout).not.toContain("closing step missing");
+    });
+
+    test("the next prompt names the closing steps the last turn missed", () => {
+      const s = openCodeSession();
+      s.toolTurn("t1");
+      const stop = s.hook("stop", {
+        last_assistant_message: "Done.",
+        assistant_opening_blocks: [],
+      });
+      // Observe only: nothing asks OpenCode to continue the turn.
+      expect(stop.stdout).toBe("");
+      const next = s.hook("user-prompt-submit", { prompt: "next", turn_id: "t2" });
+      expect(next.stdout).toContain("closing step missing: ");
+      expect(next.stdout).toContain("the final reply did not show the status output");
+      expect(next.stdout).toContain("the turn never ran `set-task`");
+    });
+
+    test("a second start of a running session continues it", () => {
+      const s = openCodeSession();
+      s.toolTurn("t1");
+      const before = s.row();
+      s.hook("session-start", { source: "resume" });
+      const starts = readLedgerV3(s.root).events.filter(
+        ({ event }) => event.event_type === "session.started",
+      );
+      expect(starts).toHaveLength(1);
+      expect(s.row()).toMatchObject({
+        name: before?.name,
+        v3_generation_id: before?.v3_generation_id,
+      });
+      s.hook("stop", { last_assistant_message: "Done." });
+      expect(s.rituals()).toHaveLength(1);
+    });
+
+    test("a T3 thread is asked for its title and a rename on its own server confirms it", () => {
+      const s = openCodeSession();
+      const thread = "thread-1";
+      const server = t3OpenCodeServerName(thread);
+      s.seed({ session_title_surface: "t3-code", session_title_client_thread: thread });
+      const mint = s.hook("post-tool-use", {
+        tool_name: "Shell",
+        tool_use_id: "set-task",
+        tool_input: { command: "harn agents set-task Auth" },
+        tool_response: s.minted,
+      });
+      const request = JSON.parse(mint.stdout).hookSpecificOutput;
+      expect(request.hookEventName).toBe("PostToolUse");
+      expect(request.additionalContext).toContain("`execute` tool");
+      expect(request.additionalContext).toContain(server);
+      expect(request.additionalContext).toContain(NAME);
+
+      // OpenCode runs the rename inside `execute` and fires hooks for both calls.
+      const rename = {
+        tool_name: `T3-${server.slice(3)}_t3_thread_update`,
+        tool_use_id: "call_inner",
+        tool_input: { action: "rename", title: NAME },
+      };
+      const pre = s.hook("pre-tool-use", rename);
+      expect(pre.stdout).not.toContain('"permissionDecision":"deny"');
+      s.hook("post-tool-use", {
+        ...rename,
+        tool_response: JSON.stringify({ threadId: thread, action: "rename", title: NAME }),
+      });
+      expect(s.row()?.session_title_applied_for).toBe(NAME);
+      expect(s.row()?.session_name_seen_for).toBe(NAME);
+    });
   });
 
   test("claims and fingerprints the full input of a large write", () => {
