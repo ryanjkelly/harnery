@@ -74,11 +74,24 @@
  * The `stop` payload carries the turn's last reply, which is how the status box
  * is seen. An empty `last_assistant_message` means the turn was read and had no
  * text; a missing one means the conversation could not be read.
+ *
+ * A turn end leaves a small marker in `.harnery/debug/opencode-pending/` while
+ * its hook runs: ids and a time, never any text. One that outlived its hook is
+ * logged by a later setup as `turn_end_unconfirmed`. On Linux and macOS the hook
+ * may still have recorded the turn after OpenCode was gone. Nothing is sent again.
  */
 
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -911,10 +924,12 @@ export function createAgentHookBridge(config: HarneryOpenCodeConfig): Bridge {
       let stderr = "";
       let settled = false;
       let timedOut = false;
+      // Declared first: a spawn that throws finishes before the timer is set.
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const finish = (result: BridgeResult): void => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         resolvePromise(result);
       };
       let child: ReturnType<typeof spawn>;
@@ -929,7 +944,7 @@ export function createAgentHookBridge(config: HarneryOpenCodeConfig): Bridge {
         finish({ exitCode: null, stdout, stderr, timedOut, error: errorText(error) });
         return;
       }
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         timedOut = true;
         try {
           // The launcher may have started the process that hangs.
@@ -1039,7 +1054,9 @@ const DRAIN_POLL_MS = 10;
 export interface PluginDependencies {
   bridge?: Bridge;
   config?: HarneryOpenCodeConfig;
-  log?: (event: string, detail?: Record<string, unknown>) => void;
+  log?: Log;
+  /** Where pending turn ends are marked; null marks none (tests). */
+  pendingDir?: string | null;
   /** Override the plugin directory (tests); defaults to this file's directory. */
   pluginDir?: string;
   /** Override the clock (tests). */
@@ -1054,9 +1071,7 @@ function defaultPluginDir(): string {
   }
 }
 
-function fileLogger(
-  projectRoot: string,
-): (event: string, detail?: Record<string, unknown>) => void {
+function fileLogger(projectRoot: string): Log {
   const dir = resolve(projectRoot, ".harnery", "debug");
   const file = resolve(dir, "opencode-plugin.ndjson");
   return (event, detail) => {
@@ -1070,6 +1085,78 @@ function fileLogger(
       /* logging is best-effort */
     }
   };
+}
+
+type Log = (event: string, detail?: Record<string, unknown>) => void;
+
+/** What a pending marker holds. Never the reply, the prompt or a failure's reason. */
+interface PendingTurnEnd {
+  subcommand: string;
+  session_id?: string;
+  turn_id?: string;
+  started_at: string;
+  pid: number;
+}
+const PENDING_NAME = /^(\d+)-[0-9a-f-]{36}\.json$/;
+/** Added to the hook timeout before a marker counts as left behind. */
+const PENDING_GRACE_MS = 10_000;
+
+/** Write the marker of a turn end about to be sent. Returns what removes it. */
+function markPending(dir: string, marker: PendingTurnEnd, at: number, log: Log): () => void {
+  const file = join(dir, `${at}-${randomUUID()}.json`);
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, JSON.stringify(marker), { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    log("pending_marker_failure", { error: errorText(error) });
+  }
+  return () => {
+    try {
+      unlinkSync(file);
+    } catch {
+      /* never written, or already reported; a later setup clears the rest */
+    }
+  };
+}
+
+/**
+ * Log and remove the markers whose hook can no longer be running. Age decides,
+ * not the process id: another OpenCode process may still be sending a recent
+ * one, and that one is left for a later setup.
+ */
+function reportUnconfirmed(dir: string, timeoutMs: number, at: number, log: Log): void {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return; // no turn end was ever marked here
+  }
+  for (const name of names) {
+    const started = Number(PENDING_NAME.exec(name)?.[1] ?? Number.NaN);
+    // A start far in the future means the clock was set back since.
+    if (!(Math.abs(at - started) > timeoutMs + PENDING_GRACE_MS)) continue;
+    const file = join(dir, name);
+    let marker: Partial<Record<keyof PendingTurnEnd, unknown>> = {};
+    try {
+      marker = (JSON.parse(readFileSync(file, "utf8")) ?? {}) as typeof marker;
+    } catch {
+      /* cut off while it was written; the name still says when */
+    }
+    try {
+      // Whoever removes it reports it, so two setups at once log it once.
+      unlinkSync(file);
+    } catch {
+      continue;
+    }
+    log("turn_end_unconfirmed", {
+      subcommand: str(marker.subcommand),
+      session_id: str(marker.session_id),
+      turn_id: str(marker.turn_id),
+      started_at: str(marker.started_at),
+      started_ms: started,
+      pid: count(marker.pid),
+    });
+  }
 }
 
 /** Undefined when `work` has not finished in time. Its own rejection passes through. */
@@ -1103,6 +1190,10 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
       const cwd = ctx.location?.directory || config.projectRoot;
       const log = deps.log ?? fileLogger(config.projectRoot);
       const bridge = deps.bridge ?? createAgentHookBridge(config);
+      const pendingDir =
+        deps.pendingDir === undefined
+          ? join(config.projectRoot, ".harnery", "debug", "opencode-pending")
+          : deps.pendingDir;
       /** Each known session's parent; null for a top-level one. */
       const parents = new Map<string, string | null>();
       /** Session starts sent by this plugin instance, so each session starts once. */
@@ -1809,6 +1900,11 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
           `[Harnery] Your answer stands and the person has it. Do not repeat or change it. Finish only the closing steps below, then print only the status box.\n${check.missedStep}`,
         );
       }
+      /** The prompt that opened the turn that ended at `ended`. */
+      const openerOf = (sessionID: string, ended: number): string | undefined =>
+        [...(openPrompts.get(sessionID) ?? [])].find(
+          ([, prompt]) => prompt.at <= ended && !prompt.waited,
+        )?.[0];
       const stopPayload = async (
         sessionID: string,
         ended: number,
@@ -1818,9 +1914,7 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
         const last = lastMeasured(spent);
         const model = modelLabel(last?.model);
         // A compaction takes the turn's own prompt out of the conversation.
-        const opener = [...(openPrompts.get(sessionID) ?? [])].find(
-          ([, prompt]) => prompt.at <= ended && !prompt.waited,
-        )?.[0];
+        const opener = openerOf(sessionID, ended);
         return turnEndPayload("session.execution.succeeded", { sessionID }, cwd, null, turn, {
           ...(opener ? { turn_id: opener } : {}),
           ...(await contextWindow(last)),
@@ -1963,6 +2057,7 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
               succeeded && !parentID
                 ? { subcommand: "stop", payload: await stopPayload(sessionID, ended, turn) }
                 : turnEndPayload(event.type, data, cwd, parentID);
+            const turnID = str(end.payload.turn_id) ?? openerOf(sessionID, ended);
             keep(steps, sessionID, (step) => step.at > ended);
             const open = openPrompts.get(sessionID);
             for (const [id, prompt] of open ?? []) {
@@ -1970,7 +2065,27 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
               if (turn?.promptIDs.includes(id) || (prompt.at <= ended && !queued)) open?.delete(id);
             }
             if (!open?.size) idle.add(sessionID);
-            await run(end.subcommand, end.payload);
+            const at = now();
+            const settle =
+              parentID || !pendingDir
+                ? undefined
+                : markPending(
+                    pendingDir,
+                    {
+                      subcommand: end.subcommand,
+                      session_id: sessionID,
+                      ...(turnID ? { turn_id: turnID } : {}),
+                      started_at: new Date(at).toISOString(),
+                      pid: process.pid,
+                    },
+                    at,
+                    log,
+                  );
+            try {
+              await run(end.subcommand, end.payload);
+            } finally {
+              settle?.();
+            }
             return;
           }
           case "session.deleted": {
@@ -2011,6 +2126,8 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
         pid: process.pid,
         status_box_pilot: config.statusBoxPilot === true,
       });
+
+      if (pendingDir) reportUnconfirmed(pendingDir, config.timeoutMs, now(), log);
 
       return async () => {
         await drainBus();

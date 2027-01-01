@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import {
@@ -1731,6 +1738,218 @@ describe("Harnery OpenCode plugin", () => {
   });
 });
 
+describe("the agent-hook bridge when its launcher cannot start", () => {
+  const launch = (agentHook: string, projectRoot: string): Promise<BridgeResult> =>
+    createAgentHookBridge({ schema: "s", agentHook, projectRoot, timeoutMs: 5_000 })("stop", {});
+
+  test("a spawn that throws at once is a failed result, not a rejection", async () => {
+    // Node and Bun both refuse a NUL byte in an argument before starting anything.
+    expect(await launch("./agent\0hook", tmpdir())).toMatchObject({
+      exitCode: null,
+      timedOut: false,
+      error: expect.stringContaining("null bytes"),
+    });
+  });
+
+  test("a spawn that fails afterwards is a failed result", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harn-opencode-spawn-"));
+    removeDir(root);
+    expect(await launch("./agent-hook", root)).toMatchObject({
+      exitCode: null,
+      timedOut: false,
+      error: expect.stringContaining("ENOENT"),
+    });
+  });
+});
+
+describe("pending turn ends", () => {
+  const SECRET = "the reply nobody may store";
+  const T0 = 1_800_000_000_000;
+  /** Past the harness's hook timeout and the grace period. */
+  const LATER = T0 + 60_000;
+  const never = () => new Promise<BridgeResult>(() => undefined);
+  const succeeded = { type: "session.execution.succeeded", data: { sessionID: "ses_1" } };
+  const failed = {
+    type: "session.execution.failed",
+    data: { sessionID: "ses_1", error: { message: SECRET } },
+  };
+
+  const inDir = async (work: (dir: string) => Promise<void>): Promise<void> => {
+    const root = mkdtempSync(join(tmpdir(), "harn-opencode-pending-"));
+    try {
+      await work(join(root, ".harnery", "debug", "opencode-pending"));
+    } finally {
+      removeDir(root);
+    }
+  };
+  const start = (
+    pendingDir: string,
+    at: number,
+    respond?: (subcommand: string) => BridgeResult | undefined | Promise<BridgeResult | undefined>,
+  ) =>
+    harness(
+      {},
+      ok(""),
+      {
+        get: async () => ({ id: "ses_1" }),
+        context: async () => [user("u1", 1), assistant(2, text(SECRET))],
+      },
+      respond,
+      { pendingDir, now: () => at },
+    );
+  const until = async (done: () => boolean): Promise<void> => {
+    for (let i = 0; i < 200 && !done(); i++) await Bun.sleep(5);
+    expect(done()).toBe(true);
+  };
+  const markers = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir) : []);
+  const unconfirmed = (h: Awaited<ReturnType<typeof start>>) =>
+    h.logs.filter((l) => l.event === "turn_end_unconfirmed").map((l) => l.detail);
+
+  for (const [subcommand, event] of [
+    ["stop", succeeded],
+    ["stop-failure", failed],
+  ] as const) {
+    test(`${subcommand}: one that never returned is reported once by a later setup`, () =>
+      inDir(async (dir) => {
+        const h = await start(dir, T0, (name) => (name === subcommand ? never() : undefined));
+        await h.bus({ type: "session.created", data: { sessionID: "ses_1" } });
+        await h.fire("session:prompt", {
+          sessionID: "ses_1",
+          messageID: "u1",
+          prompt: { text: SECRET },
+        });
+        void h.bus(event);
+        await until(() => h.calls.at(-1)?.subcommand === subcommand);
+
+        expect(markers(dir)).toHaveLength(1);
+        const stored = readFileSync(join(dir, markers(dir)[0]!), "utf8");
+        expect(JSON.parse(stored)).toEqual({
+          subcommand,
+          session_id: "ses_1",
+          turn_id: "u1",
+          started_at: new Date(T0).toISOString(),
+          pid: process.pid,
+        });
+
+        const second = await start(dir, LATER);
+        expect(unconfirmed(second)).toEqual([
+          {
+            subcommand,
+            session_id: "ses_1",
+            turn_id: "u1",
+            started_at: new Date(T0).toISOString(),
+            started_ms: T0,
+            pid: process.pid,
+          },
+        ]);
+        expect(JSON.stringify(second.logs)).not.toContain(SECRET);
+        expect(second.calls).toEqual([]);
+        expect(markers(dir)).toEqual([]);
+        expect(unconfirmed(await start(dir, LATER))).toEqual([]);
+      }));
+  }
+
+  test("the marker is there before the hook starts and gone once it returns", () =>
+    inDir(async (dir) => {
+      const seen: number[] = [];
+      const answers: Array<() => BridgeResult> = [
+        () => ok(""),
+        () => ({ exitCode: 1, stdout: "", stderr: "x", timedOut: false }),
+        () => {
+          throw new Error("no bridge");
+        },
+      ];
+      for (const answer of answers) {
+        const h = await start(dir, T0, () => {
+          seen.push(markers(dir).length);
+          return answer();
+        });
+        await h.bus(succeeded);
+        expect(markers(dir)).toEqual([]);
+      }
+      expect(seen).toEqual([1, 1, 1]);
+    }));
+
+  test("a setup leaves one that may still be running, and files it did not write", () =>
+    inDir(async (dir) => {
+      const h = await start(dir, T0, never);
+      void h.bus(succeeded);
+      await until(() => markers(dir).length === 1);
+      writeFileSync(join(dir, "notes.json"), "{}");
+      const second = await start(dir, T0 + 5_000);
+      expect(unconfirmed(second)).toEqual([]);
+      expect(markers(dir)).toHaveLength(2);
+      expect(unconfirmed(await start(dir, LATER))).toHaveLength(1);
+      expect(markers(dir)).toEqual(["notes.json"]);
+    }));
+
+  test("one cut off while it was written is reported by its time alone", () =>
+    inDir(async (dir) => {
+      mkdirSync(dir, { recursive: true });
+      const id = "00000000-0000-4000-8000-000000000000";
+      for (const [at, body] of [
+        [T0, '{"session_id":"ses'],
+        [T0 + 1, "null"],
+        // The clock was set back after this one.
+        [LATER + 60_000, '{"session_id":7}'],
+      ] as const) {
+        writeFileSync(join(dir, `${at}-${id}.json`), body);
+      }
+      const found = unconfirmed(await start(dir, LATER));
+      expect(found.map((detail) => detail?.started_ms).sort()).toEqual([
+        T0,
+        T0 + 1,
+        LATER + 60_000,
+      ]);
+      expect(found.map((detail) => detail?.session_id)).toEqual([undefined, undefined, undefined]);
+      expect(markers(dir)).toEqual([]);
+    }));
+
+  test("cleanup keeps the marker of a hook it stopped waiting for, until that hook returns", () =>
+    inDir(async (dir) => {
+      let finish: (result: BridgeResult) => void = () => undefined;
+      const h = await start(dir, T0, () => new Promise<BridgeResult>((done) => (finish = done)));
+      void h.bus(succeeded);
+      await h.cleanup();
+      expect(h.aborted).toBe(true);
+      expect(h.logs.map((l) => l.event)).toContain("drain_timeout");
+      expect(markers(dir)).toHaveLength(1);
+      finish(ok(""));
+      await until(() => markers(dir).length === 0);
+    }));
+
+  test("cleanup that waited for the hook leaves no marker", () =>
+    inDir(async (dir) => {
+      const h = await start(dir, T0, async () => {
+        await Bun.sleep(60);
+        return undefined;
+      });
+      void h.bus(succeeded);
+      await h.cleanup();
+      expect(h.calls.map((call) => call.subcommand)).toEqual(["stop"]);
+      expect(markers(dir)).toEqual([]);
+    }));
+
+  test("a child session's end is not marked", () =>
+    inDir(async (dir) => {
+      const h = await start(dir, T0);
+      await h.bus({ type: "session.created", data: { sessionID: "ses_1", parentID: "p" } });
+      await h.bus(succeeded);
+      expect(h.calls.at(-1)!.subcommand).toBe("sub-agent-stop");
+      expect(existsSync(dir)).toBe(false);
+    }));
+
+  test("a marker that cannot be written is logged and the turn end is still sent", () =>
+    inDir(async (dir) => {
+      mkdirSync(join(dir, ".."), { recursive: true });
+      writeFileSync(dir, "a file where the directory belongs");
+      const h = await start(dir, T0);
+      await h.bus(succeeded);
+      expect(h.calls.map((call) => call.subcommand)).toEqual(["stop"]);
+      expect(h.logs.map((l) => l.event)).toEqual(["plugin_ready", "pending_marker_failure"]);
+    }));
+});
+
 // ── harness ──────────────────────────────────────────────────────────────────
 
 type Handler = (event: unknown) => Promise<void> | void;
@@ -1778,6 +1997,8 @@ async function harness(
     models?: () => Promise<unknown>;
     /** A hook name this runtime refuses. */
     refuses?: string;
+    /** Where pending turn ends are marked. None by default. */
+    pendingDir?: string;
   } = {},
 ): Promise<{
   tools: { list: () => Promise<unknown> };
@@ -1868,6 +2089,7 @@ async function harness(
   const plugin = createHarneryOpenCodePlugin({
     bridge,
     log: (event, detail) => void logs.push({ event, detail }),
+    pendingDir: options.pendingDir ?? null,
     config: {
       schema: "s",
       agentHook: "agent-hook",
