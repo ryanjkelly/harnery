@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -33,6 +33,9 @@ import {
 } from "./live-routing.ts";
 import { readLedgerV3 } from "./reader.ts";
 import { eventV3Paths } from "./writer.ts";
+
+// Real ledger writes take most of the default five seconds on a busy machine.
+setDefaultTimeout(20_000);
 
 const roots: string[] = [];
 

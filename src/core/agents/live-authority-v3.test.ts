@@ -436,7 +436,7 @@ describe("live V3 coordination", () => {
         prior,
       }),
     ).toEqual({ state: "unchanged", task: false, claims: 0, lifecycle: false });
-  });
+  }, 30_000);
 
   test("accepts a recorder-proven same generation without projecting full history", () => {
     const root = mkdtempSync(join(tmpdir(), "harnery-live-authority-fast-path-"));

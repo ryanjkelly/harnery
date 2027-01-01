@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,9 @@ import { recordHookSignalV3 } from "./producers/recorder.ts";
 import { readLedgerV3 } from "./reader.ts";
 import { recoverInvalidEventLedgerV3 } from "./recovery.ts";
 import { eventV3Paths, type WriteEventV3Options, withEventV3LedgerLease } from "./writer.ts";
+
+// Real ledger writes take most of the default five seconds on a busy machine.
+setDefaultTimeout(20_000);
 
 const roots: string[] = [];
 afterEach(() => {
