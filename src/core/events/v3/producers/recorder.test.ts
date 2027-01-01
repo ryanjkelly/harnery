@@ -2828,6 +2828,38 @@ describe("event ledger V3 persistent hook recorder", () => {
     );
   });
 
+  test("reports why a state could not be saved even when its temp file cannot be removed", () => {
+    const root = candidateRoot("codex");
+    recordHookSignalV3(
+      baseInput(root, "session-start", parsed({ session_id: "codex-save-refused" }), "codex"),
+    );
+    const [record] = listHookProducerStateRecordsV3(root);
+    const before = readFileSync(record!.path, "utf8");
+    // A process of its own: the replaced file calls would leak into other tests.
+    const script = `
+      import { mock } from "bun:test";
+      import * as fs from "node:fs";
+      const real = { ...fs };
+      const refuse = (code) => () => { throw Object.assign(new Error(code), { code }); };
+      mock.module("node:fs", () => ({
+        ...real,
+        renameSync: refuse("ENOSPC"),
+        rmSync: refuse("EBUSY"),
+        unlinkSync: refuse("EBUSY"),
+      }));
+      const { publishHookProducerStateForTestV3 } = await import(${JSON.stringify(join(import.meta.dir, "recorder.ts"))});
+      const path = ${JSON.stringify(record!.path)};
+      try {
+        publishHookProducerStateForTestV3(${JSON.stringify(root)}, path, JSON.parse(real.readFileSync(path, "utf8")));
+        console.log("saved");
+      } catch (error) {
+        console.log(error.code);
+      }`;
+    const child = Bun.spawnSync([process.execPath, "-e", script], { windowsHide: true });
+    expect(child.stdout.toString().trim()).toBe("ENOSPC");
+    expect(readFileSync(record!.path, "utf8")).toBe(before);
+  });
+
   test("skips one invalid producer state in listings and records a diagnostic naming it", () => {
     const root = candidateRoot("codex");
     const badSession = "codex-listing-invalid";
