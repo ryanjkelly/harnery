@@ -66,6 +66,11 @@
  * prompt was accepted, or after its turn began. Turn state is therefore cleared
  * by what the event covers, never by session alone.
  *
+ * `opencode run --standalone` stops its private server as soon as the turn ends,
+ * with a signal to the server's whole process group. A hook therefore runs in a
+ * process group of its own, and cleanup first lets the events already on the
+ * bus finish, or the turn's `stop` would be killed or never sent.
+ *
  * The `stop` payload carries the turn's last reply, which is how the status box
  * is seen. An empty `last_assistant_message` means the turn was read and had no
  * text; a missing one means the conversation could not be read.
@@ -896,6 +901,9 @@ export type Bridge = (subcommand: string, payload: HookPayload) => Promise<Bridg
 
 /** Spawn `agent-hook` with the payload on stdin. Never throws. */
 export function createAgentHookBridge(config: HarneryOpenCodeConfig): Bridge {
+  // A signal meant for OpenCode's process group must not end a hook that is
+  // recording. On Windows `detached` would open a console window instead.
+  const ownGroup = process.platform !== "win32";
   return (subcommand, payload) =>
     new Promise<BridgeResult>((resolvePromise) => {
       const [bin, ...args] = agentHookArgv(config, subcommand);
@@ -915,6 +923,7 @@ export function createAgentHookBridge(config: HarneryOpenCodeConfig): Bridge {
           cwd: config.projectRoot,
           env: { ...process.env, HARNERY_AGENT_COORD_PLATFORM: ADAPTER },
           stdio: ["pipe", "pipe", "pipe"],
+          detached: ownGroup,
         });
       } catch (error) {
         finish({ exitCode: null, stdout, stderr, timedOut, error: errorText(error) });
@@ -923,7 +932,9 @@ export function createAgentHookBridge(config: HarneryOpenCodeConfig): Bridge {
       const timer = setTimeout(() => {
         timedOut = true;
         try {
-          child.kill("SIGKILL");
+          // The launcher may have started the process that hangs.
+          if (ownGroup && child.pid) process.kill(-child.pid, "SIGKILL");
+          else child.kill("SIGKILL");
         } catch {
           /* already gone */
         }
@@ -1016,6 +1027,14 @@ const MODEL_CATALOG_RETRY_MS = 30_000;
 const MODEL_LIST_TIMEOUT_MS = 2_000;
 /** The pilot holds up the end of a turn, so it gets less time than a hook. */
 const STOP_CHECK_TIMEOUT_MS = 5_000;
+/**
+ * How long cleanup waits for events already on the bus. OpenCode 2.3.2 kills a
+ * standalone server about three seconds after asking it to stop.
+ */
+const DRAIN_LIMIT_MS = 2_500;
+/** The bus counts as empty once nothing has been handled for this long. */
+const DRAIN_QUIET_MS = 50;
+const DRAIN_POLL_MS = 10;
 
 export interface PluginDependencies {
   bridge?: Bridge;
@@ -1811,6 +1830,22 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
       };
 
       const controller = new AbortController();
+      let handling = false;
+      /** When cleanup began. Later events belong to the next plugin instance. */
+      let closingAt: number | undefined;
+      const drainBus = async (): Promise<void> => {
+        closingAt = now();
+        const began = performance.now();
+        let quietSince = began;
+        while (performance.now() - quietSince < DRAIN_QUIET_MS) {
+          await new Promise((done) => setTimeout(done, DRAIN_POLL_MS));
+          if (!handling) continue;
+          quietSince = performance.now();
+          if (quietSince - began < DRAIN_LIMIT_MS) continue;
+          log("drain_timeout", { waited_ms: Math.round(quietSince - began) });
+          return;
+        }
+      };
       const handleBus = async (event: OpenCodeBusEvent): Promise<void> => {
         if (event.type === "model.updated") {
           catalog = undefined;
@@ -1951,10 +1986,14 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
       void (async () => {
         try {
           for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+            if (closingAt !== undefined && (event.created ?? 0) > closingAt) continue;
+            handling = true;
             try {
               await handleBus(event);
             } catch (error) {
               log("bus_handler_failure", { type: event.type, error: errorText(error) });
+            } finally {
+              handling = false;
             }
           }
         } catch (error) {
@@ -1974,6 +2013,7 @@ export function createHarneryOpenCodePlugin(deps: PluginDependencies = {}) {
       });
 
       return async () => {
+        await drainBus();
         controller.abort();
         for (const registration of registrations.splice(0)) {
           try {

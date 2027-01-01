@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import {
@@ -14,6 +15,7 @@ import {
   type BridgeResult,
   closedTurn,
   contextLimits,
+  createAgentHookBridge,
   createHarneryOpenCodePlugin,
   HarneryDeny,
   type HookPayload,
@@ -1634,6 +1636,98 @@ describe("Harnery OpenCode plugin", () => {
     await h.cleanup();
     expect(h.disposed).toBe(7);
     expect(h.aborted).toBe(true);
+  });
+
+  describe("a server told to stop as its turn ends", () => {
+    const ended = { type: "session.execution.succeeded", data: { sessionID: "ses_1" } };
+
+    test("cleanup first finishes the hook that is running and the turn end behind it", async () => {
+      const h = await harness({}, ok(""), {}, async (subcommand) => {
+        if (subcommand === "session-start") await Bun.sleep(80);
+        return undefined;
+      });
+      void h.bus({ type: "session.created", data: { sessionID: "ses_1" } });
+      void h.bus(ended);
+      await h.cleanup();
+      expect(h.calls.map((call) => call.subcommand)).toEqual(["session-start", "stop"]);
+      expect(h.logs.map((l) => l.event)).toEqual(["plugin_ready"]);
+      expect(h.aborted).toBe(true);
+    });
+
+    test("an event from after cleanup began is left to the next plugin instance", async () => {
+      const h = await harness({}, ok(""), {}, undefined, { now: () => 1_000 });
+      const closing = h.cleanup();
+      void h.bus({ ...ended, created: 1_001 });
+      await closing;
+      expect(h.calls).toEqual([]);
+    });
+
+    test("a hook that hangs holds cleanup for a limited time", async () => {
+      const h = await harness({}, ok(""), {}, () => new Promise(() => undefined));
+      void h.bus(ended);
+      const began = performance.now();
+      await h.cleanup();
+      const waited = performance.now() - began;
+      expect(waited).toBeGreaterThan(2_000);
+      expect(waited).toBeLessThan(3_000);
+      expect(h.logs.map((l) => l.event)).toEqual(["plugin_ready", "drain_timeout"]);
+      expect(h.disposed).toBe(7);
+    });
+
+    // Windows has no process groups to signal.
+    test.skipIf(process.platform === "win32")(
+      "a signal to the server's process group does not end the hook it started",
+      async () => {
+        const root = mkdtempSync(join(tmpdir(), "harn-opencode-group-"));
+        try {
+          writeFileSync(
+            join(root, "agent-hook"),
+            '#!/bin/sh\ncat > payload\ntouch started\nsleep 0.4\nmv payload "$1"\n',
+          );
+          writeFileSync(
+            join(root, "server.ts"),
+            `import { createAgentHookBridge } from ${JSON.stringify(resolve(import.meta.dir, "../src/index.ts"))};
+             await createAgentHookBridge({ schema: "s", agentHook: "./agent-hook", projectRoot: ${JSON.stringify(root)}, timeoutMs: 5000 })("stop", { session_id: "ses_1" });`,
+          );
+          const until = async (file: string): Promise<boolean> => {
+            for (let i = 0; i < 200 && !existsSync(join(root, file)); i++) await Bun.sleep(20);
+            return existsSync(join(root, file));
+          };
+          const server = spawn(process.execPath, [join(root, "server.ts")], {
+            detached: true,
+            stdio: "ignore",
+          });
+          const exited = new Promise((done) => server.once("exit", (_, signal) => done(signal)));
+          expect(await until("started")).toBe(true);
+          process.kill(-server.pid!, "SIGKILL");
+          expect(await exited).toBe("SIGKILL");
+          expect(await until("stop")).toBe(true);
+        } finally {
+          removeDir(root);
+        }
+      },
+    );
+
+    test.skipIf(process.platform === "win32")(
+      "a hook that times out takes the processes it started with it",
+      async () => {
+        const root = mkdtempSync(join(tmpdir(), "harn-opencode-timeout-"));
+        try {
+          writeFileSync(join(root, "agent-hook"), "#!/bin/sh\n(sleep 1; touch survived) &\nwait\n");
+          const bridge = createAgentHookBridge({
+            schema: "s",
+            agentHook: "./agent-hook",
+            projectRoot: root,
+            timeoutMs: 200,
+          });
+          expect(await bridge("stop", {})).toMatchObject({ exitCode: null, timedOut: true });
+          await Bun.sleep(1_200);
+          expect(existsSync(join(root, "survived"))).toBe(false);
+        } finally {
+          removeDir(root);
+        }
+      },
+    );
   });
 });
 
