@@ -104,6 +104,13 @@ describe("renderPromptContext on the V3 coordination projection", () => {
     expect(render({ turnRitualNudge: "opencode" })).toBe(first);
   });
 
+  test("the turn ritual asks for a caption only where a wall is published", () => {
+    expect(render({ turnRitualNudge: "opencode" })).not.toContain("--broadcast-title");
+    mkdirSync(join(root, ".harnery", "private"), { recursive: true });
+    writeFileSync(join(root, ".harnery", "private", "codec-broadcast.json"), "{}", "utf8");
+    expect(render({ turnRitualNudge: "opencode" })).toContain("--broadcast-title");
+  });
+
   test("the turn ritual reminder appears only when it is news", () => {
     expect(render({ turnRitualNudge: "claude-code" })).toContain("Turn ritual:");
     expect(render({ turnRitualNudge: "claude-code" })).toBe("");

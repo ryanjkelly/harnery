@@ -51,6 +51,7 @@ import {
 import { readContextState } from "../../context/index.ts";
 import type { PressureWorkloadClass } from "../../diagnostics/contract.ts";
 import { formatPeerInbox, peerInbox } from "../../inbox/peer-messages.ts";
+import { broadcastConfigured } from "../../presence/broadcast-title.ts";
 import { type RemoteMachine, readRemoteMachines } from "../../presence/index.ts";
 import { readResourceStatus } from "../../resources/status.ts";
 import { sessionNameDisplayBlock, sessionNameDisplayPending } from "../session-name-display.ts";
@@ -269,6 +270,13 @@ function turnRitualStatePath(coordRoot: string, instanceId: string): string {
 
 const TURN_RITUAL_BOUNCED = "bounced";
 
+/** A checkout that publishes a wall asks for the caption its viewers read. */
+function captionOption(coordRoot: string): string {
+  return broadcastConfigured(coordRoot)
+    ? ' --broadcast-title "<caption every wall viewer can read; no private details>"'
+    : "";
+}
+
 /**
  * Called by the Stop hook when it blocks a turn for a missing ritual step, so
  * the next prompt carries the reminder again.
@@ -326,7 +334,7 @@ function renderTurnRitualReminder(
         : "";
   return (
     bounced +
-    `Turn ritual: on any turn that uses tools, run \`${bin} agents set-task "<short focus>"\` during the turn (every turn, even when the focus is unchanged; pass an empty string when there is no meaningful focus), then make \`${statusCommand}\` your final tool call${paste}.` +
+    `Turn ritual: on any turn that uses tools, run \`${bin} agents set-task "<short focus>"${captionOption(coordRoot)}\` during the turn (every turn, even when the focus is unchanged; pass an empty string when there is no meaningful focus), then make \`${statusCommand}\` your final tool call${paste}.` +
     enforcement
   );
 }
@@ -397,7 +405,7 @@ function computeFocusNudgeIfChanged(
           ? "When it returns `first_of_session: true`, send its `suggested_session_name` as the exact fenced block requested by the PostToolUse instruction before any prose or another tool call. "
           : "When it returns `first_of_session: true`, follow the title instruction in that command's result before any prose or another tool call. ";
       message =
-        `This session has no name yet: run \`${bin} agents set-task "<2-5 word session topic>"\` as your first tool call. ` +
+        `This session has no name yet: run \`${bin} agents set-task "<2-5 word session topic>"${captionOption(coordRoot)}\` as your first tool call. ` +
         displayClause +
         "Then continue with the task; that `set-task` also satisfies this turn's focus declaration.";
     }

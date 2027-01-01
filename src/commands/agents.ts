@@ -187,7 +187,11 @@ import {
   peerInbox,
   sendPeerMessage,
 } from "../core/inbox/peer-messages.ts";
-import { validBroadcastTitle, writeBroadcastTitle } from "../core/presence/broadcast-title.ts";
+import {
+  missingBroadcastTitleNote,
+  validBroadcastTitle,
+  writeBroadcastTitle,
+} from "../core/presence/broadcast-title.ts";
 import { type RemoteMachine, readRemoteMachines } from "../core/presence/index.ts";
 import { formatResourceSummary, readResourceStatus } from "../core/resources/status.ts";
 import { parseDurationMs } from "../lib/duration.ts";
@@ -2326,6 +2330,9 @@ function runSetTask(task: string, opts?: { sessionId?: string; broadcastTitle?: 
     }
   }
 
+  const broadcastNote =
+    hb && missingBroadcastTitleNote(root, hb.v3_instance_id, hb.task, resolveBinName(root));
+
   // The naming call: the mutation just stamped `suggested_session_name` for
   // the first time. `first_of_session: true` means exactly "this call produced
   // the session name" — it is never true with a null name (an empty first
@@ -2404,6 +2411,7 @@ function runSetTask(task: string, opts?: { sessionId?: string; broadcastTitle?: 
     // Right-time instruction: the UserPromptSubmit nudge fires before the name
     // exists; this result is the moment the model holds the string.
     ...(titleNote ? { note: titleNote } : {}),
+    ...(broadcastNote ? { broadcast_note: broadcastNote } : {}),
   });
 }
 

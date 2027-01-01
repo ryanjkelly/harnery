@@ -74,6 +74,20 @@ describe("standalone broadcast scene", () => {
     expect(theaterCaptions(current)).toEqual({ primary: child.title });
   });
 
+  test("says when an agent shared no caption instead of passing off its action as the task", () => {
+    const untitled = { ...child, title: undefined };
+    const [working, idle] = ["working", "idle"].map(
+      (activity) =>
+        scene(now, { agents: [{ ...untitled, activity } as BroadcastAgent] }).panels[0]!,
+    );
+    expect(theaterCaptions(working!)).toEqual({
+      primary: "No task description",
+      detail: "Running tests",
+    });
+    expect(theaterCaptions(idle!)).toEqual({ primary: "No task description" });
+    expect(working!.identity.task).toBeUndefined();
+  });
+
   test("keeps each machine’s parent and child together even when publishers reuse IDs", () => {
     const merged = broadcastScene(
       {

@@ -468,6 +468,8 @@ export interface CodecPanelScene {
   telemetry_reason?: Presented<CodecTelemetryReason>;
   /** Viewer-only fiction selected from public action categories. */
   broadcastAside?: string;
+  /** The publisher sent no caption for this agent, so the card must say so. */
+  broadcastUncaptioned?: boolean;
   /** Local-only bounded interpretation of this generation's current evidence. */
   semantic?: CodecSemanticChannel;
   /** Present only on panels read from another machine's presence relay. */

@@ -1,10 +1,40 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { stateDirMode, stateFileMode, stateModeTooOpen } from "../storage/modes.ts";
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const directory = (root: string) => join(root, ".harnery", "private", "codec-captions");
+
+/** Whether this checkout publishes a wall. Only decides if agents are asked for
+ * a caption; the publisher validates the file itself before sending. */
+export function broadcastConfigured(root: string): boolean {
+  return existsSync(join(root, ".harnery", "private", "codec-broadcast.json"));
+}
+
+/** What to tell an agent whose current task reaches the wall without words. */
+export function missingBroadcastTitleNote(
+  root: string,
+  id: string,
+  task: string | undefined,
+  bin: string,
+): string | undefined {
+  if (!task || !broadcastConfigured(root) || readBroadcastTitle(root, id, task)) return;
+  return (
+    "People watching the live wall cannot tell what you are doing: this task has no caption. " +
+    `Run \`${bin} agents set-task "<same task>" --broadcast-title "<what you are doing, in plain words>"\`. ` +
+    "The whole audience can read it, so leave out private details; for private work use a general caption. " +
+    "It stays until the task text changes."
+  );
+}
 
 export function validBroadcastTitle(title: unknown): title is string {
   return (

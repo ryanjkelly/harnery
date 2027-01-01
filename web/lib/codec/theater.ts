@@ -42,7 +42,9 @@ export function theaterCaptions(
   panel: CodecPanelScene,
   explanation?: string,
 ): { primary?: string; detail?: string } {
-  const task = panel.identity.task?.value.trim() || undefined;
+  const task =
+    panel.identity.task?.value.trim() ||
+    (panel.broadcastUncaptioned ? "No task description" : undefined);
   if (
     panel.presence.value !== "online" ||
     panel.activity.value !== "working" ||

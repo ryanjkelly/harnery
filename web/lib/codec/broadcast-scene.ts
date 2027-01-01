@@ -175,6 +175,7 @@ function panelFor(
       outcome: a.outcome,
     })),
     character: character(agent, packs),
+    ...(!agent.title && { broadcastUncaptioned: true }),
     updated_at: observed,
   };
   if (agent.context !== undefined) {
