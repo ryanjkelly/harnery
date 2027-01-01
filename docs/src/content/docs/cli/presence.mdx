@@ -136,6 +136,7 @@ throttled to ~60s). The subcommands exist for inspection and force-runs:
 
 ```
 harn presence publish [--force]   # publish this machine's sessions now (synchronous, errors report)
+harn presence check-origin        # can strangers read origin? nothing is shared if so
 harn presence fetch [--force]     # pull peer machines' refs now
 harn presence peers [--json]      # sessions on other machines (refs + relay cache merged) + daemon status
 harn presence mail [--sync]       # cross-machine messages: outbox awaiting acknowledgement, counts
@@ -144,6 +145,37 @@ harn presence refs prune          # preview retired machine refs older than 30 d
 harn presence relay-status [--json]  # diagnose the relay transport from local state (no network)
 harn presence relay-daemon        # run the relay client daemon in the foreground (hooks spawn it detached)
 ```
+
+### Public repositories
+
+Presence carries task text and file paths, so it is shared only with a
+repository that strangers cannot read. Before publishing, Harnery asks the
+origin for the repository without any of your credentials:
+
+| The host's answer | Shared? |
+| --- | --- |
+| It asks for a sign-in, or hides the repository | Yes |
+| It hands over the repository | No |
+| No answer, an error, or an address Harnery cannot check | No |
+
+This covers presence, messages, the shared docket and feed, and the relay,
+because anyone who can read a repository can work out its relay key. A
+repository on the same machine needs no check. Hooks check in the background
+and trust a private answer for 15 minutes, so a repository that you make public
+can receive records for up to that long.
+
+`harn presence check-origin` checks now and gives the reason. If a private
+project cannot be confirmed, or you want to share activity publicly, add this
+to the committed `.harnery/config.jsonc`:
+
+```json
+{ "presence": { "allowPublicOrigin": true } }
+```
+
+Earlier versions published to public repositories too. `harn presence refs`
+lists what is there. Pruning never removes this machine's own record, so delete
+that one with `git push origin --delete refs/harnery/presence/<machine>`. The
+host may keep serving a deleted record to anyone who has its commit ID.
 
 ### Retiring old machine refs
 

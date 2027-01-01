@@ -19,6 +19,9 @@
  *   - exits and relaunches itself when the installed Harnery code changes
  *     (ADR 0232), so a fix pulled into the checkout reaches the running daemon
  *
+ * Every reader of the repository can derive the room key, so the daemon joins
+ * the room and sends only while the origin is closed to strangers (ADR 0314).
+ *
  * Everything fails silent; the git-refs transport is always the floor.
  * Requires a global WebSocket (Bun, Node >= 21, Workers) — on older Nodes the
  * daemon refuses to start and presence stays on git-refs.
@@ -66,7 +69,9 @@ import { closeProcessLoggers, legacyLogFields, processLogger } from "../storage/
 import { RotatingTextSink } from "../storage/process-log.ts";
 import { buildPresenceBlob, type PresenceBlob } from "./blob.ts";
 import { BroadcastPublisher } from "./broadcast-publisher.ts";
+import { broadcastConfigured } from "./broadcast-title.ts";
 import { originUrl, rootCommitSha, sanitizeRefComponent } from "./git.ts";
+import { sharingGate } from "./origin-visibility.ts";
 import { checkPublishContent, PUBLISH_GUARD_RECHECK_SECS } from "./publish-guard.ts";
 import {
   computeSenderId,
@@ -159,6 +164,8 @@ export type EnsureRelayDaemonResult =
 
 export interface EnsureRelayDaemonDependencies {
   relayUrl: (coordRoot: string) => string | null;
+  /** Whether a daemon has work: a room it may join, or a viewer to feed. */
+  mayRun: (coordRoot: string) => boolean;
   isAlive: (pid: number) => boolean;
   currentCode: () => CodeIdentityRecord;
   /** Start a daemon that inherits the launch reservation `token`. */
@@ -301,6 +308,7 @@ export function ensureRelayDaemon(
   try {
     const deps: EnsureRelayDaemonDependencies = {
       relayUrl: presenceRelayUrl,
+      mayRun: (root) => sharingGate(root).allowed || broadcastConfigured(root),
       isAlive: processAlive,
       currentCode: currentCodeIdentity,
       launch: launchRelayDaemon,
@@ -318,6 +326,7 @@ export function ensureRelayDaemon(
     const stale = live && codeIdentityReplacementNeeded(rec.code, deps.currentCode());
     if (live && !stale) return "running";
     deps.beforeReserve?.();
+    if (!deps.mayRun(coordRoot)) return "disabled";
     const token = reserveRelayLaunch(coordRoot, deps.nowMs());
     if (!token) return "pending";
     // Revalidate under the reservation: another launcher may have started a
@@ -738,7 +747,25 @@ export async function runRelayDaemon(
     }
   };
 
+  // Why this machine must stay out of the room, or null while it may share.
+  let refused: string | null = null;
+  const checkSharing = (sync = false): boolean => {
+    const gate = sharingGate(coordRoot, { sync });
+    const reason = gate.allowed ? null : gate.reason;
+    if (reason && reason !== refused) log(reason, "origin_refused");
+    refused = reason;
+    return gate.allowed;
+  };
+  /** No socket, and no retry scheduled, because sharing is refused. */
+  let parked = false;
+
   const publishNow = async (force = false): Promise<void> => {
+    if (refused) {
+      // Nothing is sent, but an idle daemon must still notice and exit.
+      const agents = buildPresenceBlob(coordRoot).blob.agents.length;
+      idleSince = agents === 0 ? (idleSince ?? Date.now()) : null;
+      return;
+    }
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     try {
       const plan = await planRelayPublish(coordRoot, {
@@ -768,7 +795,7 @@ export async function runRelayDaemon(
         idleSince = plan.agents === 0 ? (idleSince ?? Date.now()) : null;
         return;
       }
-      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      if (refused || !ws || ws.readyState !== WebSocket.OPEN) return;
       ws.send(plan.frame);
       lastBlocked = null;
       lastBasisHash = plan.basisHash;
@@ -803,6 +830,8 @@ export async function runRelayDaemon(
 
   const connect = (): void => {
     if (shuttingDown) return;
+    parked = refused !== null;
+    if (parked) return;
     // Per-socket facts for the disconnect record. An error is folded into
     // the close that follows it, so each socket writes at most one record and
     // the reconnect throttle covers errors too.
@@ -863,6 +892,7 @@ export async function runRelayDaemon(
   );
   const broadcastTick = setInterval(() => void broadcast.tick(), 1000);
   void broadcast.tick();
+  checkSharing(true);
   connect();
 
   // Publish on canonical V3 ledger change (debounced).
@@ -909,6 +939,9 @@ export async function runRelayDaemon(
   // Keepalive + lifecycle checks.
   const interval = setInterval(() => {
     if (shuttingDown) return;
+    // Leave the room when the origin opens up; join once it is closed.
+    if (!checkSharing()) ws?.close(1000, "origin not private");
+    else if (parked) connect();
     void publishNow();
     const codeChange = codeWatch.poll();
     const decision = relayTickDecision({

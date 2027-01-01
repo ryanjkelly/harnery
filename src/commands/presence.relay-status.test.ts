@@ -6,6 +6,7 @@ const status: RelayStatus = {
   generated_at: "2026-01-01T01:00:00.000Z",
   machine: "machine-local",
   presence_enabled: true,
+  sharing: { allowed: true },
   relay: { configured: true, url: "wss://relay.test" },
   room: { id_prefix: "abcd1234", salted: false },
   daemon: {
@@ -59,6 +60,12 @@ const status: RelayStatus = {
 };
 
 describe("formatRelayStatus", () => {
+  test("says why this machine shares nothing", () => {
+    const refused = { allowed: false, visibility: "public", reason: "not shared: public" } as const;
+    expect(formatRelayStatus({ ...status, sharing: refused })).toContain("not shared: public");
+    expect(formatRelayStatus(status)).not.toContain("not shared");
+  });
+
   test("summarizes relay, daemon, last events and peers in plain lines", () => {
     const text = formatRelayStatus(status);
     expect(text).toContain("relay: wss://relay.test");

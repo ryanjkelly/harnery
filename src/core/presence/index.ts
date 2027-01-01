@@ -41,6 +41,7 @@ import {
   sanitizeRefComponent,
   writePresenceCommit,
 } from "./git.ts";
+import { sharingGate } from "./origin-visibility.ts";
 import {
   checkPublishContent,
   type PublishGuardBlock,
@@ -82,6 +83,7 @@ export {
   parseForEachRefOutput,
   sanitizeRefComponent,
 } from "./git.ts";
+export { type SharingGate, sharingGate } from "./origin-visibility.ts";
 export {
   checkPublishContent,
   PUBLISH_CHECK_SCHEMA,
@@ -206,6 +208,9 @@ function publishPresenceBlob(
         return { status: "skipped", reason: "min push interval" };
       }
     }
+
+    const gate = sharingGate(coordRoot, { sync: opts.sync });
+    if (!gate.allowed) return { status: "skipped", reason: gate.reason };
 
     // The host's publish check (ADR 0286) sees the blob before anything is
     // written or pushed; a refusal publishes nothing.

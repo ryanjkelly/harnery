@@ -36,6 +36,7 @@ import {
   sanitizeRefComponent,
   writePresenceCommit,
 } from "./git.ts";
+import { sharingGate } from "./origin-visibility.ts";
 import {
   checkPublishContent,
   type PublishGuardBlock,
@@ -440,6 +441,8 @@ export function publishDocket(
       }
     }
 
+    const gate = sharingGate(coordRoot, { sync: opts.sync });
+    if (!gate.allowed) return { status: "skipped", reason: gate.reason };
     // A withdrawal overwrites the ref this machine last wrote, nothing else.
     const ref =
       !sharing && state.ref

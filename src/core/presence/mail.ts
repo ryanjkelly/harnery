@@ -53,6 +53,7 @@ import {
   sanitizeRefComponent,
   writePresenceCommit,
 } from "./git.ts";
+import { sharingGate } from "./origin-visibility.ts";
 import {
   checkPublishContent,
   type PublishGuardBlock,
@@ -401,6 +402,8 @@ export function publishMail(
         return { status: "skipped", reason: "unchanged" };
       }
     }
+    const gate = sharingGate(coordRoot, { sync: opts.sync });
+    if (!gate.allowed) return { status: "skipped", reason: gate.reason };
     // The host's publish check (ADR 0286) sees the blob before anything is
     // written or pushed; a refusal publishes nothing.
     const blockKey = publishBlockKey(coordRoot, hash);

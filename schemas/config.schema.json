@@ -742,7 +742,12 @@
         "enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Presence over git refs (refs/harnery/presence/<machine> on origin). On by default when an origin remote exists; fail-silent everywhere. Env override: HARNERY_PRESENCE=1|0."
+          "description": "Presence over git refs (refs/harnery/presence/<machine> on origin). On by default when the origin is closed to strangers; fail-silent everywhere. Env override: HARNERY_PRESENCE=1|0."
+        },
+        "allowPublicOrigin": {
+          "type": "boolean",
+          "default": false,
+          "description": "Share agent activity (task text, file paths, messages) even when anyone can read the origin, or when Harnery cannot tell. Project file only; no env override (decision record 0314)."
         },
         "relay": {
           "type": "string",

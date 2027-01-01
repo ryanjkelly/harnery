@@ -6,7 +6,8 @@
  * force-pushed to `refs/harnery/presence/<machine>` on the host repo's own
  * `origin`. Non-branch refs: invisible to branch tooling, safe to force-push,
  * no history accumulation. The remote is the rendezvous every install already
- * shares, and repo access is the ACL.
+ * shares, and repo access is the ACL. That only protects a repository that
+ * strangers cannot read, so `pushMachineRef` refuses any other (ADR 0314).
  *
  * Everything here is best-effort and fail-silent by design — presence must
  * never break a hook or a render. Network operations (push/fetch) run either
@@ -15,6 +16,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
+import { sharingGate } from "./origin-visibility.ts";
 
 /** The ref namespaces. Hardcoded — never interpolated from config — so the
  * publisher is structurally unable to touch refs/heads/* (ADR 0016). Mail
@@ -138,6 +140,10 @@ export function pushMachineRef(
   sha: string,
   opts: { sync?: boolean } = {},
 ): { ok: boolean; error?: string } {
+  // Every record leaves through here, so a publisher that forgets to ask
+  // still cannot reach a repository that strangers can read.
+  const gate = sharingGate(root, { sync: opts.sync });
+  if (!gate.allowed) return { ok: false, error: gate.reason };
   const refspec = `+${sha}:${prefix}${sanitizeRefComponent(machine)}`;
   return runNetworkGit(root, ["push", "--quiet", "--no-verify", "origin", refspec], opts);
 }

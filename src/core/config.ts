@@ -186,6 +186,9 @@ interface HarneryConfig {
    * `publishCheck` (project only, ADR 0286) is a host-supplied argv that must
    * accept every outbound presence, mail, docket and feed payload before it
    * is published; read via `readPublishCheckConfig()`.
+   *
+   * `allowPublicOrigin` (project only, ADR 0314) shares presence even when
+   * anyone can read the origin, or when Harnery cannot tell.
    */
   presence?: {
     enabled?: boolean;
@@ -193,6 +196,7 @@ interface HarneryConfig {
     remote_detail?: unknown;
     publishCheck?: unknown;
     publishCheckTimeoutMs?: unknown;
+    allowPublicOrigin?: unknown;
   };
   /**
    * Coord-layer tunables. `freshness_seconds` is the heartbeat age above which
@@ -1919,8 +1923,8 @@ export function storageSharing(coordRoot?: string | null): "private" | "group" {
 
 /**
  * Whether cross-machine presence (ADR 0016) is enabled for this repo.
- * Default ON — the transport itself additionally gates on an origin remote
- * existing and fails silent everywhere. Opt out via
+ * Default ON. Publishing additionally needs an origin remote that strangers
+ * cannot read (ADR 0314), and fails silent everywhere. Opt out via
  * `.harnery/config.jsonc` `{ "presence": { "enabled": false } }`;
  * `HARNERY_PRESENCE=1|0` overrides per process.
  */
@@ -1931,6 +1935,16 @@ export function presenceEnabled(coordRoot?: string | null): boolean {
   const root = coordRoot ?? findCoordRoot();
   if (!root) return false;
   return readConfig(root).presence?.enabled !== false;
+}
+
+/**
+ * Project-only consent to share presence although anyone may be able to read
+ * the origin (ADR 0314). No env override and no user-global or machine-local
+ * value: making activity public is a decision the project reviews. Only a
+ * literal `true` counts.
+ */
+export function presenceAllowsPublicOrigin(coordRoot: string): boolean {
+  return readProjectConfig(coordRoot).presence?.allowPublicOrigin === true;
 }
 
 /**

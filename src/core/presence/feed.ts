@@ -36,6 +36,7 @@ import {
   sanitizeRefComponent,
   writePresenceCommit,
 } from "./git.ts";
+import { sharingGate } from "./origin-visibility.ts";
 import {
   checkPublishContent,
   type PublishGuardBlock,
@@ -278,6 +279,8 @@ export function publishFeed(
       }
     }
 
+    const gate = sharingGate(coordRoot, { sync: opts.sync });
+    if (!gate.allowed) return { status: "skipped", reason: gate.reason };
     const ref =
       !sharing && state.ref
         ? state.ref

@@ -8,13 +8,16 @@ import {
   resolveOwner,
 } from "../core/agents/index.ts";
 import { readLiveCoordinationRow } from "../core/agents/state/live-coordination-view.ts";
+import { presenceEnabled } from "../core/config.ts";
 import { peerInbox } from "../core/inbox/peer-messages.ts";
 import {
+  ensureRelayDaemon,
   fetchPresence,
   publishPresence,
   readRemoteMachines,
   relayDaemonStatus,
   runRelayDaemon,
+  sharingGate,
 } from "../core/presence/index.ts";
 import { importMail, mailStatus, publishMail } from "../core/presence/mail.ts";
 import { DEFAULT_REF_PRUNE_AGE, listMachineRefs, pruneMachineRefs } from "../core/presence/refs.ts";
@@ -232,6 +235,24 @@ export function registerPresenceCommand(program: Command, emit: EmitContext): vo
     });
 
   cmd
+    .command("check-origin")
+    .description(
+      "Check whether strangers can read this project's origin. Agent activity is shared only " +
+        "when they cannot, or when presence.allowPublicOrigin is true (ADR 0314).",
+    )
+    .option("--publish", "Then publish whatever may be shared (the hooks run this in background)")
+    .action((opts: { publish?: boolean }) => {
+      const root = requireRoot(emit);
+      const gate = sharingGate(root, { sync: true, fresh: true });
+      if (opts.publish && gate.allowed && presenceEnabled(root)) {
+        publishPresence(root);
+        publishMail(root);
+        ensureRelayDaemon(root);
+      }
+      emit.data(gate);
+    });
+
+  cmd
     .command("fetch")
     .description(
       "Fetch peer machines' presence refs from origin (throttled; --force bypasses). Synchronous.",
@@ -336,11 +357,13 @@ export function registerPresenceCommand(program: Command, emit: EmitContext): vo
       const root = requireRoot(emit);
       const machines = readRemoteMachines(root, { includeStale: opts.stale });
       const daemon = relayDaemonStatus(root);
+      const gate = sharingGate(root, { peek: true });
       if (opts.json) emit.config({ format: "json" });
       if (opts.json || !process.stdout.isTTY) {
-        emit.data({ machines, relay_daemon: daemon });
+        emit.data({ machines, relay_daemon: daemon, sharing: gate });
         return;
       }
+      if (!gate.allowed) emit.text(`this machine: ${gate.reason}\n`);
       emit.text(
         daemon.running
           ? `relay daemon: running (pid ${daemon.pid}, ${daemon.url})\n`
@@ -408,6 +431,7 @@ export function formatRelayStatus(s: RelayStatus): string {
       ? `relay: ${s.relay.url}`
       : "relay: not configured (git-refs transport only)",
   );
+  if (!s.sharing.allowed) lines.push(`sharing: ${s.sharing.reason}`);
   lines.push(
     s.room.id_prefix
       ? `room: ${s.room.id_prefix}…${s.room.salted ? " (salted)" : ""}`

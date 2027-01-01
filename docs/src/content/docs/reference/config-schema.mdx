@@ -556,7 +556,8 @@ them.
 
 | Field     | Type   | Default | Description |
 | --------- | ------ | ------- | ----------- |
-| `enabled` | bool   | `true`  | Cross-machine presence over git refs (`refs/harnery/presence/<machine>` on origin). On by default when an origin remote exists; every operation is fail-silent |
+| `enabled` | bool   | `true`  | Cross-machine presence over git refs (`refs/harnery/presence/<machine>` on origin). On by default when the origin is closed to strangers; every operation is fail-silent |
+| `allowPublicOrigin` | bool | `false` | Share agent activity even when anyone can read the origin, or when Harnery cannot tell. Anyone can then read task text and file paths, and can derive the relay key. Project file only, no env override ([decision record 0314](/decisions/0314-share-presence-only-with-a-private-origin/)) |
 | `relay`   | string | unset   | Optional live upgrade: a `wss://` relay URL (public reference: `wss://relay.harnery.com`; self-host via [`harn relay serve`](/cli/relay/) or `relay/worker/`). When set, hooks keep a per-machine daemon connected for seconds-latency presence; git refs stay on as the floor |
 | `remote_detail` | string | `"full"` | How much agent context shows about sessions on other machines. `full` lists each session with its task and held files, at most 10 rows across all machines, then `+N more`. `summary` prints one line per machine with its session count and no task titles or file paths. `off` leaves the section out. The peer table is re-sent only when what it renders changes, so in `summary` a remote task or claim change sends nothing |
 
@@ -722,6 +723,7 @@ CLI flags override config per invocation:
 | `agents` | `worktrees` | `HARNERY_AGENTS_WORKTREES=allow\|deny` | project file only |
 | `agents` | `statusStyle` | `HARNERY_STATUS_STYLE` | user < project < local; invalid values fall through |
 | `presence` | `remote_detail` | `HARNERY_PRESENCE_REMOTE_DETAIL` | user < project < local; invalid effective values use `full` |
+| `presence` | `allowPublicOrigin` | (none) | project file only; only a literal `true` counts |
 | `files` | `start_command` | (none) | project file only |
 | `files` | `start_timeout_seconds` | (none) | user < project < local |
 | `decision` | `share` | `HARNERY_DOCKET_SHARE=1\|0` | project file only; presence must be enabled |

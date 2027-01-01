@@ -38,6 +38,7 @@ import {
   rootCommitSha,
   sanitizeRefComponent,
 } from "./git.ts";
+import { type SharingGate, sharingGate } from "./origin-visibility.ts";
 import {
   readRelayLockState,
   readRelayPidRecord,
@@ -75,6 +76,8 @@ export interface RelayStatus {
   generated_at: string;
   machine: string;
   presence_enabled: boolean;
+  /** Whether activity may leave for the origin and relay (ADR 0314). */
+  sharing: SharingGate;
   relay: { configured: boolean; url: string | null };
   room: { id_prefix: string | null; salted: boolean; reason?: string };
   daemon: {
@@ -169,6 +172,7 @@ export async function relayStatus(
     generated_at: now.toISOString(),
     machine,
     presence_enabled: presenceEnabled(coordRoot),
+    sharing: sharingGate(coordRoot, { peek: true }),
     relay: { configured: url !== null, url },
     room: await roomSummary(coordRoot),
     daemon: {

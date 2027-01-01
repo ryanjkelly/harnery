@@ -1,0 +1,60 @@
+---
+title: "ADR 0314: Share presence only with a private origin"
+description: Agent activity leaves for the origin or relay only when strangers cannot read the repository.
+sidebar:
+  order: 314
+---
+
+**Date:** 2027-01-01
+
+**Status:** Accepted. Amends [ADR 0016](/decisions/0016-cross-machine-presence/).
+
+## Context
+
+ADR 0016 turned presence on by default and treated access to the repository as
+the trust boundary. That holds only while strangers cannot read the repository.
+Harnery never checked, so a session in a clone of a public repository pushed
+its task text and file paths to refs that anyone could fetch.
+
+The relay had the same gap. Its room key comes from the root commit, the origin
+address and a committed salt, so every reader of a public repository can derive
+it and decrypt the traffic.
+
+## Alternatives considered
+
+- **Turn presence off by default.** Private projects would lose a feature that
+  works for them without setup.
+- **Ask the host's API.** Each host needs its own client and often a token.
+- **Warn and publish.** A record cannot be recalled once someone has fetched it.
+- **Let an unclear answer through.** An outage or an unusual host could then
+  publish records from a public repository.
+
+## Decision
+
+Before anything leaves, Harnery runs `git ls-remote` on every origin address,
+push addresses included, without the user's credentials. SSH addresses are
+checked at the matching HTTPS address. Only a demand to sign in, or a missing
+page at the origin's own HTTP address, counts as private. Every other result
+refuses. Repositories on the same machine are not checked.
+
+The gate covers the presence, mail, docket and feed refs and the relay. The
+function that pushes a ref asks again, so a new publisher cannot skip it.
+
+Hooks never wait. Without a stored answer they refuse and start a background
+check, which then publishes if it may. A private answer lasts 15 minutes and is
+renewed after 10, a public one lasts 15, and an unclear one lasts 2.
+
+`presence.allowPublicOrigin: true` in the committed project file shares anyway.
+There is no environment override, and user or machine files cannot set it.
+
+The separate [Codec wall](/decisions/0303-codec-broadcast/) sends to an address
+its owner configures, so it is not gated.
+
+## Consequences
+
+- A repository made public can receive records for up to 15 minutes.
+- Private projects whose host gives no clear answer stop sharing until they set
+  `allowPublicOrigin`. `harn presence check-origin` says so.
+- Records already pushed to a public repository stay until someone deletes them.
+- A test runs every kind of push against a readable fake host and fails if the
+  host sees one attempt to write.
