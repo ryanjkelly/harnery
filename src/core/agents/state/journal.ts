@@ -7,16 +7,10 @@
  * through the journal codec so they carry a standard entry header.
  */
 
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { appendEntry, type JournalCategory, withJournalLock } from "../../journal/index.ts";
+import { atomicWrite } from "./atomic-write.ts";
 
 const ALLOWED_CATEGORIES = new Set([
   "note",
@@ -40,13 +34,6 @@ function journalPath(coordRoot: string, instanceId: string): string {
 
 function archivePath(coordRoot: string, instanceId: string, suffix: string): string {
   return join(coordRoot, ".harnery", "journal", "archived", `${instanceId}-${suffix}.md`);
-}
-
-function atomicWriteText(path: string, content: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp.${process.pid}`;
-  writeFileSync(tmp, content, "utf8");
-  renameSync(tmp, path);
 }
 
 /**
@@ -115,7 +102,7 @@ export function editJournal(
       `${summaryText}\n` +
       `Pre-edit archived at .harnery/journal/archived/${instanceId}-${archiveSuffix}.md\n\n`;
 
-    atomicWriteText(target, prior + auditMarker + newBody + (newBody.endsWith("\n") ? "" : "\n"));
+    atomicWrite(target, prior + auditMarker + newBody + (newBody.endsWith("\n") ? "" : "\n"));
     return { ok: true, archivePath: archive, path: target };
   });
 }

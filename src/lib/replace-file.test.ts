@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../tests/helpers/remove-dir.ts";
+import { holdWindowsFile } from "../../tests/helpers/windows-file-lock.ts";
 import { type ReplaceFileSeam, replaceFile } from "./replace-file.ts";
 
 let dir: string;
@@ -80,4 +81,27 @@ describe("replaceFile", () => {
     expect(readFileSync(target, "utf8")).toBe("old");
     expect(existsSync(temp)).toBe(false);
   });
+
+  // The cases above imitate the refusal; this one gets it from Windows.
+  test.skipIf(process.platform !== "win32")(
+    "outlasts a real Windows lock, and keeps the old file when the lock stays",
+    async () => {
+      const holder = await holdWindowsFile(target);
+      try {
+        expect(() => renameSync(temp, target)).toThrow(/EPERM|EACCES|EBUSY/);
+        expect(() => replaceFile(temp, target)).toThrow(/EPERM|EACCES|EBUSY/);
+        expect(readFileSync(target, "utf8")).toBe("old");
+        expect(existsSync(temp)).toBe(false);
+
+        writeFileSync(temp, "new");
+        holder.releaseSoon();
+        replaceFile(temp, target);
+        expect(readFileSync(target, "utf8")).toBe("new");
+        expect(existsSync(temp)).toBe(false);
+      } finally {
+        await holder.stop();
+      }
+    },
+    { timeout: 30_000 },
+  );
 });

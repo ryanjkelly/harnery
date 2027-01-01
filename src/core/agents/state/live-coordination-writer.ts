@@ -1,11 +1,11 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { Adapter } from "../../adapter.ts";
 import {
   readCoordinationViewV3,
   requireAuthoritySafeCoordinationViewV3,
 } from "../../events/v3/coordination-view.ts";
 import { liveInstanceIdV3, resolveLiveEventLedgerRouteV3 } from "../../events/v3/live-routing.ts";
+import { atomicWrite } from "./atomic-write.ts";
 import { type Heartbeat, readHeartbeat } from "./heartbeat-reader.ts";
 import {
   isAdapterV3,
@@ -136,9 +136,8 @@ function writeHeartbeatCache(coordRoot: string, instanceId: string, heartbeat: H
   if (!/^[a-zA-Z0-9._-]{1,128}$/.test(instanceId)) {
     throw new Error("instance_id is unsafe for heartbeat materialization");
   }
-  const path = join(coordRoot, ".harnery", "active", `${instanceId}.json`);
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.tmp.${process.pid}`;
-  writeFileSync(temporary, JSON.stringify(heartbeat, null, 2), "utf8");
-  renameSync(temporary, path);
+  atomicWrite(
+    join(coordRoot, ".harnery", "active", `${instanceId}.json`),
+    JSON.stringify(heartbeat, null, 2),
+  );
 }
