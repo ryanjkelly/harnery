@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { get } from "node:http";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { connect, createServer } from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,13 +43,71 @@ const fixture = `
     socket.end("HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: test\\r\\n\\r\\n");
   });
   const ready = () => console.log(server.address().port);
+  // Delay the preload's IPv6 listener, as a slow or retried bind would.
+  const ipv6Delay = Number(process.env.FIXTURE_IPV6_DELAY_MS || 0);
+  if (ipv6Delay) {
+    const { Server } = require("node:net");
+    const listen = Server.prototype.listen;
+    Server.prototype.listen = function (...args) {
+      if (!args[0]?.ipv6Only) return listen.apply(this, args);
+      setTimeout(() => listen.apply(this, args), ipv6Delay);
+      return this;
+    };
+  }
   if (process.env.FIXTURE_BIND === "default") server.listen(0, undefined, ready);
   else if (process.env.FIXTURE_BIND === "options") server.listen({ port: 0 }, ready);
   else if (process.env.FIXTURE_BIND === "callback") server.listen(0, ready);
   else server.listen(0, "127.0.0.1", ready);
 `;
 
-function startFixture(env: Record<string, string>): Promise<{ child: ChildProcess; port: number }> {
+/** Binds where the preload opens a second, IPv6 listener after the first. */
+const WILDCARD_BINDS = ["default", "options", "callback"];
+
+const hasIpv6Loopback = Object.values(networkInterfaces())
+  .flat()
+  .some((address) => address?.address === "::1");
+
+/** One raw TCP connection to the IPv6 loopback. Returns why it failed, if it did. */
+const ipv6ConnectFailure = (port: number) =>
+  new Promise<string | undefined>((resolve) => {
+    const socket = connect({ port, host: "::1" });
+    const finish = (failure?: string) => {
+      socket.destroy();
+      resolve(failure);
+    };
+    socket.setTimeout(500, () => finish("connect timeout"));
+    socket.once("error", (error) => finish(error.message));
+    socket.once("connect", () => finish());
+  });
+
+async function waitForIpv6Listener(port: number, ms = 2_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  let failure = await ipv6ConnectFailure(port);
+  while (failure && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    failure = await ipv6ConnectFailure(port);
+  }
+  if (failure) {
+    throw new Error(`fixture never listened on [::1]:${port} within ${ms}ms: ${failure}`);
+  }
+}
+
+/**
+ * Start a server under the preload. The port is printed when the IPv4 listener
+ * is ready, while a wildcard bind opens its IPv6 listener afterwards, so those
+ * binds wait for it here. Reads in the tests stay single-attempt.
+ */
+async function startFixture(
+  env: Record<string, string>,
+): Promise<{ child: ChildProcess; port: number }> {
+  const started = await spawnFixture(env);
+  if (hasIpv6Loopback && WILDCARD_BINDS.includes(env.FIXTURE_BIND ?? "")) {
+    await waitForIpv6Listener(started.port);
+  }
+  return started;
+}
+
+function spawnFixture(env: Record<string, string>): Promise<{ child: ChildProcess; port: number }> {
   // The dashboard runs under Node; test the runtime that loads the preload.
   const child = spawn("node", ["--import", keepalivePath, "--import", modulePath, "-e", fixture], {
     env: { ...process.env, ...env },
@@ -58,6 +116,13 @@ function startFixture(env: Record<string, string>): Promise<{ child: ChildProces
   children.push(child);
   return new Promise((resolve, reject) => {
     let stdout = "";
+    let stderr = "";
+    child.stderr?.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.once("exit", (code, signal) =>
+      reject(new Error(`fixture exited (${signal ?? code}) before printing its port: ${stderr}`)),
+    );
     child.stdout?.on("data", (chunk) => {
       stdout += String(chunk);
       const firstLine = stdout.split("\n")[0]?.trim();
@@ -91,7 +156,7 @@ async function waitForPort(port: number, ms: number): Promise<string | undefined
 }
 
 describe("web server handover preload", () => {
-  for (const mode of ["default", "options", "callback"]) {
+  for (const mode of WILDCARD_BINDS) {
     test(`binds both address families explicitly on startup (${mode})`, async () => {
       const root = mkdtempSync(path.join(tmpdir(), "harnery-web-families-"));
       roots.push(root);
@@ -124,6 +189,29 @@ describe("web server handover preload", () => {
       }
     });
   }
+
+  test("the fixture waits for an IPv6 listener that binds late", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "harnery-web-late-ipv6-"));
+    roots.push(root);
+    const env = {
+      FIXTURE_BIND: "default",
+      FIXTURE_IPV6_DELAY_MS: "400",
+      HARNERY_WEB_DRAIN_FILE: path.join(root, "drain"),
+    };
+    // The printed port alone does not mean IPv6 is ready.
+    const unwaited = await spawnFixture(env);
+    expect(await ipv6ConnectFailure(unwaited.port)).toContain("ECONNREFUSED");
+    const { port } = await startFixture(env);
+    const response = await fetch(`http://[::1]:${port}/hello`);
+    expect(await response.text()).toBe("ok /hello");
+  });
+
+  test("the fixture wait fails clearly when nothing listens on IPv6", async () => {
+    const port = await freePort();
+    await expect(waitForIpv6Listener(port, 200)).rejects.toThrow(
+      `fixture never listened on [::1]:${port} within 200ms`,
+    );
+  });
 
   test("lets an in-flight response finish when its listener drains", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "harnery-web-inflight-"));
@@ -161,7 +249,8 @@ describe("web server handover preload", () => {
         HARNERY_WEB_DRAIN_FILE: drainFiles[0],
       });
       const publicPort = initial.port;
-      const read = (pooled: boolean) =>
+      // Each read is one attempt. The label says which one failed.
+      const read = (label: string, pooled: boolean) =>
         new Promise<{ by: string; connection: string | undefined }>((resolve, reject) => {
           const req = get(
             `http://${host}:${publicPort}/hello`,
@@ -176,11 +265,13 @@ describe("web server handover preload", () => {
               );
             },
           );
-          req.once("error", reject);
+          req.once("error", (error) =>
+            reject(new Error(`${label}: ${error.message}`, { cause: error })),
+          );
           req.setTimeout(2000, () => req.destroy(new Error("request timeout")));
         });
       try {
-        expect((await read(true)).by).toBe("old");
+        expect((await read("first read before any handover", true)).by).toBe("old");
         for (let generation = 1; generation <= 2; generation++) {
           const handover = path.join(root, `handover-${generation}`);
           await startFixture({
@@ -196,16 +287,20 @@ describe("web server handover preload", () => {
             await new Promise((resolve) => setTimeout(resolve, 20));
           }
           expect(existsSync(`${handover}.ready`)).toBe(true);
-          expect((await read(false)).by).toBe(`new-${generation}`);
+          expect((await read(`new socket after handover ${generation}`, false)).by).toBe(
+            `new-${generation}`,
+          );
           // A socket pooled before the switch still receives a complete response
           // from the retiring process, with an explicit request to reconnect.
-          expect(await read(true)).toEqual({
+          expect(await read(`pooled socket after handover ${generation}`, true)).toEqual({
             by: generation === 1 ? "old" : "new-1",
             connection: "close",
           });
           await new Promise((resolve) => setTimeout(resolve, 20));
           expect(existsSync(`${drainFiles[generation - 1]}.drained`)).toBe(true);
-          expect((await read(true)).by).toBe(`new-${generation}`);
+          expect((await read(`reconnect after drain ${generation}`, true)).by).toBe(
+            `new-${generation}`,
+          );
         }
       } finally {
         agent.destroy();
@@ -259,7 +354,6 @@ describe("web server handover preload", () => {
     } finally {
       agent.destroy();
     }
-    const { connect } = await import("node:net");
     const upgraded = await new Promise<string>((resolve, reject) => {
       const socket = connect(publicPort, "127.0.0.1", () => {
         socket.write(
@@ -291,12 +385,10 @@ describe("web server handover preload", () => {
     expect(await waitForPort(publicPort, 2_000)).toBe("fixture:ok /hello");
     const ipv6 = await fetch(`http://[::1]:${publicPort}/hello`);
     expect(await ipv6.text()).toBe("ok /hello");
-    const { networkInterfaces } = await import("node:os");
     const external = Object.values(networkInterfaces())
       .flat()
       .find((address) => address && !address.internal && address.family === "IPv4");
     if (!external) return; // no non-loopback interface to probe on this host
-    const { connect } = await import("node:net");
     const reached = await new Promise<boolean>((resolve) => {
       const socket = connect(publicPort, external.address, () => {
         socket.destroy();
