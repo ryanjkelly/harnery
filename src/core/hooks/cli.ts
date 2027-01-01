@@ -34,6 +34,7 @@ import {
   classifyWriteClaimFinalization,
   formatWriteClaimFinalizationDenial,
 } from "../agents/finalization.ts";
+import { noteLedgerBuild } from "../agents/ledger-builds.ts";
 import {
   recordLiveClaimChangeV3,
   restoreLiveCoordinationStateAfterEpochV3,
@@ -911,6 +912,7 @@ async function main(): Promise<number> {
     return acknowledgeContextRecovery(coordRoot, adapter, raw);
   }
   const ledgerRoute = resolveLiveEventLedgerRouteV3(coordRoot);
+  if (ledgerRoute.state === "v3") noteLedgerBuild(coordRoot);
 
   // Always log a breadcrumb, useful when an event_type maps to null or owner
   // resolution fails. Stays cheap (one append) and self-prunes via repo log

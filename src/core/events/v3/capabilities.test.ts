@@ -99,11 +99,14 @@ describe("event ledger V3 adapter capabilities", () => {
   });
 
   test("new epochs still approve every profile a published release declared", () => {
-    // 0.59.0's digests. A runtime replaces an epoch that misses one of its own.
-    const published = Object.values({
-      ...frozenDigests,
-      opencode: "cap_bd78b776766d986519a0576c35ba8baf18d1a44bfa26ccffa8498db6225398f3",
-    }).map((digest) => `sha256:${digest.slice(4)}`);
+    // A runtime replaces an epoch that misses one of its own profiles, and
+    // blocks on one it has never heard of. When a profile changes, keep its old
+    // digest here and add it to SUPERSEDED_CAPABILITY_PROFILE_DIGESTS_V3.
+    const published = [
+      ...Object.values(frozenDigests),
+      "cap_bd78b776766d986519a0576c35ba8baf18d1a44bfa26ccffa8498db6225398f3", // opencode, 0.59.0
+      "cap_153f5b351bc8e219920298e475780fbbd07c521dbd15ed136932b8ff1e022368", // opencode, 0.60.0
+    ].map((digest) => `sha256:${digest.slice(4)}`);
     const approved = approvedCapabilityProfileDigestsV3();
     expect(approved).toEqual(expect.arrayContaining(published));
     expect(approved).toContain(`sha256:${frozenDigests.opencode.slice(4)}`);

@@ -104,7 +104,11 @@ checks that list against its own lineage, so it can block on an unknown digest
 without reading the whole ledger.
 
 A change to the adapter capability profiles still replaces the epoch at the
-next hook or command, and size rotation still starts a new epoch when the
+next hook or command, unless the epoch approves a profile this runtime does not
+know. A newer release wrote such an epoch, so this runtime blocks itself with
+`epoch_capability_unknown`, on the same terms as an unknown schema. The process
+that replaces an epoch also moves the live sessions, their tasks and their file
+claims into the new one. Separately, size rotation still starts a new epoch when the
 active file reaches `events.rotate_active_bytes`.
 
 ### Releases from before manifest version 2
@@ -300,6 +304,7 @@ recover, tell an outdated runtime apart from a damaged ledger:
 | `ledger-v3 status` from the newest release you have | Cause | What to do |
 |---|---|---|
 | `active` | The epoch is intact. The runtime that blocked is older than the epoch. | Update that runtime. Do not recover. |
+| `invalid` with `epoch_capability_unknown` | The epoch approves an adapter capability profile even this release does not know, so a newer release wrote it. | Update to the release that wrote it. Do not recover. |
 | `invalid` with `epoch_schema_unknown` | The epoch holds a schema even this release does not know: a release you do not have wrote to it, or a schema that never shipped. | Update to the release that wrote it. If no release knows the schema, replace the epoch by command. Do not recover. |
 | `invalid` with `ledger_integrity_failure` | A row in the ledger fails the reader. | Recover, as below. |
 
@@ -320,7 +325,7 @@ harn ledger-v3 recover \
 ```
 
 `recover` refuses every invalid state other than `ledger_integrity_failure`,
-so it never acts on an `epoch_schema_unknown` epoch.
+so it never acts on an `epoch_schema_unknown` or `epoch_capability_unknown` epoch.
 
 Recovery moves the complete failed directory into `v3-archives/` without
 editing it. A fresh epoch receives only a new genesis and activation. Events

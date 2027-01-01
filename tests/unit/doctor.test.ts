@@ -12,12 +12,14 @@ import {
   doctorReport,
   finalizationRootChecks,
   findAlternateSignedInProfile,
+  ledgerChecks,
   missingLoginDetail,
   nodeCheck,
   openCodeRuntimeCheck,
   optionalWhenAnotherAdapterIsInstalled,
   runChecks,
 } from "../../src/commands/doctor.ts";
+import { noteLedgerBuild } from "../../src/core/agents/ledger-builds.ts";
 import { doctorEnvironmentFindings } from "../../src/core/config.ts";
 import { removeDir } from "../helpers/remove-dir.ts";
 
@@ -440,7 +442,9 @@ describe("opencode runtime", () => {
   test("below the minimum warns with the executable, version and upgrade", () => {
     const old = check("opencode v2.0.11");
     expect(old).toMatchObject({ severity: "warn", scope: "runtime" });
-    expect(old?.detail).toContain(`~${sep}bin${sep}opencode (opencode v2.0.11) is older than 2.3.2`);
+    expect(old?.detail).toContain(
+      `~${sep}bin${sep}opencode (opencode v2.0.11) is older than 2.3.2`,
+    );
     expect(old?.hint).toStartWith("opencode upgrade 2.3.2");
   });
 
@@ -462,5 +466,43 @@ describe("opencode runtime", () => {
   test("a missing binary is informational with a plugin, silent without one", () => {
     expect(check(null, { executable: undefined })).toMatchObject({ severity: "info" });
     expect(check(null, { executable: undefined, plugin: null })).toBeNull();
+  });
+});
+
+describe("event ledger checks", () => {
+  const now = Date.parse("2030-01-02T12:00:00.000Z");
+  const closed = { state: "closed", reason: "no_candidate" } as const;
+
+  test("says to update when a newer release wrote the ledger", () => {
+    const root = mkdtempSync(join(tmpdir(), "harnery-doctor-ledger-"));
+    try {
+      for (const reason of ["epoch_capability_unknown", "epoch_schema_unknown"]) {
+        const [check, ...rest] = ledgerChecks(root, now, { state: "invalid", reason });
+        expect(rest).toEqual([]);
+        expect(check).toMatchObject({ name: "event ledger", severity: "fail", scope: "runtime" });
+        expect(check?.detail).toContain(reason);
+        expect(check?.hint).toContain("update this installation");
+      }
+      const damaged = { state: "invalid", reason: "ledger_integrity_failure" } as const;
+      expect(ledgerChecks(root, now, damaged)).toEqual([]);
+    } finally {
+      removeDir(root);
+    }
+  });
+
+  test("warns while two builds take turns writing, and not after an upgrade", () => {
+    const root = mkdtempSync(join(tmpdir(), "harnery-doctor-builds-"));
+    try {
+      noteLedgerBuild(root, "1.0.0", now - 3_600_000);
+      noteLedgerBuild(root, "1.1.0", now - 1_800_000);
+      expect(ledgerChecks(root, now, closed)).toEqual([]);
+      noteLedgerBuild(root, "1.0.0", now - 600_000);
+      const [check] = ledgerChecks(root, now, closed);
+      expect(check).toMatchObject({ name: "ledger builds", severity: "warn" });
+      expect(check?.detail).toContain("1.0.0, 1.1.0");
+      expect(check?.detail).toContain("2030-01-02T11:50:00.000Z");
+    } finally {
+      removeDir(root);
+    }
   });
 });

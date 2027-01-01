@@ -1,0 +1,98 @@
+---
+title: "ADR 0316: Keep work safe when two releases share a project"
+description: "ADR: a runtime refuses a ledger epoch that approves a capability profile it does not know, file claims move to a new epoch before control returns, signals wait for a running replacement, and doctor warns when two builds take turns."
+sidebar:
+  order: 316
+---
+
+**Date:** 2027-01-01
+
+**Status:** Accepted. Amends [ADR 0111](/decisions/0111-refresh-incompatible-runtime-epochs/)
+and [ADR 0245](/decisions/0245-continue-epochs-across-additive-schemas-and-hold-bad-rows-at-the-writer/).
+Follows [ADR 0315](/decisions/0315-recover-opencode-sessions-and-context/).
+
+## Context
+
+A project's event ledger is replaced by a new epoch when a release declares
+different adapter capabilities. Four faults remained around that change.
+
+| Fault | Cause |
+|---|---|
+| An older release could archive the epoch of a newer one. | Any epoch that lacked one of its own capability profiles counted as out of date. |
+| After a replacement, a peer could take a file that its owner was still editing. | A session's claims moved to the new epoch only at that session's own next hook. |
+| When several sessions reached a new release together, all but one could lose the signal they came with. | They waited about 0.3 seconds for the replacement and then gave up. |
+| Nothing told the operator that two releases were running in one project. | A ledger row names the build that started the epoch, whichever build wrote the row. |
+
+## Decision
+
+**An unknown capability profile means a newer release.** Harnery keeps a list of
+every profile digest that an earlier build declared. An epoch gets one of three
+verdicts:
+
+| The epoch's approved profiles | Verdict | Effect |
+|---|---|---|
+| Include every current profile of this runtime | `current` | Serve the epoch. Further profiles do not matter. |
+| Miss one, and every approved profile is known | `stale` | Replace the epoch, as ADR 0111 does. |
+| Miss one, and approve a profile this runtime does not know | `unknown` | Block this runtime only, with reason `epoch_capability_unknown`. Append nothing and replace nothing. |
+
+`epoch_capability_unknown` is treated like `epoch_schema_unknown` from ADR 0245:
+no hook, command, rotation, repair or initializer replaces the epoch, and the
+fix is to update the installation that reports it.
+
+When a profile changes, its old digest must be added to
+`SUPERSEDED_CAPABILITY_PROFILE_DIGESTS_V3` or, if new epochs need not approve
+it, to `RETIRED_CAPABILITY_PROFILE_DIGESTS_V3`. Without that, the new release
+would take every existing epoch for a newer one and block itself. A test pins
+the published digests, so a forgotten entry fails before a release.
+
+**An automatic replacement moves live sessions and their claims at once.** The
+process that replaces an epoch reopens every session that had not ended. It then
+restores the task, file claims and lifecycle state of each session seen in the
+last ten minutes, from that session's own cache. A session silent for longer
+blocked nobody, so it waits for its own next hook, as before. One session that
+cannot be moved is skipped with a diagnostic and does not hold back the others.
+A replacement that an operator approves by command still leaves sessions behind.
+
+**A session that moves keeps a superseded profile.** The release that runs the
+session may still be the one that started it, and that release refuses a session
+with any other profile. New epochs approve superseded profiles, and a runtime now
+continues a session that has one.
+
+**A signal waits for the replacement.** A process that finds the replacement
+running waits up to three seconds and continues as soon as the new epoch serves.
+
+**Each build notes that it is writing.** Hooks and coordination commands write a
+small file per build under `.harnery/private/ledger-builds/`, at most once a
+minute. `harn doctor` warns when an earlier build still wrote more than a minute
+after a later one had started, within the last 24 hours. An ordinary upgrade does
+not warn. Releases through 0.60.0 leave no note, so doctor also looks for rows
+with different schemas and for new sessions of one adapter that start with
+different capability profiles.
+
+## Alternatives
+
+**Stamp the running build on each row.** Rejected. A session's private state is
+bound to the build id of its epoch, and releases through 0.60.0 refuse to
+continue a session whose state names another one. Two releases in one project
+would then break each other's task and claim commands.
+
+**Read claims from every session's cache during a replacement.** Rejected. The
+cache is disposable, and the ledger is the authority for claims.
+
+**Warn whenever two builds appear in the last day.** Rejected. Every upgrade, and
+every commit in a source checkout, would warn.
+
+## Result
+
+Claims can still lapse for the seconds in which the replacing process reopens
+sessions, and until the owner's next hook if that process is killed midway.
+
+Doctor cannot tell a release through 0.60.0 from a later one while both declare
+the same schema and capability profiles. Releases through 0.60.0 also do not
+have the new refusal, so they can still replace a newer release's epoch if that
+release does not approve their profiles.
+
+The upgrade rehearsal now runs OpenCode hooks as well. Two builds that each have
+their own OpenCode session must share one epoch and record every signal. A
+session that moves between the builds, and a subagent that one build starts and
+the other ends, are measured and reported but do not fail the run.

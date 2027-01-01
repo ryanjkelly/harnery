@@ -41,6 +41,7 @@ import {
   adapterSignalSupportV3,
   type CursorExecutionModeV3,
   cursorToolChannelSupportV3,
+  supersededCapabilityProfileV3,
 } from "../capabilities.ts";
 import { capabilityDriftPayloadsV3, type OpenClawDeliveryTracker } from "../capability-drift.ts";
 import { markObservedClockRegressionV3 } from "../clock-order.ts";
@@ -860,7 +861,8 @@ function processHookSignalLocked(
       (state.adapter !== input.adapter ||
         state.session_id !== sessionId ||
         state.privacy_epoch_id !== epochId ||
-        state.capability_profile !== adapterCapabilityProfileDigestV3(input.adapter))
+        (state.capability_profile !== adapterCapabilityProfileDigestV3(input.adapter) &&
+          !supersededCapabilityProfileV3(state.capability_profile)))
     ) {
       throw new Error("V3 producer state authority does not match the active boundary");
     }
@@ -4209,6 +4211,17 @@ export interface ReanchorArchivedHookProducersV3Input {
 export interface ReanchorArchivedHookProducersV3Result {
   sessions: number;
   turns: number;
+  reopened: ReopenedSessionV3[];
+}
+
+/** One session moved into a new epoch, for carrying its private coordination state. */
+export interface ReopenedSessionV3 {
+  adapter: EventAdapterIdV3;
+  instance_id: `inst_${string}`;
+  prior_generation_id: `gen_${string}`;
+  generation_id: `gen_${string}`;
+  /** Time of the session's last signal in the replaced epoch, when recorded. */
+  last_observed_at?: string;
 }
 
 /**
@@ -4220,6 +4233,9 @@ export interface ReanchorArchivedHookProducersV3Result {
  * generation and attestation. Only a turn that was open at the boundary is
  * reopened, which makes command telemetry joinable before another adapter
  * hook fires while preserving the between-turn state for idle sessions.
+ *
+ * A session that cannot be moved stays in the archive with a diagnostic, and
+ * its next signal opens it. It never keeps the others from moving.
  */
 export function reanchorArchivedHookProducersV3(
   input: ReanchorArchivedHookProducersV3Input,
@@ -4245,29 +4261,45 @@ export function reanchorArchivedHookProducersV3(
   };
   let sessions = 0;
   let turns = 0;
+  const reopened: ReopenedSessionV3[] = [];
+  const skipped = (adapter: EventAdapterIdV3, sessionHash: string, error: unknown) =>
+    writeProducerDiagnosticV3(input.coordRoot, "epoch_reanchor_skipped", {
+      adapter,
+      session_hash: sessionHash,
+      error: error instanceof Error ? error.message : String(error),
+    });
 
-  for (const archived of listArchivedHookProducerStatesV3(input.archivedEpoch)) {
+  for (const archived of listArchivedHookProducerStatesV3(input.archivedEpoch, skipped)) {
     const previous = archived.state;
     if (previous.terminal || !previous.started_event_id) continue;
     if (input.scope === "open_turns" && !previous.current_turn_id) continue;
     const path = producerStatePath(input.coordRoot, previous.adapter, archived.sessionHash);
-    const lease = acquireStateLeaseWithRetry(input.coordRoot, path, 40);
-    if (!lease) {
-      throw new Error(`event_v3_rotation_reanchor_busy:${previous.instance_id}`);
-    }
     try {
-      if (existsSync(path)) {
-        const current = readProducerState(path);
-        if (current.epoch_genesis_id === genesisId) continue;
+      const lease = acquireStateLeaseWithRetry(input.coordRoot, path, 40);
+      if (!lease) throw new Error("event_v3_rotation_reanchor_busy");
+      try {
+        if (existsSync(path)) {
+          const current = readProducerState(path);
+          if (current.epoch_genesis_id === genesisId) continue;
+        }
+        const reanchored = reanchorSessionLocked(context, previous, path);
+        sessions += 1;
+        if (reanchored.current_turn_id) turns += 1;
+        reopened.push({
+          adapter: previous.adapter,
+          instance_id: previous.instance_id,
+          prior_generation_id: previous.generation_id,
+          generation_id: reanchored.generation_id,
+          ...(previous.last_observed_at ? { last_observed_at: previous.last_observed_at } : {}),
+        });
+      } finally {
+        lease.release();
       }
-      const reanchored = reanchorSessionLocked(context, previous, path);
-      sessions += 1;
-      if (reanchored.current_turn_id) turns += 1;
-    } finally {
-      lease.release();
+    } catch (error) {
+      skipped(previous.adapter, archived.sessionHash, error);
     }
   }
-  return { sessions, turns };
+  return { sessions, turns, reopened };
 }
 
 interface ReanchorContextV3 {
@@ -4319,6 +4351,11 @@ function reanchorSessionLocked(
     context.genesisId,
     previous.parent_session_id,
   );
+  // The release that runs this session may still be the one that started it, and
+  // it refuses a session that carries any other profile.
+  if (supersededCapabilityProfileV3(previous.capability_profile)) {
+    state.capability_profile = previous.capability_profile;
+  }
   const sessionStart = buildMidFlightSessionStart(rotationInput, state, context.rootId);
   if (sessionStart.event_type !== "session.started") {
     throw new Error("rotation re-anchor session start could not be normalized");
@@ -4406,6 +4443,7 @@ function newestArchivedProducerState(
 
 function listArchivedHookProducerStatesV3(
   archivedEpoch: string,
+  unreadable: (adapter: EventAdapterIdV3, sessionHash: string, error: unknown) => void,
 ): Array<{ sessionHash: `hid_${string}`; state: HookProducerStateV3 }> {
   const producerRoot = join(resolve(archivedEpoch), "private-producers");
   if (!existsSync(producerRoot)) return [];
@@ -4420,10 +4458,12 @@ function listArchivedHookProducerStatesV3(
     for (const name of readdirSync(directory).filter((entry) =>
       /^hid_[a-f0-9]{64}\.json$/.test(entry),
     )) {
-      records.push({
-        sessionHash: name.slice(0, -".json".length) as `hid_${string}`,
-        state: readProducerState(join(directory, name)),
-      });
+      const sessionHash = name.slice(0, -".json".length) as `hid_${string}`;
+      try {
+        records.push({ sessionHash, state: readProducerState(join(directory, name)) });
+      } catch (error) {
+        unreadable(adapter, sessionHash, error);
+      }
     }
   }
   return records.sort(

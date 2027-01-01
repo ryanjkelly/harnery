@@ -65,7 +65,9 @@ events. Private task text and lifecycle reasons stay out of the ledger.
 
 A runtime that finds a schema digest it does not know blocks itself with
 `epoch_schema_unknown`, appends nothing, and replaces nothing. That usually
-means a newer Harnery release wrote to the epoch; update the runtime. The
+means a newer Harnery release wrote to the epoch; update the runtime. A
+capability profile it does not know blocks it in the same way, with
+`epoch_capability_unknown`. The
 [`harn ledger-v3` reference](/cli/ledger-v3/#schema-changes-and-epochs) has
 the full rule, what `ledger-v3 status` reports about it, and how releases
 from before this rule behave.
@@ -119,7 +121,8 @@ control or session generation instead of reporting only a missing process-map
 entry.
 
 Before you act, read `harn ledger-v3 status` with the newest Harnery release
-you have. If it reports `active` or `epoch_schema_unknown`, the epoch is intact
+you have. If it reports `active`, `epoch_schema_unknown` or
+`epoch_capability_unknown`, the epoch is intact
 and the runtime that stopped is older than it: update that runtime. If it
 reports `ledger_integrity_failure`, recover with `harn ledger-v3 recover`. For
 other damage, restore the complete V3 epoch from a verified backup or replace

@@ -5,7 +5,11 @@ import { EVENT_ADAPTER_IDS_V3 } from "../events/v3/adapter-id.ts";
 import type { AuthorityMutationV3 } from "../events/v3/authority-outbox.ts";
 import { canonicalJsonV3, normalizeNativeIdV3, sha256V3 } from "../events/v3/canonical.ts";
 import type { HandoffGitStateV3 } from "../events/v3/contract.ts";
-import { type EventV3WriteMode, readEventV3ControlState } from "../events/v3/control.ts";
+import {
+  type EventV3WriteMode,
+  epochNewerReasonV3,
+  readEventV3ControlState,
+} from "../events/v3/control.ts";
 import {
   readCoordinationViewV3,
   requireAuthoritySafeCoordinationViewV3,
@@ -16,6 +20,7 @@ import {
   LIVE_HOOK_V3_PRODUCER_ID,
   liveInstanceIdV3,
   livePlatformV3,
+  onLiveEpochReplacedV3,
   resolveLiveEventLedgerRouteV3,
 } from "../events/v3/live-routing.ts";
 import type {
@@ -26,8 +31,10 @@ import {
   type RecordCoordinationAuthorityV3Result,
   recordCoordinationAuthorityV3,
 } from "../events/v3/producers/coordination-recorder.ts";
+import { writeProducerDiagnosticV3 } from "../events/v3/producers/intake.ts";
 import {
   type HookProducerStateV3,
+  type ReopenedSessionV3,
   readHookProducerStateV3,
   readTerminalHookProducerStateV3,
   recordHookSignalV3,
@@ -35,6 +42,7 @@ import {
 } from "../events/v3/producers/recorder.ts";
 import { canonicalClaimPath } from "./claim-path.ts";
 import { classifyWriteClaimFinalization } from "./finalization.ts";
+import { noteLedgerBuild } from "./ledger-builds.ts";
 import { recordFinalizationPathClaim } from "./state/finalization-path-index.ts";
 import {
   acquireClaim,
@@ -56,7 +64,12 @@ export const LIVE_COORDINATION_V3_PRODUCER_ID = "prd_agent-coord" as const;
 
 export class LiveCoordinationAuthorityV3Error extends Error {
   constructor(public readonly reason: string) {
-    super(`event_v3_coordination_authority:${reason}`);
+    super(
+      `event_v3_coordination_authority:${reason}` +
+        (epochNewerReasonV3(reason)
+          ? " (a newer Harnery release wrote this project's ledger; update this installation)"
+          : ""),
+    );
     this.name = "LiveCoordinationAuthorityV3Error";
   }
 }
@@ -411,6 +424,56 @@ export function restoreLiveCoordinationStateAfterEpochV3(input: {
     : unchanged;
 }
 
+/** Claims of a session silent for longer than this block nobody, so they wait for its next hook. */
+const CARRY_FRESHNESS_MS = 600_000;
+
+/**
+ * Restore task, claims and lifecycle state for every session an epoch
+ * replacement reopened, without waiting for each owner's next hook. Until that
+ * hook the reopened session would hold no claim, and a peer could take a file
+ * its owner was still editing.
+ *
+ * Each session's own cache is the source, bound to the exact generation that
+ * was replaced. A session already silent past the claim freshness window is
+ * left alone: its claims blocked nobody, and recording them now would make
+ * them look fresh. Its next hook restores it as before. One session's failure
+ * never stops the others.
+ */
+export function carryLiveCoordinationStateAcrossEpochV3(
+  coordRoot: string,
+  reopened: readonly ReopenedSessionV3[],
+  nowMs = Date.now(),
+): number {
+  let restored = 0;
+  for (const session of reopened) {
+    // OpenClaw sessions hold no task or claim in this checkout.
+    if (session.adapter === "openclaw") continue;
+    const observed = Date.parse(session.last_observed_at ?? "");
+    if (!(nowMs - observed <= CARRY_FRESHNESS_MS)) continue;
+    const owner = nativeInstanceIdV3(session.instance_id);
+    try {
+      const prior = readHeartbeat(coordRoot, owner);
+      if (prior?.v3_generation_id !== session.prior_generation_id) continue;
+      const result = restoreLiveCoordinationStateAfterEpochV3({
+        coordRoot,
+        owner,
+        nativeSessionId: prior.session_id,
+        adapter: session.adapter,
+        prior,
+      });
+      if (result.state === "restored") restored += 1;
+    } catch (error) {
+      writeProducerDiagnosticV3(coordRoot, "epoch_coordination_carry_failed", {
+        instance_id: session.instance_id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return restored;
+}
+
+onLiveEpochReplacedV3(carryLiveCoordinationStateAcrossEpochV3);
+
 /**
  * Open a fresh derived generation for a human-facing session that is executing
  * again after an authoritative terminal. The terminal generation is never
@@ -741,6 +804,7 @@ function recordLiveAuthority<S extends CoordinationAuthoritySignalV3>(
 ): LiveCoordinationAuthorityV3Result {
   const route = resolveLiveEventLedgerRouteV3(input.coordRoot);
   if (route.state === "blocked") throw new LiveCoordinationAuthorityV3Error(route.reason);
+  noteLedgerBuild(input.coordRoot);
   const adapter = liveCoordinationAdapterV3(input.coordRoot, input.owner);
   if (!adapter) throw new LiveCoordinationAuthorityV3Error("actor_generation_missing");
   const subject = input.subject ?? input.owner;

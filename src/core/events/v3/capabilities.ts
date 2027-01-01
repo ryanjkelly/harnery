@@ -226,12 +226,79 @@ export const SUPERSEDED_CAPABILITY_PROFILE_DIGESTS_V3: readonly `sha256:${string
   "sha256:bd78b776766d986519a0576c35ba8baf18d1a44bfa26ccffa8498db6225398f3",
 ];
 
+/**
+ * Every other profile digest an earlier build declared. New epochs do not
+ * approve these. They are listed so that an old epoch is recognized as old: a
+ * digest in neither list nor in the current profiles was written by a newer
+ * release. Never remove one.
+ */
+export const RETIRED_CAPABILITY_PROFILE_DIGESTS_V3: readonly `sha256:${string}`[] = [
+  // claude-code
+  "sha256:1f8c37044a0ccad01d69c4aeaacf8774a7997fb0e9d3047527e29fead157733d",
+  "sha256:5155aa06fc522bf9e8ff5a625ef7650319c317e9c5db62f08e868172e1dd03bd",
+  "sha256:964511ec17cfb2a3e27724888574b95a21314dfb2362f4436e4256555eec36af",
+  "sha256:d64e96f0df5d1adc4bb55f68878e13ae1f3e2a995311eae7e0f7c9ef0e7a5963",
+  // codex
+  "sha256:197c388795d2a8185b13e5f8891c08db24e74cf96450e982c1d1cac7188d3af7",
+  "sha256:2c81e70bf765c217d5f41ca4ba7e537415ec646d4f9633761fd254ce05623061",
+  "sha256:4016ebd43ad27d5121271ca0023aaa807e3a51ab61f713e9b8ec64f0789ffd37",
+  "sha256:777ef919e822efb90966ad33c7bad6fef24a263e5dc9dd7df41ba7639f6fdd9c",
+  "sha256:86fb8b79cbd7c9fa30e7bdcc8742b175935319bb3063db12b9c078a1d7f1966c",
+  // cursor
+  "sha256:5d6537b841cc645003b5b767ac0ad02d856b87e9e80314f81bb9faaabc05f17b",
+  "sha256:a7bead41f91774d5ef37e83005bba39f639d440343743e385fe6fea74d75f117",
+  "sha256:ad6bc4790a2798ebacb92a7d45e636b277a2d6dcd65461cabd333a4fc55c9b2d",
+  "sha256:c909f36cc1b50d2529856dad1b9726b20502bd975413c34b802226a7b15cf154",
+  // antigravity
+  "sha256:0830f868351533e58706f7140f55aa9b031fbe05db158036528220bb531bab63",
+  // openclaw
+  "sha256:d7af8790fe03bb61d1d289fe174a0a59cd784e8ca72a8678e61d4cf72053911c",
+];
+
 /** Every profile digest a new epoch approves, sorted. */
 export function approvedCapabilityProfileDigestsV3(): string[] {
   const current = Object.values(ADAPTER_CAPABILITY_PROFILES_V3).map((profile) =>
     sha256V3(canonicalJsonV3(profile)),
   );
   return [...new Set<string>([...current, ...SUPERSEDED_CAPABILITY_PROFILE_DIGESTS_V3])].sort();
+}
+
+/**
+ * True for a session that started under an earlier release's profile that every
+ * new epoch still approves. It keeps that profile, so both releases can go on
+ * recording it.
+ */
+export function supersededCapabilityProfileV3(profile: `cap_${string}`): boolean {
+  return (SUPERSEDED_CAPABILITY_PROFILE_DIGESTS_V3 as readonly string[]).includes(
+    `sha256:${profile.slice("cap_".length)}`,
+  );
+}
+
+/** Control and route reason for an epoch approving a profile this runtime has never heard of. */
+export const EPOCH_CAPABILITY_UNKNOWN_REASON_V3 = "epoch_capability_unknown" as const;
+
+/**
+ * What the profiles an epoch approves say about it, as this runtime sees them.
+ *
+ * | The epoch's approved digests | Verdict |
+ * |---|---|
+ * | Hold every current profile of this runtime | `current`; further digests do not matter |
+ * | Miss one, and all are known | `stale`: an older epoch this runtime may replace |
+ * | Miss one, and hold a digest this runtime does not know | `unknown`: a newer release wrote it; block this runtime only |
+ */
+export function epochCapabilityVerdictV3(
+  approvedDigests: readonly string[],
+): "current" | "stale" | "unknown" {
+  const approved = new Set(approvedDigests);
+  const current = Object.values(ADAPTER_CAPABILITY_PROFILES_V3).map((profile) =>
+    sha256V3(canonicalJsonV3(profile)),
+  );
+  if (current.every((digest) => approved.has(digest))) return "current";
+  const known = new Set<string>([
+    ...approvedCapabilityProfileDigestsV3(),
+    ...RETIRED_CAPABILITY_PROFILE_DIGESTS_V3,
+  ]);
+  return approvedDigests.every((digest) => known.has(digest)) ? "stale" : "unknown";
 }
 
 export function adapterCapabilityProfileV3(adapter: EventAdapterIdV3): AdapterCapabilityProfileV3 {

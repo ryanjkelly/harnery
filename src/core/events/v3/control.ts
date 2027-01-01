@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildEventV3 } from "./builder.ts";
 import { canonicalJsonV3, sha256V3 } from "./canonical.ts";
+import { EPOCH_CAPABILITY_UNKNOWN_REASON_V3, epochCapabilityVerdictV3 } from "./capabilities.ts";
 import type { EventV3 } from "./contract.ts";
 import {
   activeControlWitnessMatchesV3,
@@ -281,6 +282,12 @@ export function readEventV3ControlState(coordRoot: string): EventV3ControlState 
     return { state: "invalid", reason: genesisResult.reason };
   }
   const genesis = genesisResult.value;
+  // A profile this runtime has never heard of came from a newer release. This
+  // runtime cannot serve the epoch, and replacing it would discard that
+  // release's ledger, so block only this runtime.
+  if (epochCapabilityVerdictV3(genesis.profile.adapter_capability_profile_digests) === "unknown") {
+    return { state: "invalid", reason: EPOCH_CAPABILITY_UNKNOWN_REASON_V3 };
+  }
   // A witness another runtime published may list a digest this runtime does
   // not know. That answers the question without a full read.
   const witnessedDigests = controlWitnessSchemaDigestsV3(coordRoot, genesis);
@@ -444,6 +451,20 @@ export function eventV3ControlSchemaRefreshableV3(control: EventV3ControlState):
   return (
     control.state === "invalid" && control.reason === GENESIS_SCHEMA_DIGEST_INCOMPATIBLE_REASON_V3
   );
+}
+
+/**
+ * True when the epoch is intact and only this runtime is too old for it: it
+ * holds a schema or a capability profile this runtime does not know. The fix
+ * is to update this runtime, never to recover or replace the epoch.
+ */
+export function eventV3EpochNewerThanRuntimeV3(control: EventV3ControlState): boolean {
+  return control.state === "invalid" && epochNewerReasonV3(control.reason);
+}
+
+/** The same test for a caller that holds only the control or route reason. */
+export function epochNewerReasonV3(reason: string): boolean {
+  return reason === EPOCH_SCHEMA_UNKNOWN_REASON_V3 || reason === EPOCH_CAPABILITY_UNKNOWN_REASON_V3;
 }
 
 /** The epoch's genesis schema and the digests present, judged by this runtime. */

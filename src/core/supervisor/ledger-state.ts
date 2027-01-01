@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { resolveBinName } from "../config.ts";
+import { EPOCH_CAPABILITY_UNKNOWN_REASON_V3 } from "../events/v3/capabilities.ts";
 import { type EventV3ControlState, readEventV3ControlState } from "../events/v3/control.ts";
 import {
   EPOCH_SCHEMA_UNKNOWN_REASON_V3,
@@ -84,7 +85,7 @@ export function ledgerControlStateFindingCandidateV1(
   const source = ledgerControlStateSource(current, capability);
   const summary = boundSummary(
     incompatibleObserver
-      ? `Supervisor cannot validate the event ledger with its loaded schema (${current.reason}) across ${points} observations since ${since}. ` +
+      ? `Supervisor cannot validate the event ledger with its loaded build (${current.reason}) across ${points} observations since ${since}. ` +
           `Ledger authority and writer availability are unverified by this observer. ` +
           `To load the installed build, run ${resolveBinName()} supervisor stop, then ${resolveBinName()} supervisor start; recheck before ledger recovery.`
       : `Event ledger control state is ${detail}, not active, across ${points} supervisor observations since ${since}. ` +
@@ -118,16 +119,17 @@ export function ledgerControlStateFindingCandidateV1(
 }
 
 /**
- * The two schema verdicts the control reader returns describe the runtime that
- * read the epoch, not the epoch: an older-group genesis this runtime would
- * refresh, or a schema this runtime's lineage does not hold (ADR 0245). The
+ * These verdicts of the control reader describe the runtime that read the
+ * epoch, not the epoch: an older-group genesis this runtime would refresh, or
+ * a schema or capability profile this runtime does not know (ADR 0245). The
  * reader compares no digests here; it trusts the control reason.
  */
 function schemaReasonDescribesObserver(state: string, reason: string | undefined): boolean {
   return (
     state === "invalid" &&
     (reason === GENESIS_SCHEMA_DIGEST_INCOMPATIBLE_REASON_V3 ||
-      reason === EPOCH_SCHEMA_UNKNOWN_REASON_V3)
+      reason === EPOCH_SCHEMA_UNKNOWN_REASON_V3 ||
+      reason === EPOCH_CAPABILITY_UNKNOWN_REASON_V3)
   );
 }
 
@@ -192,7 +194,9 @@ export function observeLedgerControlState(
             reason_code:
               reason === EPOCH_SCHEMA_UNKNOWN_REASON_V3
                 ? "schema-digest-unknown"
-                : "schema-digest-incompatible",
+                : reason === EPOCH_CAPABILITY_UNKNOWN_REASON_V3
+                  ? "capability-profile-unknown"
+                  : "schema-digest-incompatible",
           }
         : { source_kind: "event-ledger.control-state", state: "supported" },
     };

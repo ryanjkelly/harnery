@@ -6,7 +6,11 @@ import {
   rotateOversizedEventLedgerV3,
 } from "./bootstrap.ts";
 import type { EventV3 } from "./contract.ts";
-import { eventV3ControlSchemaRefreshableV3, readEventV3ControlState } from "./control.ts";
+import {
+  type EventV3ControlState,
+  eventV3ControlSchemaRefreshableV3,
+  readEventV3ControlState,
+} from "./control.ts";
 import { repairEventV3ControlPair } from "./control-writer.ts";
 import {
   type LiveEventLedgerRouteV3,
@@ -19,6 +23,7 @@ import type { TurnRitualEvidenceV3 } from "./producers/hook-base.ts";
 import {
   type ReconcilePendingRuntimeContextV3Result,
   type RecordHookSignalV3Result,
+  type ReopenedSessionV3,
   reconcilePendingRuntimeContextV3,
   recordDelegatedChildSessionV3,
   recordHookSignalV3,
@@ -35,6 +40,68 @@ export { liveEventV3BuildId, livePlatformV3 } from "./runtime-identity.ts";
 export const LIVE_HOOK_V3_PRODUCER_ID = "prd_agent-hook" as const;
 export const LIVE_COMMAND_V3_PRODUCER_ID = "prd_session-tee" as const;
 
+export type LiveEpochReplacedHandlerV3 = (
+  coordRoot: string,
+  reopened: readonly ReopenedSessionV3[],
+) => void;
+
+let epochReplacedHandler: LiveEpochReplacedHandlerV3 | undefined;
+let epochReplacedHandlerRunning = false;
+
+/**
+ * Register what runs after this process replaced an epoch on the route
+ * boundary. The ledger reopens the sessions; their tasks and claims live in a
+ * layer above it, which registers itself here so that no route caller has to
+ * remember them. The handler's own route lookups do not run it again.
+ */
+export function onLiveEpochReplacedV3(handler: LiveEpochReplacedHandlerV3): void {
+  epochReplacedHandler = handler;
+}
+
+function notifyEpochReplaced(coordRoot: string, reopened: readonly ReopenedSessionV3[] = []): void {
+  if (!epochReplacedHandler || epochReplacedHandlerRunning || reopened.length === 0) return;
+  epochReplacedHandlerRunning = true;
+  try {
+    epochReplacedHandler(coordRoot, reopened);
+  } catch {
+    // The epoch serves without it; each owner's next hook restores its own state.
+  } finally {
+    epochReplacedHandlerRunning = false;
+  }
+}
+
+/** How long a signal waits for the process that is replacing the epoch. */
+const CUTOVER_WAIT_MS = 3_000;
+
+/**
+ * Replace an epoch this runtime cannot use, or wait for the process that is
+ * doing so. Several sessions reach a new release at once and one of them gets
+ * the lease; the others would otherwise drop the signal they came with.
+ */
+function refreshForThisRuntime(
+  coordRoot: string,
+):
+  | Extract<EventV3ControlState, { state: "active" }>
+  | Extract<LiveEventLedgerRouteV3, { state: "blocked" }> {
+  const deadline = Date.now() + CUTOVER_WAIT_MS;
+  for (;;) {
+    try {
+      const refreshed = refreshIncompatibleEventLedgerV3(coordRoot);
+      notifyEpochReplaced(coordRoot, refreshed.reopened_sessions);
+      return refreshed.control;
+    } catch (error) {
+      // The winner keeps the lease while it reopens sessions, but its epoch
+      // already serves by then.
+      const control = readEventV3ControlState(coordRoot);
+      if (control.state === "active" && runtimeCapabilityProfileCurrentV3(control)) return control;
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/\bevent-v3-bootstrap\b/.test(message) || Date.now() >= deadline) {
+        return { state: "blocked", reason: `runtime_refresh_failed:${message}` };
+      }
+    }
+  }
+}
+
 /**
  * Resolve the V3-only ledger route. A root without an initialized V3 control
  * packet is blocked; no mutating producer may fall back to an older ledger.
@@ -46,22 +113,18 @@ export function resolveLiveEventLedgerRouteV3(coordRoot: string): LiveEventLedge
   if (control.state === "closed") return { state: "blocked", reason: "v3_not_initialized" };
   if (control.state === "repairable") control = repairEventV3ControlPair(coordRoot);
   // Only an epoch whose genesis precedes a breaking schema change, or whose
-  // capability profile is stale, is refreshed. An epoch holding a schema this
-  // runtime does not know blocks it with `epoch_schema_unknown`; nothing is
-  // appended, archived or replaced.
+  // capability profile is stale, is refreshed. An epoch holding a schema or a
+  // capability profile this runtime does not know blocks it with
+  // `epoch_schema_unknown` or `epoch_capability_unknown`; nothing is appended,
+  // archived or replaced.
   if (
     eventV3ControlSchemaRefreshableV3(control) ||
     ((control.state === "candidate" || control.state === "active") &&
       !runtimeCapabilityProfileCurrentV3(control))
   ) {
-    try {
-      control = refreshIncompatibleEventLedgerV3(coordRoot).control;
-    } catch (error) {
-      return {
-        state: "blocked",
-        reason: `runtime_refresh_failed:${error instanceof Error ? error.message : String(error)}`,
-      };
-    }
+    const refreshed = refreshForThisRuntime(coordRoot);
+    if (refreshed.state === "blocked") return refreshed;
+    control = refreshed;
   }
   if (control.state === "candidate") {
     // An epoch is created and activated as one locked step, so a candidate on
@@ -77,7 +140,10 @@ export function resolveLiveEventLedgerRouteV3(coordRoot: string): LiveEventLedge
     // Rotation failure never blocks recording; the current epoch stays live.
     try {
       const rotated = rotateOversizedEventLedgerV3(coordRoot);
-      if (rotated.state === "rotated" && rotated.control) control = rotated.control;
+      if (rotated.state === "rotated" && rotated.control) {
+        control = rotated.control;
+        notifyEpochReplaced(coordRoot, rotated.reopened_sessions);
+      }
     } catch {
       // The oversized epoch keeps serving; the next route resolution retries.
     }

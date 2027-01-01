@@ -141,7 +141,8 @@ describe("universal V3 ledger initialization", () => {
     });
     lease.release();
     expect(resolveLiveEventLedgerRouteV3(root)).toMatchObject({ state: "v3", mode: "active" });
-  });
+    // The route waits about three seconds for the lease before it gives up.
+  }, 20_000);
 
   test("decides a replacement from the state read under the bootstrap lease", () => {
     const root = freshRoot();

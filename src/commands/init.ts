@@ -27,6 +27,7 @@ import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Command } from "commander";
 import type { EmitContext } from "../commander.ts";
+import { carryLiveCoordinationStateAcrossEpochV3 } from "../core/agents/live-authority-v3.ts";
 import {
   codexWindowsBridgeConfig,
   DEFAULT_BIN_NAME,
@@ -40,6 +41,7 @@ import { ADAPTER_CAPABILITY_PROFILES_V3 } from "../core/events/v3/capabilities.t
 import {
   type EventV3ControlState,
   eventV3ControlSchemaRefreshableV3,
+  eventV3EpochNewerThanRuntimeV3,
 } from "../core/events/v3/control.ts";
 import {
   initializeEventLedgerV3,
@@ -432,15 +434,19 @@ export function registerInitCommand(program: Command, emit: EmitContext, binName
       }
 
       // ── 1d. universal V3 event ledger ────────────────────────────────────
-      const ledgerUnservable = eventLedgerV3UnservableReason(readEventV3ControlState(projectRoot));
+      const ledgerPresent = readEventV3ControlState(projectRoot);
+      const ledgerUnservable = eventLedgerV3UnservableReason(ledgerPresent);
       if (ledgerUnservable) {
         // init never archives an epoch it cannot serve except on the schema
         // verdict the routing boundary refreshes. Report it and continue with
         // the rest of init; replacing takes the approved command.
         actions.push(
           `! event ledger V3 is invalid (${ledgerUnservable}); init leaves it in place. ` +
-            `Replace it with \`${bin} ledger-v3 initialize --force-new-epoch --yes\` ` +
-            `or recover it with \`${bin} ledger-v3 recover\``,
+            (eventV3EpochNewerThanRuntimeV3(ledgerPresent)
+              ? "A newer Harnery release probably wrote it, so update this installation. Only if no " +
+                `release can read it, replace it with \`${bin} ledger-v3 initialize --force-new-epoch --yes\``
+              : `Replace it with \`${bin} ledger-v3 initialize --force-new-epoch --yes\` ` +
+                `or recover it with \`${bin} ledger-v3 recover\``),
         );
       } else if (dryRun) {
         const ledger = readEventV3ControlState(projectRoot);
@@ -465,6 +471,9 @@ export function registerInitCommand(program: Command, emit: EmitContext, binName
           // Judged under the bootstrap lease and again under the append lease.
           replacement: initEventLedgerV3Replacement(),
         });
+        if (initialized.reopened_sessions?.length) {
+          carryLiveCoordinationStateAcrossEpochV3(projectRoot, initialized.reopened_sessions);
+        }
         actions.push(
           initialized.archived_epoch
             ? `+ refreshed event ledger V3 runtime profile (${runtimeIssues.join(", ")}); archived the prior epoch intact`

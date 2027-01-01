@@ -24,7 +24,9 @@ import path from "node:path";
 import type { Command } from "commander";
 import type { EmitContext } from "../commander.ts";
 import { BUILTIN_ADAPTER_IDS } from "../core/adapters/index.ts";
+import { findLedgerBuildOverlap } from "../core/agents/ledger-builds.ts";
 import { inspectBackupSetup } from "../core/backup/setup.ts";
+import { shortCodeIdentity } from "../core/code-identity.ts";
 import {
   backupConfig,
   codexWindowsBridgeConfig,
@@ -39,6 +41,11 @@ import {
   type TimeZoneResolution,
   timeZoneSourceLabel,
 } from "../core/config.ts";
+import {
+  type EventV3ControlState,
+  eventV3EpochNewerThanRuntimeV3,
+  readEventV3ControlState,
+} from "../core/events/v3/control.ts";
 import {
   countSummarizedSinceV3,
   listDiagnosticSummariesV3,
@@ -251,6 +258,7 @@ export async function runChecks(): Promise<Check[]> {
     ...(codexWslBridge ? [codexWslBridge] : []),
     ...(codexWindowsRoute ? [codexWindowsRoute] : []),
     ...(codexHookRuns ? [codexHookRuns] : []),
+    ...(root ? ledgerChecks(root) : []),
     ...workflow.map((w) => w.check),
     ...(openCodeRuntime ? [openCodeRuntime] : []),
     checkRestic(),
@@ -440,6 +448,46 @@ export function codexHookRunsCheck(
       `(${events}; latest ${runs.latest}); their tools proceeded without those hooks' checks`,
     hint: "a hook that outlives its timeout is killed; look for a stalled WSL session or a slow hook",
   };
+}
+
+/**
+ * Problems of more than one Harnery release in one project. Nothing is
+ * reported while every writer runs the same build.
+ */
+export function ledgerChecks(
+  root: string,
+  nowMs = Date.now(),
+  control: EventV3ControlState = readEventV3ControlState(root),
+): Check[] {
+  const checks: Check[] = [];
+  if (control.state === "invalid" && eventV3EpochNewerThanRuntimeV3(control)) {
+    checks.push({
+      name: "event ledger",
+      scope: "runtime",
+      severity: "fail",
+      detail:
+        `a newer Harnery release wrote this project's ledger (${control.reason}); ` +
+        "this installation records nothing here",
+      hint: "update this installation; the ledger is intact, so do not recover or replace it",
+    });
+  }
+  const overlap = findLedgerBuildOverlap(root, nowMs);
+  if (overlap) {
+    const evidence = {
+      build: `two or more Harnery builds (${overlap.values.map(shortCodeIdentity).join(", ")}) took turns`,
+      schema: "two Harnery releases took turns (their rows carry different schemas)",
+      capability_profile:
+        "two Harnery releases took turns (new sessions of one adapter declare different capabilities)",
+    }[overlap.evidence];
+    checks.push({
+      name: "ledger builds",
+      scope: "runtime",
+      severity: "warn",
+      detail: `${evidence} writing to this project's ledger in the last 24h; the older was last seen ${overlap.latest}`,
+      hint: "update every Harnery installation used in this project to one release, then start new sessions",
+    });
+  }
+  return checks;
 }
 
 /**

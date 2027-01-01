@@ -40,9 +40,10 @@ import {
 import { repairEventV3ControlPair } from "./control-writer.ts";
 import { loadOrCreateFingerprintKeyStoreV3 } from "./fingerprint-keys.ts";
 import { EVENT_V3_SCHEMA_DIGEST } from "./generated.ts";
-import { carryHookIntakeV3 } from "./producers/intake.ts";
+import { carryHookIntakeV3, writeProducerDiagnosticV3 } from "./producers/intake.ts";
 import {
   type ReanchorArchivedHookProducersV3Input,
+  type ReopenedSessionV3,
   reanchorArchivedHookProducersV3,
 } from "./producers/recorder.ts";
 import { EVENT_V3_LEDGER_RELATIVE_ROOT } from "./reader.ts";
@@ -81,6 +82,8 @@ export interface InitializeEventLedgerV3Input {
    */
   resumeCandidate?: boolean;
   now?: () => Date;
+  /** Sessions an automatic replacement reopens; every live one unless narrowed. */
+  reanchor?: ReanchorArchivedHookProducersV3Input["scope"];
   /** Observe the replacement steps; tests use it to interleave another writer. */
   onStep?: (step: EventV3EpochReplacementStepV3) => void;
 }
@@ -146,12 +149,15 @@ export interface InitializeEventLedgerV3Result {
   state: "active";
   initialized: boolean;
   archived_epoch?: string;
+  /** Live sessions an automatic replacement moved into the new epoch. */
+  reopened_sessions?: ReopenedSessionV3[];
   control: Extract<EventV3ControlState, { state: "active" }>;
 }
 
 export interface RefreshIncompatibleEventLedgerV3Result {
   state: "current" | "refreshed";
   archived_epoch?: string;
+  reopened_sessions?: ReopenedSessionV3[];
   control: Extract<EventV3ControlState, { state: "active" }>;
 }
 
@@ -254,6 +260,9 @@ export function refreshIncompatibleEventLedgerV3(
     return {
       state: "refreshed",
       ...(initialized.archived_epoch ? { archived_epoch: initialized.archived_epoch } : {}),
+      ...(initialized.reopened_sessions
+        ? { reopened_sessions: initialized.reopened_sessions }
+        : {}),
       control: initialized.control,
     };
   });
@@ -334,6 +343,7 @@ export interface RotateOversizedEventLedgerV3Result {
   active_bytes: number;
   threshold_bytes: number;
   archived_epoch?: string;
+  reopened_sessions?: ReopenedSessionV3[];
   control?: Extract<EventV3ControlState, { state: "active" }>;
 }
 
@@ -406,6 +416,7 @@ export function rotateOversizedEventLedgerV3(
           cause: "size_rotation",
           replaces: (control) => control.state === "active" || control.state === "candidate",
         },
+        ...(options.reanchor ? { reanchor: options.reanchor } : {}),
         ...(options.onStep ? { onStep: options.onStep } : {}),
       });
     } catch (error) {
@@ -417,21 +428,14 @@ export function rotateOversizedEventLedgerV3(
         threshold_bytes: threshold,
       };
     }
-    if (initialized.archived_epoch) {
-      reanchorArchivedHookProducersV3({
-        coordRoot: root,
-        archivedEpoch: initialized.archived_epoch,
-        mode: initialized.control.state,
-        build_id: liveEventV3BuildId(harneryBuild),
-        platform: livePlatformV3(),
-        scope: options.reanchor,
-      });
-    }
     return {
       state: "rotated",
       active_bytes: activeBytes,
       threshold_bytes: threshold,
       ...(initialized.archived_epoch ? { archived_epoch: initialized.archived_epoch } : {}),
+      ...(initialized.reopened_sessions
+        ? { reopened_sessions: initialized.reopened_sessions }
+        : {}),
       control: initialized.control,
     };
   });
@@ -552,10 +556,53 @@ function initializeEventLedgerV3Locked(
     // stranded epoch rather than reporting a successful initialization.
     activated = completeStrandedCandidateActivation(root, activation, error);
   }
+  if (!archivedEpoch) return activated;
   return {
     ...activated,
-    ...(archivedEpoch ? { archived_epoch: archivedEpoch } : {}),
+    archived_epoch: archivedEpoch,
+    // No operator chose this boundary, so it may not end anyone's session. An
+    // approved replacement leaves them behind, as its documentation says.
+    ...(approved
+      ? {}
+      : {
+          reopened_sessions: reopenArchivedSessions(
+            root,
+            archivedEpoch,
+            activated.control.state,
+            buildId,
+            input.reanchor,
+          ),
+        }),
   };
+}
+
+/**
+ * Move the live sessions of a replaced epoch into the new one before control
+ * returns. The new epoch is already serving, so a failure here leaves those
+ * sessions to their next signal and never undoes the replacement.
+ */
+function reopenArchivedSessions(
+  root: string,
+  archivedEpoch: string,
+  mode: "active",
+  buildId: `build_${string}`,
+  scope: ReanchorArchivedHookProducersV3Input["scope"],
+): ReopenedSessionV3[] {
+  try {
+    return reanchorArchivedHookProducersV3({
+      coordRoot: root,
+      archivedEpoch,
+      mode,
+      build_id: buildId,
+      platform: livePlatformV3(),
+      scope,
+    }).reopened;
+  } catch (error) {
+    writeProducerDiagnosticV3(root, "epoch_reanchor_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return [];
+  }
 }
 
 function completeStrandedCandidateActivation(
