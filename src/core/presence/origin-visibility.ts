@@ -20,7 +20,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { harnCliEntry } from "../cli-entry.ts";
 import { presenceAllowsPublicOrigin } from "../config.ts";
@@ -168,6 +168,9 @@ function originUrls(root: string): string[] {
 function probe(root: string, target: Extract<ProbeTarget, { kind: "http" }>): OriginVerdict {
   const home = mkdtempSync(join(tmpdir(), "harnery-origin-"));
   try {
+    // A real empty file: Git for Windows cannot open the null device here.
+    const noConfig = join(home, "gitconfig");
+    writeFileSync(noConfig, "");
     const env = {} as NodeJS.ProcessEnv;
     for (const [key, value] of Object.entries(process.env)) {
       const reachesHost = /^GIT_(?:EXEC_PATH|SSL_CAINFO|SSL_CAPATH|SSL_NO_VERIFY)$/i.test(key);
@@ -192,7 +195,7 @@ function probe(root: string, target: Extract<ProbeTarget, { kind: "http" }>): Or
       env: {
         ...env,
         GIT_CONFIG_COUNT: String(settings.length),
-        GIT_CONFIG_GLOBAL: devNull,
+        GIT_CONFIG_GLOBAL: noConfig,
         GIT_CEILING_DIRECTORIES: tmpdir(),
         GIT_TERMINAL_PROMPT: "0",
         GIT_ALLOW_PROTOCOL: "http:https",
