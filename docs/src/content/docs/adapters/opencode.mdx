@@ -21,12 +21,13 @@ harn doctor
 - `index.ts`: Harnery's OpenCode plugin under a hash-stamped ownership header.
 - `harnery.json`: records the `agent-hook` launcher path for this checkout.
 
-OpenCode auto-discovers `.opencode/plugins/harnery/`, so `opencode.json` is never modified. The plugin bridges 12 lifecycle events to `agent-hook <subcommand> --adapter opencode` and feeds context or tool denials back through OpenCode's own channels:
+OpenCode auto-discovers `.opencode/plugins/harnery/`, so `opencode.json` is never modified. The plugin bridges these lifecycle events to `agent-hook <subcommand> --adapter opencode` and feeds context or tool denials back through OpenCode's own channels:
 
 | OpenCode plugin hook | `agent-hook` subcommand |
 | --- | --- |
 | `event:session.created` | `session-start` |
 | `session.hook("prompt")` | `user-prompt-submit` |
+| `event:session.inbox.delivered` | `prompt-delivered` |
 | `tool.hook("execute.before")` | `pre-tool-use` |
 | `tool.hook("execute.after")` | `post-tool-use` |
 | `tool.hook("execute.after")` (error) | `post-tool-use-failure` |
@@ -37,12 +38,15 @@ OpenCode auto-discovers `.opencode/plugins/harnery/`, so `opencode.json` is neve
 | `event:session.execution.failed\|interrupted` | `stop-failure` |
 | `event:session.deleted` | `session-end` |
 | `session.hook("compaction")` | `pre-compact` |
+| `event:session.compaction.ended` | `post-compact` |
+
+Two more subcommands are not lifecycle events. `context-recovered` confirms that a recovery briefing reached the model. `stop-check` asks, without recording anything, whether a closing step is missing.
 
 ## Background service PATH and turn observation
 
 - **Standalone npm installs:** The plugin spawns `agent-hook` from inside OpenCode's shared background service, so `agent-hook` must be on the `PATH` that service started with. Restart the OpenCode service after installing Harnery. Projects that embed Harnery directly receive a repo-relative launcher and need nothing on `PATH`.
 - **Tool shell PATH:** Because GUI-launched OpenCode services often inherit a minimal `PATH`, the plugin prepends the project's `bin/` directory and whichever Bun install directory exists to every tool shell's `PATH`.
-- **After-the-fact turn completion:** The plugin observes turn completion after execution finishes, so Harnery cannot hold an OpenCode turn open. Every prompt therefore carries the end-of-turn ritual reminder, `stop` records whether the closing reply contained the status box, and the next prompt mentions a missed step.
+- **After-the-fact turn completion:** The plugin observes turn completion after execution finishes, so by default Harnery cannot hold an OpenCode turn open. Every prompt therefore carries the end-of-turn ritual reminder, `stop` records whether the closing reply contained the status box, and the next prompt mentions a missed step.
 - **Tool messages:** Text Harnery returns for a tool call is added to that tool's result under the line `[Harnery notice, not part of the tool output]`. Text for calls made inside an `execute` script is added to the script's result.
 
 ## Session titles in T3 Code
@@ -55,20 +59,40 @@ OpenCode reads `AGENTS.md` and `.agents/skills/` natively, so `harn init` writes
 
 ## Compaction
 
-`session.hook("compaction")` is bridged to a durable continuity checkpoint. Post-compaction recovery is not yet certified and no post-compact hook is wired.
+Before a compaction, Harnery saves a checkpoint of the session's task, file claims and repository state. When the compaction succeeds, the plugin adds a recovery briefing to the system prompt of the next model call, even in the middle of a turn. Recovery is complete only when that call contains the briefing. Until then, Harnery offers it again at the next prompt. A failed compaction delivers nothing.
+
+## Sessions that outlive an event ledger epoch
+
+When the event ledger starts a new epoch, the next prompt, tool call or stop restores the running session with its task, claims, lifecycle state and open turn. No restart is needed. A session that had ended stays ended. Full turn recovery is off for OpenCode.
+
+A prompt sent while a turn is running either joins that turn or waits behind it. Harnery opens a new turn for a waiting prompt when OpenCode hands it to the model.
+
+## Context and usage
+
+The end of each turn records the context used, the token counts, and the limit that OpenCode's model catalog gives. These figures are marked as derived. If the catalog gives no limit, the record says so instead of guessing one.
+
+## Status box pilot
+
+`HARNERY_OPENCODE_STATUS_BOX_PILOT=1`, set for the OpenCode service, makes the plugin ask once for a missed closing step before the turn ends. It is experimental and off by default. It uses `agent-hook stop-check --adapter opencode`, which reads the `stop` payload from standard input and prints one line:
+
+```json
+{"schema":"harnery-stop-check/v1","state":"evaluated","allow":false,"rule":"stop-hook.rule_1_3","missed":["stop-hook.rule_1_3"],"reason":"…"}
+```
+
+`state` is `unavailable` when the evidence could not be read, and `allow` is then `true`.
 
 ## Workflows (`harn run`)
 
 | Field | Value |
 | --- | --- |
-| Binary | `opencode` (`curl -fsSL https://opencode.ai/install \| bash`) |
+| Binary | `opencode` 2.3.2 or newer (`curl -fsSL https://opencode.ai/install \| bash`) |
 | Login | `opencode auth login` |
 | Subscription guard | Scrubs `OPENCODE_API_KEY` when `workflow.subscriptionOnly` is `true` |
 | Model selection | Supported |
 | Effort selection | Unsupported as a separate flag (OpenCode selects reasoning via model ID variant) |
 | Turn ceiling | Unsupported (`opencode run` exposes no turn-ceiling flag; rely on `timeoutMs`) |
 | Session ID | Supported (read from `sessionID` on `--format json` NDJSON lines) |
-| Cost | Unsupported during `opencode run --format json` (cost lives in `session export`) |
+| Cost | Supported when OpenCode knows the model's price (the sum of the `step_finish` lines; helper sessions, titles and compaction are not included) |
 | Sandbox projection | Not declared |
 
 ## Drift checks and removal

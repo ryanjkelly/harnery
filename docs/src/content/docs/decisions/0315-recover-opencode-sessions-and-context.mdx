@@ -1,0 +1,98 @@
+---
+title: "ADR 0315: Recover OpenCode sessions and context"
+description: "ADR: OpenCode sessions are restored after a replaced ledger epoch without full turn recovery, waiting prompts open their turn on delivery, a compaction's briefing goes into the next model call, and a read-only stop check lets the plugin ask for a missed closing step."
+sidebar:
+  order: 315
+---
+
+**Date:** 2027-01-01
+
+**Status:** Accepted. Amends [ADR 0189](/decisions/0189-opencode-adapter/) and
+[ADR 0312](/decisions/0312-deliver-hook-context-and-t3-titles-in-opencode/).
+Applies [ADR 0078](/decisions/0078-native-turn-id-authority/) to an adapter that
+sends its turn id with the prompt only.
+
+## Context
+
+OpenCode was added with full turn recovery off, because its signals can arrive
+late and out of order. Four faults followed.
+
+| Fault | Cause |
+|---|---|
+| After the event ledger started a new epoch, every signal of a running session was refused, and `set-task` and `status` failed until the session restarted. | One setting controlled both turn recovery and restoring a session that the new epoch had not seen. |
+| Tool events were filed under a turn that never started. | OpenCode's tool hooks name the assistant message. Harnery read that as the turn. |
+| A prompt sent during a turn replaced the turn's id and left the first turn open for good. | OpenCode runs the prompt hook when a prompt is submitted. The prompt may join the running turn or wait behind it, and the hook does not say which. |
+| After a compaction in the middle of a turn, the agent went on without its task and claims. | Nothing reported that the compaction had finished, and the briefing waited for a next prompt. |
+
+Context use was also unknown, and a turn that missed its closing steps could be
+mentioned only at the next prompt.
+
+## Decision
+
+**Restoring a session is separate from recovering turns.** `midFlightOnboarding`
+lets the first signal in a new epoch open one derived session start.
+`turnRecovery` still covers closing, reopening and continuing turns, and stays
+off for OpenCode. Three rules limit the restored session:
+
+- A session that had ended in the previous epoch is not restored. Only the
+  adapter's own start can open it again.
+- A child session keeps its parent, from its payload or from the archived
+  record. A child with no known parent is refused, because recording it would
+  show a separate top-level agent.
+- If a turn was running, that same turn continues. The task, file claims and
+  lifecycle state move with the session.
+
+**Only a prompt names a turn.** The turn id on any other OpenCode signal is
+ignored, and the event belongs to the open turn.
+
+**A prompt never closes or replaces a running turn.** The plugin sends
+`prompt-delivered` when OpenCode hands a waiting prompt to the model. If the
+earlier turn has ended, the delivery opens the prompt's own turn. If it has not,
+the prompt joined that turn and nothing changes. A delivery for a turn that
+already ended is ignored. `prompt-delivered` records the turn boundary only,
+because the prompt already had its context when it was submitted.
+
+**The briefing goes into the next model call.** `post-compact` returns the
+briefing and a receipt. The plugin adds the briefing to the system prompt of the
+next model call and then returns the receipt with `context-recovered`. Recovery
+counts as complete only then. Without a receipt the briefing is offered again at
+the next prompt, and a receipt for an older checkpoint is refused. A compaction
+with a different id takes a new checkpoint, so one that failed cannot lend its
+outdated checkpoint to the next.
+
+**Context use is derived.** OpenCode reports tokens for each model call. The
+plugin adds them up and takes the limit from the model catalog, so the
+measurement is recorded as derived. When the catalog has no limit, the record
+says that the limit was not reported. A turn's token total is never used as the
+size of its context.
+
+**`stop-check` reads the closing steps and writes nothing.** It applies the
+rules of the real Stop to the payload the plugin is about to send, before the
+turn ends. It adds no event, log entry or remediation count. Evidence it cannot
+read allows the turn to end. The plugin uses it only when
+`HARNERY_OPENCODE_STATUS_BOX_PILOT=1` is set, and asks once for each prompt. The
+default is unchanged: Harnery observes the turn and does not hold it.
+
+## Alternatives
+
+**Turn on full turn recovery for OpenCode.** Rejected for now. A late stop, or a
+background script that outlives its turn, could close or reopen the wrong turn.
+
+**Treat every prompt as the start of a turn.** Rejected. A prompt that joins a
+running turn would split it, and the closing steps of one half would be missing
+from the other.
+
+**Send the briefing as a new message.** Rejected. It would start another turn
+after the agent had finished.
+
+**Count the briefing as delivered when `post-compact` returns it.** Rejected. If
+the plugin stopped before the next model call, the agent would never see it and
+the record would say that it had.
+
+## Result
+
+The declared capabilities change: OpenCode's `post_compaction` is `native` and
+its `context_usage` is `conditional`. The profile digest changes with them, so a
+project's ledger starts a new epoch at its first hook after the upgrade. Running
+sessions are restored by the first rule above. The digests of every other
+adapter are unchanged.

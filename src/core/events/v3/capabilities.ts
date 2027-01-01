@@ -117,16 +117,18 @@ const BASE_SIGNAL_SUPPORT: Record<
   },
   opencode: {
     ...SHARED_SIGNAL_SUPPORT,
-    // OpenCode sessions are persistent server objects; the plugin observes a
-    // turn boundary (session.idle) rather than a clean session close, so end is
-    // conditional. Turns group by messageID without a first-class turn id.
+    // OpenCode sessions are persistent server objects, and the plugin reports
+    // an end only when one is deleted (session.deleted), so end is conditional.
+    // A turn ends with session.execution.succeeded, failed or interrupted. Only
+    // the prompt hook names the turn, by the user message id.
     session_end: "conditional",
     turn_id: "conditional",
     permission: "native",
-    // Compaction is intercepted (session.hook("compaction")); post-compaction
-    // recovery and SQLite-backed context usage are not yet certified.
-    post_compaction: "unsupported",
-    context_usage: "unsupported",
+    // The plugin reports a compaction before it runs and after it succeeds.
+    // Context use is derived from per-call tokens and the model catalog's
+    // limit, which the catalog does not have for every model.
+    post_compaction: "native",
+    context_usage: "conditional",
   },
   antigravity: {
     ...SHARED_SIGNAL_SUPPORT,

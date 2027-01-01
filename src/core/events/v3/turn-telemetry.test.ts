@@ -7,6 +7,52 @@ import {
 } from "./turn-telemetry.ts";
 
 describe("event ledger V3 turn telemetry", () => {
+  test("OpenCode context and usage are derived, and a missing limit is named", () => {
+    const at = "2027-01-01T08:00:00.000Z";
+    const usage = {
+      input_tokens: 90_000,
+      output_tokens: 700,
+      cache_read_tokens: 40_000,
+      cache_write_tokens: 10,
+    };
+    const known = extractTurnTelemetryV3(
+      "opencode",
+      { usage, context_window: { used_tokens: 50_000, context_window_size: 200_000 } },
+      at,
+    );
+    expect(known.context).toEqual({
+      state: "observed",
+      value: {
+        used_tokens: 50_000,
+        limit_tokens: 200_000,
+        remaining_tokens: 150_000,
+        measured_at: at,
+        method: "opencode_hook",
+      },
+      attestation: "derived",
+      confidence: "high",
+    });
+    expect(known.usage).toEqual({
+      state: "observed",
+      value: { ...usage, method: "opencode_hook" },
+      attestation: "derived",
+      confidence: "high",
+    });
+    const context = (payload: Record<string, unknown>) =>
+      extractTurnTelemetryV3("opencode", payload, at).context;
+    expect(context({ usage, context_window: { used_tokens: 50_000 } })).toEqual({
+      state: "expected_but_missing",
+      capability: "context_usage",
+      reason: "context_limit_tokens_not_reported",
+    });
+    // The turn's token total is not a context size.
+    expect(context({ usage })).toEqual({
+      state: "expected_but_missing",
+      capability: "context_usage",
+      reason: "conditional_signal_not_reported",
+    });
+  });
+
   test("extracts Claude usage, inference, and context without coercing missing cache fields", () => {
     expect(
       extractTurnTelemetryV3(

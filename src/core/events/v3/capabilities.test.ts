@@ -42,11 +42,14 @@ describe("event ledger V3 adapter capabilities", () => {
     expect(adapterSignalSupportV3("codex", "context_usage")).toBe("derived");
     expect(adapterSignalSupportV3("cursor", "context_usage")).toBe("conditional");
     expect(adapterSignalSupportV3("antigravity", "context_usage")).toBe("conditional");
+    expect(adapterSignalSupportV3("opencode", "context_usage")).toBe("conditional");
   });
 
   test("admits the current native lifecycle hooks", () => {
     expect(adapterSignalSupportV3("codex", "session_end")).toBe("native");
     expect(adapterSignalSupportV3("cursor", "pre_compaction")).toBe("native");
+    expect(adapterSignalSupportV3("opencode", "pre_compaction")).toBe("native");
+    expect(adapterSignalSupportV3("opencode", "post_compaction")).toBe("native");
   });
 
   test("does not claim timing that OpenClaw hooks do not emit", () => {
@@ -84,8 +87,10 @@ describe("event ledger V3 adapter capabilities", () => {
     }
   });
 
-  test("keeps the three published digests byte-identical after adding OpenClaw", () => {
+  test("keeps every other adapter's published digest byte-identical", () => {
     expect(frozenDigests).toMatchObject({
+      antigravity: "cap_520055ae2c1fe3b6d54df87a55fce6eb2d6c9a7159d27dcf4e583a0802088037",
+      openclaw: "cap_16e424a34ca32c1d072fb90278e44f576c913905f885191d194e3b34b1076bfc",
       "claude-code": "cap_da5b432e1d0e86c679875b78c988d50929e67d6533cb64b55b09078f77cadb3e",
       codex: "cap_9d30ad47121d63dced21e48ef6ddea0d706001f54abe67062957a7a3c209b681",
       cursor: "cap_5cbd92cdbd362caf711d924d3d68599a44ebc5e2dc7ca5de2b9e7a5286ba24f6",

@@ -153,20 +153,20 @@ export const BUILTIN_ADAPTER_PROFILES = {
       ),
       maxTurns: unsupported("`opencode run` exposes no turn-ceiling flag."),
       sessionId: supported("Read from the `sessionID` on every `--format json` NDJSON line."),
-      cost: unsupported(
-        "`opencode run --format json` streams parts without a final cost; cost lives in `session export`.",
+      cost: supported(
+        "Sum of the `step_finish` costs; absent when OpenCode knows no price, and without helper sessions, titles and compaction.",
       ),
       // Tool evidence is delivered on the event axis by the Harnery OpenCode
       // plugin, not by the final-result workflow spawn, which retains no tool
       // events (as with Codex and Cursor).
-      contextTelemetry: unknown(
-        "OpenCode stores context in SQLite; no context-window bridge is certified yet.",
+      contextTelemetry: partial(
+        "Derived by the Harnery plugin from per-call tokens and the model catalog's limit; the limit is absent when the catalog has none.",
       ),
       preCompactionSignal: supported(
         'OpenCode session.hook("compaction") is bridged to a durable checkpoint.',
       ),
-      postCompactionSignal: unsupported(
-        "No post-compact hook is wired; OpenCode post-compaction recovery is not yet certified.",
+      postCompactionSignal: supported(
+        "The plugin reports a finished compaction and puts the recovery briefing in the next model call.",
       ),
     }),
   },
