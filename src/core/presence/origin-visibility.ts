@@ -15,13 +15,13 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { replaceFile } from "../../lib/replace-file.ts";
 import { harnCliEntry } from "../cli-entry.ts";
 import { presenceAllowsPublicOrigin } from "../config.ts";
 
@@ -255,7 +255,7 @@ function checkNow(root: string, key: string, targets: ProbeTarget[]): OriginVerd
   mkdirSync(presenceDir(root), { recursive: true });
   const tmp = `${verdictPath(root)}.tmp.${process.pid}`;
   writeFileSync(tmp, JSON.stringify(stored), "utf8");
-  renameSync(tmp, verdictPath(root));
+  replaceFile(tmp, verdictPath(root));
   return verdict;
 }
 
