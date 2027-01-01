@@ -10,6 +10,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { removeDir } from "../../../../../tests/helpers/remove-dir.ts";
+import {
+  assertPlainRenameRefused,
+  holdWindowsFile,
+} from "../../../../../tests/helpers/windows-file-lock.ts";
 import type { ParsedPayload } from "../../../hooks/adapter/parse.ts";
 import { adjacentAdditiveDigestsV3 } from "../__fixtures__/ledger-replay.ts";
 import { restampStoredEventDigestsV3 } from "../__fixtures__/stored-event-digest.ts";
@@ -690,6 +694,59 @@ describe("event ledger V3 persistent coordination recorder", () => {
     expect(mintIndex).toBeGreaterThanOrEqual(0);
     expect(dependentIndex).toBeGreaterThan(mintIndex);
   });
+});
+
+describe("coordination state file", () => {
+  const states = (root: string) =>
+    join(root, ".harnery", "ledgers", "v3", "private-producers", "agent-coord");
+  const stateFiles = (root: string) =>
+    readdirSync(states(root)).filter((name) => name.endsWith(".json"));
+  const change = (root: string, id: string, from: string, to: string) => {
+    let state = sha256V3(from);
+    return recordCoordinationAuthorityV3(
+      lifecycleInput(root, id, state, sha256V3(to), {
+        readStateDigest: () => state,
+        apply: () => {
+          state = sha256V3(to);
+        },
+      }),
+    ).state;
+  };
+  const expectRecordsNext = (root: string) => {
+    const [name] = stateFiles(root);
+    const before = readFileSync(join(states(root), name!), "utf8");
+    expect(change(root, "native-lifecycle-2", "blocked", "active")).toBe("recorded");
+    expect(stateFiles(root)).toEqual([name!]);
+    expect(readFileSync(join(states(root), name!), "utf8")).not.toBe(before);
+    expect(readdirSync(states(root)).filter((entry) => entry.includes(".tmp-"))).toEqual([]);
+  };
+  const changedRoot = () => {
+    const root = startedRoot();
+    expect(change(root, "native-lifecycle-1", "active", "blocked")).toBe("recorded");
+    expect(stateFiles(root)).toHaveLength(1);
+    return root;
+  };
+
+  test("is replaced in place and leaves no temporary file", () => {
+    expectRecordsNext(changedRoot());
+  });
+
+  test.skipIf(process.platform !== "win32")(
+    "waits for another Windows process to let go of it",
+    async () => {
+      const root = changedRoot();
+      const state = join(states(root), stateFiles(root)[0]!);
+      const holder = await holdWindowsFile(state);
+      try {
+        assertPlainRenameRefused(state);
+        holder.releaseSoon();
+        expectRecordsNext(root);
+      } finally {
+        await holder.stop();
+      }
+    },
+    { timeout: 30_000 },
+  );
 });
 
 function pendingTaskInput(root: string, readState: () => `sha256:${string}`) {

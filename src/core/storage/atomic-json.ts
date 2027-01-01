@@ -1,5 +1,6 @@
-import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { replaceFile } from "../../lib/replace-file.ts";
 import { stateDirMode, stateFileMode } from "./modes.ts";
 
 /** Write one private JSON projection without exposing a partial frame to readers. */
@@ -15,5 +16,5 @@ export function writePrivateJsonAtomic(path: string, value: unknown): void {
   } catch {
     // Windows does not expose POSIX modes. The atomic write still applies.
   }
-  renameSync(temporary, path);
+  replaceFile(temporary, path);
 }

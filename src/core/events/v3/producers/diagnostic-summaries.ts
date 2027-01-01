@@ -208,6 +208,8 @@ function publishOwnerOnlyJson(path: string, value: unknown, durable: boolean): v
     if (durable) fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
+    // A plain rename on purpose: the caller holds a short lease and already
+    // falls back to a loose diagnostic, so waiting here would only stall it.
     renameSync(temporary, path);
     if (durable) fsyncParentDirectory(path);
   } finally {

@@ -37,6 +37,16 @@ function isTransientReplaceError(error: unknown, platform: NodeJS.Platform): boo
   return code === "EPERM" || code === "EACCES" || code === "EBUSY";
 }
 
+/** Remove a temp file left by a failed write. Never throws: a failed cleanup
+ * must not hide the error that made it necessary. */
+export function removeTempFile(temp: string): void {
+  try {
+    rmSync(temp, { force: true });
+  } catch {
+    // The caller is already reporting the error that matters.
+  }
+}
+
 /** Move `temp` over `path`. When that fails for good, `temp` is removed and
  * the rename error is thrown. */
 export function replaceFile(
@@ -54,11 +64,7 @@ export function replaceFile(
         seam.sleep(REPLACE_POLL_MS);
         continue;
       }
-      try {
-        rmSync(temp, { force: true });
-      } catch {
-        // A failed cleanup must not hide the rename error.
-      }
+      removeTempFile(temp);
       throw error;
     }
   }

@@ -6,13 +6,12 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
-  renameSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { processAlive } from "../../lib/process-alive.ts";
+import { removeTempFile, replaceFile } from "../../lib/replace-file.ts";
 import { sessionFinalizationConfig } from "../config.ts";
 import type { EventAdapterIdV3 } from "../events/v3/adapter-id.ts";
 import { buildEventV3 } from "../events/v3/builder.ts";
@@ -954,12 +953,12 @@ function writeRequest(
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
-    renameSync(temporary, path);
+    replaceFile(temporary, path);
     chmodSync(path, stateFileMode());
     fsyncParentDirectory(path);
   } finally {
     if (fd !== undefined) closeSync(fd);
-    if (existsSync(temporary)) unlinkSync(temporary);
+    removeTempFile(temporary);
   }
 }
 

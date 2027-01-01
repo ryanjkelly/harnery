@@ -1,10 +1,21 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../tests/helpers/remove-dir.ts";
-import { holdWindowsFile } from "../../tests/helpers/windows-file-lock.ts";
-import { type ReplaceFileSeam, replaceFile } from "./replace-file.ts";
+import {
+  assertPlainRenameRefused,
+  holdWindowsFile,
+} from "../../tests/helpers/windows-file-lock.ts";
+import { type ReplaceFileSeam, removeTempFile, replaceFile } from "./replace-file.ts";
 
 let dir: string;
 let temp: string;
@@ -22,8 +33,13 @@ afterEach(() => {
   removeDir(dir);
 });
 
-/** Fails the first `failures` renames with `code`. Sleeping only moves a fake clock. */
+/** Fails the first `failures` renames with `code`. */
 function seamFailing(code: string, platform: NodeJS.Platform, failures: number) {
+  return seamWith((call) => (call <= failures ? code : undefined), platform);
+}
+
+/** Fails each rename `codeFor` names a code for. Sleeping only moves a fake clock. */
+function seamWith(codeFor: (call: number) => string | undefined, platform: NodeJS.Platform) {
   const seam = {
     calls: 0,
     clock: 0,
@@ -34,7 +50,8 @@ function seamFailing(code: string, platform: NodeJS.Platform, failures: number) 
     },
     rename: (from: string, to: string) => {
       seam.calls += 1;
-      if (seam.calls <= failures) throw Object.assign(new Error(code), { code });
+      const code = codeFor(seam.calls);
+      if (code) throw Object.assign(new Error(code), { code });
       renameSync(from, to);
     },
   };
@@ -82,13 +99,43 @@ describe("replaceFile", () => {
     expect(existsSync(temp)).toBe(false);
   });
 
+  test("retries a mix of transient refusals until the rename succeeds", () => {
+    const codes = ["EPERM", "EBUSY", "EACCES", "EPERM"];
+    const seam = seamWith((call) => codes[call - 1], "win32");
+    replaceFile(temp, target, seam);
+    expect(seam.calls).toBe(5);
+    expect(readFileSync(target, "utf8")).toBe("new");
+    expect(existsSync(temp)).toBe(false);
+  });
+
+  test("stops retrying when a transient refusal turns permanent", () => {
+    const codes = ["EPERM", "EBUSY", "ENOSPC"];
+    const seam = seamWith((call) => codes[call - 1], "win32");
+    expect(() => replaceFile(temp, target, seam)).toThrow("ENOSPC");
+    expect(seam.calls).toBe(3);
+    expect(readFileSync(target, "utf8")).toBe("old");
+    expect(existsSync(temp)).toBe(false);
+  });
+
+  test("throws the rename error even when the temp file cannot be removed", () => {
+    // Removing a directory without `recursive` fails on every platform.
+    rmSync(temp);
+    mkdirSync(temp);
+    expect(() => rmSync(temp, { force: true })).toThrow();
+    const seam = seamFailing("ENOSPC", "win32", 1);
+    expect(() => replaceFile(temp, target, seam)).toThrow("ENOSPC");
+    expect(existsSync(temp)).toBe(true);
+    expect(() => removeTempFile(temp)).not.toThrow();
+    expect(readFileSync(target, "utf8")).toBe("old");
+  });
+
   // The cases above imitate the refusal; this one gets it from Windows.
   test.skipIf(process.platform !== "win32")(
     "outlasts a real Windows lock, and keeps the old file when the lock stays",
     async () => {
       const holder = await holdWindowsFile(target);
       try {
-        expect(() => renameSync(temp, target)).toThrow(/EPERM|EACCES|EBUSY/);
+        assertPlainRenameRefused(target);
         expect(() => replaceFile(temp, target)).toThrow(/EPERM|EACCES|EBUSY/);
         expect(readFileSync(target, "utf8")).toBe("old");
         expect(existsSync(temp)).toBe(false);

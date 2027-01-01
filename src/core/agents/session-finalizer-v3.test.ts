@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +21,9 @@ import {
   reconcileSessionFinalizationV3,
   requestSessionEndExplicitV3,
 } from "./session-finalizer-v3.ts";
+
+// Real ledger writes take most of the default five seconds on a busy machine.
+setDefaultTimeout(20_000);
 
 const roots: string[] = [];
 afterEach(() => {

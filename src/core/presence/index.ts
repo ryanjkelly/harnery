@@ -20,7 +20,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   statSync,
   utimesSync,
   writeFileSync,
@@ -28,6 +27,7 @@ import {
 import { join } from "node:path";
 import { coordEnv } from "../../lib/env.ts";
 import { resolveMachineLabel } from "../../lib/machine.ts";
+import { replaceFile } from "../../lib/replace-file.ts";
 import { presenceEnabled } from "../config.ts";
 import { buildPresenceBlob, type PresenceAgent, type PresenceBlob } from "./blob.ts";
 import { publishDocket } from "./docket.ts";
@@ -147,7 +147,7 @@ function writeState(coordRoot: string, state: PublishState): void {
     mkdirSync(presenceDir(coordRoot), { recursive: true });
     const tmp = `${p}.tmp.${process.pid}`;
     writeFileSync(tmp, JSON.stringify(state), "utf8");
-    renameSync(tmp, p);
+    replaceFile(tmp, p);
   } catch {
     /* best-effort */
   }

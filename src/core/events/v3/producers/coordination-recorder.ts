@@ -8,14 +8,13 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  renameSync,
   statSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { processMayBeAlive } from "../../../../lib/process-alive.ts";
+import { removeTempFile, replaceFile } from "../../../../lib/replace-file.ts";
 import { fsyncParentDirectory } from "../../../storage/durable-record.ts";
 import { stateDirMode, stateFileMode, stateModeTooOpen } from "../../../storage/modes.ts";
 import { acquireNoClobberLease } from "../../../storage/no-clobber-lease.ts";
@@ -524,12 +523,12 @@ function publishCoordinationState(path: string, state: CoordinationRecorderState
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
-    renameSync(temporary, path);
+    replaceFile(temporary, path);
     chmodSync(path, stateFileMode());
     fsyncParentDirectory(path);
   } finally {
     if (fd !== undefined) closeSync(fd);
-    if (existsSync(temporary)) unlinkSync(temporary);
+    removeTempFile(temporary);
   }
 }
 

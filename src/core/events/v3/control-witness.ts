@@ -6,10 +6,9 @@ import {
   fsyncSync,
   openSync,
   readFileSync,
-  renameSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { removeTempFile, replaceFile } from "../../../lib/replace-file.ts";
 import { fsyncParentDirectory } from "../../storage/durable-record.ts";
 import { stateFileMode } from "../../storage/modes.ts";
 import { canonicalJsonV3, type FingerprintV3, fingerprintV3, sha256V3 } from "./canonical.ts";
@@ -409,12 +408,12 @@ function publishCanonicalFileV3(path: string, encoded: string): boolean {
     closeSync(fd);
     fd = undefined;
     chmodSync(temporary, stateFileMode());
-    renameSync(temporary, path);
+    replaceFile(temporary, path);
     fsyncParentDirectory(path);
     return true;
   } finally {
     if (fd !== undefined) closeSync(fd);
-    if (existsSync(temporary)) unlinkSync(temporary);
+    removeTempFile(temporary);
   }
 }
 

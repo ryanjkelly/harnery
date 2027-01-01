@@ -11,6 +11,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { removeDir } from "../../../../../tests/helpers/remove-dir.ts";
+import {
+  assertPlainRenameRefused,
+  holdWindowsFile,
+} from "../../../../../tests/helpers/windows-file-lock.ts";
 import type { ParsedPayload } from "../../../hooks/adapter/parse.ts";
 import {
   COMMAND_ACROSS_TURNS_V3,
@@ -411,6 +415,55 @@ describe("event ledger V3 persistent session-tee recorder", () => {
     expect(completion?.time.observed_at).toBe(observedAt);
     expect(completion?.time.monotonic_ns).toBeUndefined();
   });
+});
+
+describe("command state file", () => {
+  const states = (root: string) =>
+    join(root, ".harnery", "ledgers", "v3", "private-producers", "session-tee");
+  const stateFiles = (root: string) =>
+    readdirSync(states(root)).filter((name) => name.endsWith(".json"));
+  const expectCompletes = (root: string) => {
+    const [name] = stateFiles(root);
+    const before = readFileSync(join(states(root), name!), "utf8");
+    expect(
+      recordCommandSignalV3({
+        ...commandInput(root, "command.completed"),
+        observation: { native_command_id: "cmd-native-1", exit_code: 0 },
+      }).state,
+    ).toBe("recorded");
+    expect(stateFiles(root)).toEqual([name!]);
+    const after = readFileSync(join(states(root), name!), "utf8");
+    expect(after).not.toBe(before);
+    expect(JSON.parse(after).terminal).toBe(true);
+    expect(readdirSync(states(root)).filter((entry) => entry.includes(".tmp-"))).toEqual([]);
+  };
+  const startedCommandRoot = () => {
+    const root = startedTurnRoot();
+    expect(recordCommandSignalV3(commandInput(root, "command.started")).state).toBe("recorded");
+    expect(stateFiles(root)).toHaveLength(1);
+    return root;
+  };
+
+  test("is replaced in place and leaves no temporary file", () => {
+    expectCompletes(startedCommandRoot());
+  });
+
+  test.skipIf(process.platform !== "win32")(
+    "waits for another Windows process to let go of it",
+    async () => {
+      const root = startedCommandRoot();
+      const state = join(states(root), stateFiles(root)[0]!);
+      const holder = await holdWindowsFile(state);
+      try {
+        assertPlainRenameRefused(state);
+        holder.releaseSoon();
+        expectCompletes(root);
+      } finally {
+        await holder.stop();
+      }
+    },
+    { timeout: 30_000 },
+  );
 });
 
 describe("event ledger V3 commands outside an open turn (d)", () => {

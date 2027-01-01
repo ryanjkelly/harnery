@@ -7,7 +7,10 @@ import {
   seedV3Session,
 } from "../../../../../tests/helpers/event-v3-runtime.ts";
 import { removeDir } from "../../../../../tests/helpers/remove-dir.ts";
-import { holdWindowsFile } from "../../../../../tests/helpers/windows-file-lock.ts";
+import {
+  assertPlainRenameRefused,
+  holdWindowsFile,
+} from "../../../../../tests/helpers/windows-file-lock.ts";
 import { recordLiveHookSignalV3, resolveLiveEventLedgerRouteV3 } from "../live-routing.ts";
 import { readHookProducerStateV3 } from "./recorder.ts";
 
@@ -53,8 +56,11 @@ describe("producer state file", () => {
   test.skipIf(process.platform !== "win32")(
     "waits for another Windows process to let go of it",
     async () => {
-      const holder = await holdWindowsFile(join(producers, stateFiles()[0]!));
+      const state = join(producers, stateFiles()[0]!);
+      const holder = await holdWindowsFile(state);
       try {
+        // Proves the lock is in force, so the write below has to wait for it.
+        assertPlainRenameRefused(state);
         holder.releaseSoon();
         expectPromptOpensTurn();
       } finally {
