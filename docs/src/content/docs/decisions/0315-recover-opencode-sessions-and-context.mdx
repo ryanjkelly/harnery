@@ -96,3 +96,10 @@ its `context_usage` is `conditional`. The profile digest changes with them, so a
 project's ledger starts a new epoch at its first hook after the upgrade. Running
 sessions are restored by the first rule above. The digests of every other
 adapter are unchanged.
+
+New epochs also approve the OpenCode profile that releases through 0.59.0
+declare. Without it, an older release replaces the new epoch and the new release
+replaces it back, on every hook, for as long as both run in one project. With
+it, both use the same epoch after the one replacement. An OpenCode session
+recorded by the older release still has to restart if it moves to the newer one
+inside that epoch, because a session keeps the profile it started with.

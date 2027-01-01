@@ -22,7 +22,10 @@ import { stateDirMode, stateFileMode } from "../../storage/modes.ts";
 import { acquireNoClobberLease } from "../../storage/no-clobber-lease.ts";
 import { eventV3ArchivesRoot } from "./archive-retention.ts";
 import { canonicalJsonV3, sha256V3 } from "./canonical.ts";
-import { ADAPTER_CAPABILITY_PROFILES_V3 } from "./capabilities.ts";
+import {
+  ADAPTER_CAPABILITY_PROFILES_V3,
+  approvedCapabilityProfileDigestsV3,
+} from "./capabilities.ts";
 import {
   type ActivationManifestV3,
   buildActivationManifestV3,
@@ -495,9 +498,6 @@ function initializeEventLedgerV3Locked(
   const rootId = `root_${createHash("sha256").update(root).digest("hex")}` as const;
   const instanceId =
     `inst_init_${createHash("sha256").update(`${root}\0${createdAt}`).digest("hex")}` as const;
-  const capabilityDigests = Object.values(ADAPTER_CAPABILITY_PROFILES_V3)
-    .map((profile) => sha256V3(canonicalJsonV3(profile)))
-    .sort();
   const candidate = buildCandidateGenesisManifestV3({
     profile: {
       initial_schema_digest: EVENT_V3_SCHEMA_DIGEST,
@@ -505,7 +505,7 @@ function initializeEventLedgerV3Locked(
       harnery_commit: harneryBuild,
       host_repository_commit: hostBuild,
       producer_build_ids: [buildId],
-      adapter_capability_profile_digests: capabilityDigests,
+      adapter_capability_profile_digests: approvedCapabilityProfileDigestsV3(),
       config_digest: input.configDigest,
       canonicalizer_version: "harnery-jcs-nfc-v1",
       fingerprint_version: "hmac-sha256-v1",

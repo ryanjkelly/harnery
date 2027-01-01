@@ -17,7 +17,10 @@
  * (CASES below): `must` cases fail the run, `record` cases only report.
  *
  *   bun scripts/rehearse-event-v3-upgrade.ts [--candidate <checkout>]
- *     [--baseline 0.53.1] [--case <name>] [--json] [--keep]
+ *     [--baseline <version>]... [--case <name>] [--json] [--keep]
+ *
+ * By default it rehearses two baselines. A release whose epoch contract equals
+ * the candidate's shares an epoch with it, so only an older one shows the fence.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -275,11 +278,13 @@ export const CASES: CaseDef[] = [
 ];
 
 /**
- * Adapter capability profile digests intentionally added since the 0.53.1
+ * Adapter capability profile digests intentionally added since the oldest
  * baseline. Every digest in the baseline must still appear unchanged; any
  * unexpected mutation or undeclared addition fails the rehearsal.
  */
 export const PLANNED_ADDED_CAPABILITY_DIGESTS: readonly string[] = [
+  // OpenCode post-compaction and context support (added in 0.60.0; ADR 0315)
+  "sha256:153f5b351bc8e219920298e475780fbbd07c521dbd15ed136932b8ff1e022368",
   // Google Antigravity (added in 0.58.0; ADR 0245 keeps capability additions as a one-time epoch cutover)
   "sha256:520055ae2c1fe3b6d54df87a55fce6eb2d6c9a7159d27dcf4e583a0802088037",
 ];
@@ -338,9 +343,12 @@ export function checksForCase(def: CaseDef, prints: Record<BuildName, Fingerprin
 
 // ── pure parts ───────────────────────────────────────────────────────────────
 
+/** The oldest release still rehearsed, and the latest published one. */
+export const DEFAULT_BASELINES: readonly string[] = ["0.53.1", "0.59.0"];
+
 export type Options = {
   candidate: string;
-  baseline: string;
+  baselines: string[];
   caseName?: string;
   json: boolean;
   keep: boolean;
@@ -349,7 +357,7 @@ export type Options = {
 export function parseArgs(argv: string[], defaultCandidate: string): Options {
   const options: Options = {
     candidate: defaultCandidate,
-    baseline: "0.53.1",
+    baselines: [],
     json: false,
     keep: false,
   };
@@ -361,7 +369,7 @@ export function parseArgs(argv: string[], defaultCandidate: string): Options {
       return next;
     };
     if (arg === "--candidate") options.candidate = resolve(value());
-    else if (arg === "--baseline") options.baseline = value();
+    else if (arg === "--baseline") options.baselines.push(value());
     else if (arg === "--case") options.caseName = value();
     else if (arg === "--json") options.json = true;
     else if (arg === "--keep") options.keep = true;
@@ -370,6 +378,7 @@ export function parseArgs(argv: string[], defaultCandidate: string): Options {
   if (options.caseName && !CASES.some((entry) => entry.name === options.caseName)) {
     throw new Error(`unknown case: ${options.caseName}`);
   }
+  if (options.baselines.length === 0) options.baselines.push(...DEFAULT_BASELINES);
   return options;
 }
 
@@ -764,50 +773,73 @@ function fingerprint(build: Installed): Fingerprint {
 
 // ── main ─────────────────────────────────────────────────────────────────────
 
+/**
+ * `must` cases that do not pass: any failure, and any case no baseline proved.
+ * A vacuous result is accepted only when another baseline passed that case.
+ */
+export function failedCases(
+  results: readonly { baseline: string; name: string; kind: string; verdict: Verdict }[],
+): string[] {
+  const must = results.filter((r) => r.kind === "must");
+  const proved = new Set(must.filter((r) => r.verdict === "pass").map((r) => r.name));
+  return must
+    .filter((r) => r.verdict === "fail" || (r.verdict === "vacuous" && !proved.has(r.name)))
+    .map((r) => `${r.name} (${r.baseline})`);
+}
+
 function main(): number {
   const options = parseArgs(process.argv.slice(2), resolve(import.meta.dir, ".."));
   const say = (line: string) => options.json || process.stdout.write(`${line}\n`);
   const work = fs.mkdtempSync(join(tmpdir(), "harnery-rehearsal-builds-"));
   try {
-    say(`baseline harnery@${options.baseline}, candidate ${options.candidate}`);
-    const builds: Record<BuildName, Installed> = {
-      baseline: install(baselineTarball(options.baseline), join(work, "baseline")),
-      candidate: install(candidateTarball(options.candidate, work), join(work, "candidate")),
-    };
-    const prints = {
-      baseline: fingerprint(builds.baseline),
-      candidate: fingerprint(builds.candidate),
-    };
-    if (sameEpochContract(prints.baseline, prints.candidate)) {
-      say("note: the candidate's epoch contract equals the baseline's; fenced checks are vacuous");
-    }
+    const candidate = install(candidateTarball(options.candidate, work), join(work, "candidate"));
+    const candidatePrint = fingerprint(candidate);
     const results = [];
-    for (const def of CASES.filter((d) => !options.caseName || d.name === options.caseName)) {
-      const { records, root } = runCase(def, builds, options.keep);
-      const checks = checksForCase(def, prints).map((check) =>
-        evaluateCheck(check, records, prints),
-      );
-      const has = (v: Verdict) => checks.some((x) => x.verdict === v);
-      const verdict: Verdict = has("fail") ? "fail" : has("vacuous") ? "vacuous" : "pass";
-      const shown = def.kind === "must" ? verdict.toUpperCase() : `observed (${verdict})`;
-      say(`${def.kind.toUpperCase().padEnd(6)} ${shown.padEnd(7)} ${def.name}`);
-      if (def.simulation) say(`         simulation: ${def.simulation}`);
-      for (const check of checks) say(`         ${check.verdict.padEnd(7)} ${check.detail}`);
-      for (const step of records.filter((s) => s.note || s.exit !== 0)) {
-        const tail = step.stderr_tail ? `: ${step.stderr_tail.split("\n").at(-1)}` : "";
+    const printed = [];
+    for (const version of options.baselines) {
+      say(`baseline harnery@${version}, candidate ${options.candidate}`);
+      const builds: Record<BuildName, Installed> = {
+        baseline: install(baselineTarball(version), join(work, `baseline-${version}`)),
+        candidate,
+      };
+      const prints = { baseline: fingerprint(builds.baseline), candidate: candidatePrint };
+      printed.push(prints);
+      if (sameEpochContract(prints.baseline, prints.candidate)) {
         say(
-          `         step ${step.label} exit ${step.exit}${step.note ? `, ${step.note}` : ""}${tail}`,
+          "note: the candidate's epoch contract equals the baseline's; fenced checks are vacuous",
         );
       }
-      if (root) say(`         kept ${root}`);
-      results.push({ name: def.name, kind: def.kind, verdict, checks, records });
+      for (const def of CASES.filter((d) => !options.caseName || d.name === options.caseName)) {
+        const { records, root } = runCase(def, builds, options.keep);
+        const checks = checksForCase(def, prints).map((check) =>
+          evaluateCheck(check, records, prints),
+        );
+        const has = (v: Verdict) => checks.some((x) => x.verdict === v);
+        const verdict: Verdict = has("fail") ? "fail" : has("vacuous") ? "vacuous" : "pass";
+        const shown = def.kind === "must" ? verdict.toUpperCase() : `observed (${verdict})`;
+        say(`${def.kind.toUpperCase().padEnd(6)} ${shown.padEnd(7)} ${def.name}`);
+        if (def.simulation) say(`         simulation: ${def.simulation}`);
+        for (const check of checks) say(`         ${check.verdict.padEnd(7)} ${check.detail}`);
+        for (const step of records.filter((s) => s.note || s.exit !== 0)) {
+          const tail = step.stderr_tail ? `: ${step.stderr_tail.split("\n").at(-1)}` : "";
+          say(
+            `         step ${step.label} exit ${step.exit}${step.note ? `, ${step.note}` : ""}${tail}`,
+          );
+        }
+        if (root) say(`         kept ${root}`);
+        results.push({
+          baseline: version,
+          name: def.name,
+          kind: def.kind,
+          verdict,
+          checks,
+          records,
+        });
+      }
     }
-    // A vacuous `must` case proved nothing, so it does not pass the run.
-    const failed = results
-      .filter((r) => r.kind === "must" && r.verdict !== "pass")
-      .map((r) => r.name);
+    const failed = failedCases(results);
     if (options.json)
-      process.stdout.write(`${JSON.stringify({ prints, results, failed }, null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify({ prints: printed, results, failed }, null, 2)}\n`);
     say(failed.length === 0 ? "rehearsal passed" : `rehearsal failed: ${failed.join(", ")}`);
     return failed.length === 0 ? 0 : 1;
   } finally {

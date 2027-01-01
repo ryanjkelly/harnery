@@ -10,6 +10,7 @@ import {
   adapterTurnWaitCountSupportV3,
   adapterWaitCoverageMatrixV3,
   adapterWaitKindSupportV3,
+  approvedCapabilityProfileDigestsV3,
   cursorToolChannelSupportV3,
 } from "./capabilities.ts";
 
@@ -95,6 +96,18 @@ describe("event ledger V3 adapter capabilities", () => {
       codex: "cap_9d30ad47121d63dced21e48ef6ddea0d706001f54abe67062957a7a3c209b681",
       cursor: "cap_5cbd92cdbd362caf711d924d3d68599a44ebc5e2dc7ca5de2b9e7a5286ba24f6",
     });
+  });
+
+  test("new epochs still approve every profile a published release declared", () => {
+    // 0.59.0's digests. A runtime replaces an epoch that misses one of its own.
+    const published = Object.values({
+      ...frozenDigests,
+      opencode: "cap_bd78b776766d986519a0576c35ba8baf18d1a44bfa26ccffa8498db6225398f3",
+    }).map((digest) => `sha256:${digest.slice(4)}`);
+    const approved = approvedCapabilityProfileDigestsV3();
+    expect(approved).toEqual(expect.arrayContaining(published));
+    expect(approved).toContain(`sha256:${frozenDigests.opencode.slice(4)}`);
+    expect(approved).toEqual([...approved].sort());
   });
 
   test("separates observable permission waits from unattested turn completeness", () => {

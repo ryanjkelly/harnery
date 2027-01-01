@@ -215,6 +215,25 @@ export const ADAPTER_CAPABILITY_PROFILES_V3: Record<EventAdapterIdV3, AdapterCap
     ),
   };
 
+/**
+ * Profiles a published release declared and a later one changed. An older
+ * runtime replaces any epoch that does not approve all of its own profiles, so
+ * new epochs keep approving these and both releases can serve one root. Add
+ * the old digest here whenever a published profile changes.
+ */
+export const SUPERSEDED_CAPABILITY_PROFILE_DIGESTS_V3: readonly `sha256:${string}`[] = [
+  // OpenCode through 0.59.0, before post-compaction and context support.
+  "sha256:bd78b776766d986519a0576c35ba8baf18d1a44bfa26ccffa8498db6225398f3",
+];
+
+/** Every profile digest a new epoch approves, sorted. */
+export function approvedCapabilityProfileDigestsV3(): string[] {
+  const current = Object.values(ADAPTER_CAPABILITY_PROFILES_V3).map((profile) =>
+    sha256V3(canonicalJsonV3(profile)),
+  );
+  return [...new Set<string>([...current, ...SUPERSEDED_CAPABILITY_PROFILE_DIGESTS_V3])].sort();
+}
+
 export function adapterCapabilityProfileV3(adapter: EventAdapterIdV3): AdapterCapabilityProfileV3 {
   return ADAPTER_CAPABILITY_PROFILES_V3[adapter];
 }

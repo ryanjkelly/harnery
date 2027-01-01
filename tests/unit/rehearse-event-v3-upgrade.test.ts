@@ -9,6 +9,7 @@ import {
   evaluateCheck,
   type FileFacts,
   type Fingerprint,
+  failedCases,
   measureRoot,
   PLANNED_ADDED_CAPABILITY_DIGESTS,
   parseArgs,
@@ -60,7 +61,7 @@ describe("rehearsal arguments", () => {
   test("defaults and flags", () => {
     expect(parseArgs([], "/checkout")).toEqual({
       candidate: "/checkout",
-      baseline: "0.53.1",
+      baselines: ["0.53.1", "0.59.0"],
       json: false,
       keep: false,
     });
@@ -69,7 +70,7 @@ describe("rehearsal arguments", () => {
       "/c",
     );
     expect(parsed).toMatchObject({
-      baseline: "0.50.0",
+      baselines: ["0.50.0"],
       caseName: "alternation",
       json: true,
       keep: true,
@@ -247,6 +248,18 @@ describe("expectation evaluator", () => {
     });
     expect(() => evaluateCheck(parseCheck("appended missing"), [], same)).toThrow("unknown step");
   });
+});
+
+test("a vacuous case needs another baseline that proved it", () => {
+  const row = (baseline: string, name: string, verdict: "pass" | "fail" | "vacuous") => ({
+    baseline,
+    name,
+    kind: "must",
+    verdict,
+  });
+  expect(failedCases([row("1", "a", "pass"), row("2", "a", "vacuous")])).toEqual([]);
+  expect(failedCases([row("2", "a", "vacuous")])).toEqual(["a (2)"]);
+  expect(failedCases([row("1", "a", "pass"), row("2", "a", "fail")])).toEqual(["a (2)"]);
 });
 
 describe("measurement helpers", () => {
