@@ -63,6 +63,7 @@ import {
   type CodexWslBridgeStatus,
   inspectCodexWslBridge,
 } from "../core/hooks/codex-wsl-bridge.ts";
+import { findUnconfirmedTurnEnds } from "../core/hooks/opencode-turn-ends.ts";
 import { findUnfinishedHookRuns, type HookRunProcessProbe } from "../core/hooks/run-markers.ts";
 import {
   ADAPTER_BINARIES,
@@ -231,6 +232,7 @@ export async function runChecks(): Promise<Check[]> {
     root ? countRecentCodexMidFlightOnboardings(root, undefined, undefined, keptIdentity) : 0,
   );
   const hookRuns = hookRunsChecks(root);
+  const openCodeTurnEnds = opencodeTurnEndsCheck(root);
   const codexWindowsRoute = codexWindowsBridgeCheck(root);
   const backupSetup = backupSetupCheck(root);
   // Probe the adapter CLIs before the hook check runs, not in output order:
@@ -263,6 +265,7 @@ export async function runChecks(): Promise<Check[]> {
     ...(codexWslBridge ? [codexWslBridge] : []),
     ...(codexWindowsRoute ? [codexWindowsRoute] : []),
     ...hookRuns,
+    ...(openCodeTurnEnds ? [openCodeTurnEnds] : []),
     ...(root ? ledgerChecks(root) : []),
     ...workflow.map((w) => w.check),
     ...(openCodeRuntime ? [openCodeRuntime] : []),
@@ -471,6 +474,26 @@ export function hookRunsChecks(
       hint: "the run crashed, was stopped, or outlived its timeout and was killed; look for a slow hook, a busy machine or a stalled WSL session",
     };
   });
+}
+
+/**
+ * OpenCode turn ends whose hook never reported back. OpenCode does not stop a
+ * hook by timeout as Codex does; this is what a server that was stopped or
+ * crashed while the hook ran leaves behind.
+ */
+export function opencodeTurnEndsCheck(coordRoot: string | null, nowMs = Date.now()): Check | null {
+  const found = coordRoot ? findUnconfirmedTurnEnds(coordRoot, nowMs) : null;
+  if (!found) return null;
+  const kinds = found.subcommands.map((e) => `${e.subcommand} ×${e.count}`).join(", ");
+  return {
+    name: "opencode:turn ends",
+    scope: "runtime",
+    severity: "warn",
+    detail:
+      `${found.count} turn end${found.count === 1 ? "" : "s"} sent in the last 24h ` +
+      `never confirmed (${kinds}; latest ${found.latest}); each may be missing from the event ledger`,
+    hint: "OpenCode was stopped or crashed while the hook ran, and the turn end is not sent again; if this repeats, look for a slow hook or a busy machine",
+  };
 }
 
 /**
