@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import {
   classifyAnonymousRead,
@@ -26,6 +27,7 @@ let server: ReturnType<typeof Bun.serve>;
 let root: string;
 let origin: string;
 
+const cli = fileURLToPath(new URL("../../cli.ts", import.meta.url));
 const moduleUrl = (name: string) => JSON.stringify(new URL(`./${name}`, import.meta.url).href);
 
 function git(...args: string[]): void {
@@ -138,7 +140,6 @@ describe("a repository that strangers can read", () => {
   });
 
   test("is refused by the publish command, which says why and how to allow it", async () => {
-    const cli = new URL("../../cli.ts", import.meta.url).pathname;
     const { code, stdout } = await child([cli, "presence", "publish", "--force"]);
     expect(code).toBe(0);
     expect(stdout).toContain("anyone can read the origin repository");
@@ -165,7 +166,6 @@ describe("a repository that strangers can read", () => {
 
   test("keeps the relay daemon out of the room", async () => {
     configure({ relay: `ws://127.0.0.1:${server.port}` });
-    const cli = new URL("../../cli.ts", import.meta.url).pathname;
     const daemon = () =>
       Bun.spawn([process.execPath, cli, "presence", "relay-daemon"], {
         cwd: root,
