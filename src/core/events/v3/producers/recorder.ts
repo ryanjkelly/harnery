@@ -311,8 +311,11 @@ export interface RecordHookSignalV3Input {
    * bounded, drainable queue. This prevents raw hook payloads from touching
    * disk before normalization. The default remains the durable spool used by
    * interactive harness hooks.
+   *
+   * `queue_only` stops once the signal is durable. The caller must arrange for
+   * `drainHookSessionIntakeV3` to record it.
    */
-  intake?: "durable" | "memory_only";
+  intake?: "durable" | "memory_only" | "queue_only";
 }
 
 export type RecordHookSignalV3Result =
@@ -330,7 +333,11 @@ export type RecordHookSignalV3Result =
       observed_at: string;
     }
   /** Durably queued in the intake spool; a lease holder or drain hook records it. */
-  | { state: "spooled" }
+  | {
+      state: "spooled";
+      /** Present only for `queue_only`: the queue `drainHookSessionIntakeV3` must drain. */
+      session_hash?: `hid_${string}`;
+    }
   /** Memory-only delivery could not acquire the producer lease and was dropped. */
   | { state: "busy" }
   | { state: "recorded"; event: EventV3; durability: WriteEventV3Result; recovered: boolean };
@@ -428,6 +435,12 @@ export function recordHookSignalV3(input: RecordHookSignalV3Input): RecordHookSi
     } finally {
       lease.release();
     }
+  }
+  if (input.intake === "queue_only") {
+    // Recorded later, so the time the signal arrived has to travel with it.
+    const observed = { ...input, observed_at: signalClock(input).observed_at };
+    appendHookIntakeRecordV3(input.coordRoot, sessionHash, intakeRecord(observed));
+    return { state: "spooled", session_hash: sessionHash };
   }
   const spoolPath = appendHookIntakeRecordV3(input.coordRoot, sessionHash, intakeRecord(input));
   const lease = acquireStateLeaseWithRetry(input.coordRoot, path, STATE_LEASE_RETRY_ATTEMPTS);
@@ -769,6 +782,32 @@ export function drainHookIntakeSpoolV3(coordRoot: string): DrainHookIntakeSpoolV
     }
   }
   return result;
+}
+
+/** About five seconds: the caller is a detached worker, so nothing waits for it. */
+const SESSION_DRAIN_LEASE_ATTEMPTS = 200;
+
+/**
+ * Record everything one session has queued. `false` means another process kept
+ * the session's lease throughout; the signals stay queued for the next drain.
+ */
+export function drainHookSessionIntakeV3(input: {
+  coordRoot: string;
+  adapter: EventAdapterIdV3;
+  session_hash: `hid_${string}`;
+}): boolean {
+  const control = readEventV3ControlState(input.coordRoot);
+  if (control.state !== "candidate" && control.state !== "active") return false;
+  const sessionHash = input.session_hash;
+  const path = producerStatePath(input.coordRoot, input.adapter, sessionHash);
+  const lease = acquireStateLeaseWithRetry(input.coordRoot, path, SESSION_DRAIN_LEASE_ATTEMPTS);
+  if (!lease) return false;
+  try {
+    drainSessionIntakeLocked(input.coordRoot, control, input.adapter, sessionHash, path);
+    return true;
+  } finally {
+    lease.release();
+  }
 }
 
 function acquireStateLeaseWithRetry(

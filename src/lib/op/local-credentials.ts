@@ -10,16 +10,9 @@
  */
 
 import { createPrivateKey, randomUUID } from "node:crypto";
-import {
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  type Stats,
-  writeFileSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, renameSync, type Stats, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { removeTempFile } from "../replace-file.ts";
 import { readStdinText } from "./process.ts";
 import type { LocalCredentialFile, LocalCredentialSource, OpTarget } from "./types.ts";
 
@@ -166,7 +159,7 @@ export function createLocalCredentials(config: LocalCredentialsConfig) {
       writeFileSync(temporary, `${raw}\n`, { mode: 0o600, flag: "wx" });
       renameSync(temporary, path);
     } finally {
-      rmSync(temporary, { force: true });
+      removeTempFile(temporary);
     }
   }
 

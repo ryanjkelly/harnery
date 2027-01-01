@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { constants, createReadStream, createWriteStream } from "node:fs";
-import { chmod, lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, rename } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
+import { removeTempFile } from "../../../lib/replace-file.ts";
 import { stateDirMode, stateFileMode } from "../../storage/modes.ts";
 import { canonicalJsonV3 } from "../v3/canonical.ts";
 import { verifyLegacyV1HardFence } from "./fence.ts";
@@ -108,10 +109,10 @@ export async function writeLegacyV1Canary(input: {
       replacement_enabled: false,
     };
   } catch (error) {
-    await rm(partialPayload, { force: true });
-    await rm(partialManifest, { force: true });
-    await rm(payloadPath, { force: true });
-    await rm(manifestPath, { force: true });
+    removeTempFile(partialPayload);
+    removeTempFile(partialManifest);
+    removeTempFile(payloadPath);
+    removeTempFile(manifestPath);
     throw error;
   }
 }

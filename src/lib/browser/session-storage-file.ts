@@ -1,14 +1,7 @@
 import { randomUUID } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { removeTempFile } from "../replace-file.ts";
 import { createPrivateWindowsPath } from "../windows-private-file.ts";
 
 /**
@@ -64,7 +57,7 @@ export function writeSessionStorageOrigin(
     try {
       renameSync(temp, path);
     } catch (error) {
-      rmSync(temp, { force: true });
+      removeTempFile(temp);
       throw error;
     }
     return;

@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { removeTempFile } from "../../../lib/replace-file.ts";
 import { fsyncParentDirectory } from "../../storage/durable-record.ts";
 import { stateFileMode } from "../../storage/modes.ts";
 import { canonicalJsonV3, sha256V3 } from "./canonical.ts";
@@ -599,7 +600,7 @@ function publishExclusive(path: string, serialized: string): void {
     unlinkSync(temporary);
   } finally {
     if (fd !== undefined) closeSync(fd);
-    if (existsSync(temporary)) unlinkSync(temporary);
+    removeTempFile(temporary);
   }
 }
 

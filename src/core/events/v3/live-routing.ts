@@ -108,8 +108,14 @@ function refreshForThisRuntime(
  * packet is blocked; no mutating producer may fall back to an older ledger.
  * Manifest-first crashes are repaired from the immutable packet and every
  * other invalid state closes the writer gate.
+ *
+ * `rotate: false` leaves an oversized epoch for the next hook. A hook with only
+ * a few seconds must not start moving a large ledger.
  */
-export function resolveLiveEventLedgerRouteV3(coordRoot: string): LiveEventLedgerRouteV3 {
+export function resolveLiveEventLedgerRouteV3(
+  coordRoot: string,
+  options: { rotate?: boolean } = {},
+): LiveEventLedgerRouteV3 {
   // A half-replaced epoch is not a fault while another process is replacing it.
   let control = readSettledEventV3ControlStateV3(coordRoot, CUTOVER_WAIT_MS);
   if (control.state === "closed") return { state: "blocked", reason: "v3_not_initialized" };
@@ -136,7 +142,7 @@ export function resolveLiveEventLedgerRouteV3(coordRoot: string): LiveEventLedge
     // leaves the candidate serving and the next boundary retries.
     control = repairStrandedEventLedgerV3Candidate(coordRoot).control;
   }
-  if (control.state === "active" || control.state === "candidate") {
+  if (options.rotate !== false && (control.state === "active" || control.state === "candidate")) {
     // Bound the epoch every producer must re-validate: an oversized active
     // segment rotates into the archive here, on the shared route boundary.
     // Rotation failure never blocks recording; the current epoch stays live.
@@ -210,6 +216,8 @@ export function recordLiveHookSignalV3(input: {
   stop_remediation?: boolean;
   turn_ritual?: TurnRitualEvidenceV3;
   defer_drain?: boolean;
+  /** Stop once the signal is durable; `drainHookSessionIntakeV3` records it. */
+  queue_only?: boolean;
 }): RecordHookSignalV3Result | { state: "ignored" } {
   const signal = hookSignalV3(input.eventName);
   if (!signal) return { state: "ignored" };
@@ -249,6 +257,7 @@ export function recordLiveHookSignalV3(input: {
     stop_remediation: input.stop_remediation,
     turn_ritual: input.turn_ritual,
     ...(input.defer_drain ? { writerOptions: { deferDrain: true } } : {}),
+    ...(input.queue_only ? { intake: "queue_only" as const } : {}),
   });
 }
 

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { withTempDir } from "./replace-file.ts";
 
 // Node's mode and chmod cannot set a Windows DACL. The .NET Framework
 // constructors accept it at creation, so no file ever contains private bytes
@@ -94,11 +95,9 @@ export function createPrivateWindowsTree(path: string, children: string[]): void
   // Only the empty staging container can inherit a group owner on elevated Windows.
   // Create each real directory with an explicit owner before moving the tree into place.
   const stage = mkdtempSync(join(dirname(path), ".create-"));
-  try {
+  withTempDir(stage, () => {
     createPrivatePath(join(stage, "root"), undefined, { destination: resolve(path), children });
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
-  }
+  });
 }
 
 function createPrivatePath(

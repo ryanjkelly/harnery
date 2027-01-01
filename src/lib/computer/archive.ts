@@ -29,6 +29,7 @@ import {
 import type { posix } from "node:path";
 import { dirname } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { withTempDir, withTempFile } from "../replace-file.ts";
 import { extractZip, listZip, safeEntryPath, type ZipLimits } from "../zip/index.ts";
 import type { PinnedArtifact } from "./types.ts";
 
@@ -265,42 +266,41 @@ export async function installPinnedArchive(opts: InstallArchiveOptions): Promise
   const tag = `${process.pid}-${randomBytes(4).toString("hex")}`;
   const archive = p.join(parent, `.download-${tag}`);
   const stage = p.join(parent, `.stage-${tag}`);
-  try {
-    let names: string[];
-    let extract: () => void;
-    if (artifact.format === "tar.gz") {
-      const { entries, tar } = listTarGz(bytes);
-      names = entries.map((e) => entryName(e.name)).filter((n) => n && n !== ".");
-      extract = () => extractTar(tar, entries, stage);
-    } else {
-      writeFileSync(archive, bytes);
-      names = listZip(archive, { limits: ARCHIVE_LIMITS }).map((e) => entryName(e.name));
-      extract = () => extractZip(archive, stage, { limits: ARCHIVE_LIMITS });
-    }
-    if (artifact.topDir) {
-      const top = artifact.topDir;
-      const stray = names.find((n) => n !== top && !n.startsWith(`${top}/`));
-      if (stray) throw new Error(`Unexpected entry outside ${top}/ in archive: ${stray}`);
-    }
-    if (!names.includes(artifact.executableEntry))
-      throw new Error(`Archive lacks ${artifact.executableEntry}.`);
-    for (const required of artifact.requiredEntries ?? [])
-      if (!names.some((n) => n === required || n.startsWith(`${required}/`)))
-        throw new Error(`Archive lacks ${required}.`);
-    extract();
-    const extracted = artifact.topDir ? p.join(stage, artifact.topDir) : stage;
-    if (!statSync(extracted).isDirectory()) throw new Error(`Archive lacks ${artifact.topDir}/.`);
-    const marker: InstallMarker = {
-      version: artifact.version,
-      sha256: artifact.sha256,
-      installed_at: new Date((opts.now ?? Date.now)()).toISOString(),
-    };
-    writeFileSync(p.join(extracted, INSTALL_MARKER), `${JSON.stringify(marker, null, 2)}\n`);
-    if (existsSync(installDir)) rmSync(installDir, { recursive: true, force: true });
-    renameSync(extracted, installDir);
-  } finally {
-    rmSync(archive, { force: true });
-    rmSync(stage, { recursive: true, force: true });
-  }
+  withTempDir(stage, () =>
+    withTempFile(archive, () => {
+      let names: string[];
+      let extract: () => void;
+      if (artifact.format === "tar.gz") {
+        const { entries, tar } = listTarGz(bytes);
+        names = entries.map((e) => entryName(e.name)).filter((n) => n && n !== ".");
+        extract = () => extractTar(tar, entries, stage);
+      } else {
+        writeFileSync(archive, bytes);
+        names = listZip(archive, { limits: ARCHIVE_LIMITS }).map((e) => entryName(e.name));
+        extract = () => extractZip(archive, stage, { limits: ARCHIVE_LIMITS });
+      }
+      if (artifact.topDir) {
+        const top = artifact.topDir;
+        const stray = names.find((n) => n !== top && !n.startsWith(`${top}/`));
+        if (stray) throw new Error(`Unexpected entry outside ${top}/ in archive: ${stray}`);
+      }
+      if (!names.includes(artifact.executableEntry))
+        throw new Error(`Archive lacks ${artifact.executableEntry}.`);
+      for (const required of artifact.requiredEntries ?? [])
+        if (!names.some((n) => n === required || n.startsWith(`${required}/`)))
+          throw new Error(`Archive lacks ${required}.`);
+      extract();
+      const extracted = artifact.topDir ? p.join(stage, artifact.topDir) : stage;
+      if (!statSync(extracted).isDirectory()) throw new Error(`Archive lacks ${artifact.topDir}/.`);
+      const marker: InstallMarker = {
+        version: artifact.version,
+        sha256: artifact.sha256,
+        installed_at: new Date((opts.now ?? Date.now)()).toISOString(),
+      };
+      writeFileSync(p.join(extracted, INSTALL_MARKER), `${JSON.stringify(marker, null, 2)}\n`);
+      if (existsSync(installDir)) rmSync(installDir, { recursive: true, force: true });
+      renameSync(extracted, installDir);
+    }),
+  );
   return true;
 }

@@ -15,7 +15,14 @@ import {
   assertPlainRenameRefused,
   holdWindowsFile,
 } from "../../tests/helpers/windows-file-lock.ts";
-import { type ReplaceFileSeam, removeTempFile, replaceFile } from "./replace-file.ts";
+import {
+  type ReplaceFileSeam,
+  removeTempDir,
+  removeTempFile,
+  replaceFile,
+  withTempDir,
+  withTempFile,
+} from "./replace-file.ts";
 
 let dir: string;
 let temp: string;
@@ -151,4 +158,54 @@ describe("replaceFile", () => {
     },
     { timeout: 30_000 },
   );
+});
+
+describe("withTempFile", () => {
+  /** Removing a directory without `recursive` fails on every platform. */
+  function makeUnremovable(): void {
+    rmSync(temp);
+    mkdirSync(temp);
+  }
+
+  test("returns the save's result and removes the temp file", () => {
+    expect(withTempFile(temp, () => "saved")).toBe("saved");
+    expect(existsSync(temp)).toBe(false);
+    expect(withTempFile(temp, () => "already moved")).toBe("already moved");
+  });
+
+  test("removes the temp file of a failed save and throws its error", () => {
+    const failure = new Error("save failed");
+    expect(() =>
+      withTempFile(temp, () => {
+        throw failure;
+      }),
+    ).toThrow(failure);
+    expect(existsSync(temp)).toBe(false);
+  });
+
+  test("keeps the save error when the temp file cannot be removed", () => {
+    makeUnremovable();
+    expect(() =>
+      withTempFile(temp, () => {
+        throw new Error("save failed");
+      }),
+    ).toThrow("save failed");
+    expect(existsSync(temp)).toBe(true);
+  });
+
+  test("reports a temp file left behind by a successful save", () => {
+    makeUnremovable();
+    expect(() => withTempFile(temp, () => "saved")).toThrow();
+    expect(existsSync(temp)).toBe(true);
+  });
+
+  test("withTempDir and removeTempDir remove a staging directory with its files", () => {
+    for (const remove of [() => withTempDir(temp, () => undefined), () => removeTempDir(temp)]) {
+      rmSync(temp, { recursive: true, force: true });
+      mkdirSync(temp);
+      writeFileSync(join(temp, "part"), "content");
+      remove();
+      expect(existsSync(temp)).toBe(false);
+    }
+  });
 });

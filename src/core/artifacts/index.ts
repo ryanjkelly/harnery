@@ -26,6 +26,7 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { removeTempFile } from "../../lib/replace-file.ts";
 import { readLiveCoordinationRow } from "../agents/state/live-coordination-view.ts";
 import {
   artifactAutoCleanEnabled,
@@ -1733,7 +1734,7 @@ function atomicWriteManifest(path: string, manifest: ArtifactManifestV2, now = n
     });
     renameSync(tmp, target);
   } finally {
-    rmSync(tmp, { force: true });
+    removeTempFile(tmp);
   }
 }
 

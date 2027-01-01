@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { isHeldLockFailure, type LockDirSeam, realLockDirSeam } from "../../lib/held-lock.ts";
+import { removeTempFile } from "../../lib/replace-file.ts";
 import {
   AUTOUPDATE_FILES,
   type AutoUpdateConfig,
@@ -100,7 +101,7 @@ export function writeAutoUpdateState(coordRoot: string, state: AutoUpdateState):
   try {
     renameSync(tmp, target);
   } catch (err) {
-    rmSync(tmp, { force: true });
+    removeTempFile(tmp);
     throw err;
   }
 }

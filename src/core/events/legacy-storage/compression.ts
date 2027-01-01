@@ -5,6 +5,7 @@ import { chmod, lstat, rename, rm } from "node:fs/promises";
 import { basename } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
+import { removeTempFile } from "../../../lib/replace-file.ts";
 import { stateFileMode } from "../../storage/modes.ts";
 import { verifyLegacyV1HardFence } from "./fence.ts";
 import { inventoryLegacyV1Segments } from "./inventory.ts";
@@ -107,7 +108,7 @@ export async function compressSealedLegacyV1Segments(
       row.path = destination;
       row.filename = basename(destination);
     } catch (error) {
-      await rm(temporary, { force: true });
+      removeTempFile(temporary);
       throw error;
     }
   }

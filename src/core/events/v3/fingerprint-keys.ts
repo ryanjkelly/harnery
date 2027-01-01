@@ -9,12 +9,12 @@ import {
   readFileSync,
   renameSync,
   statSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { processMayBeAlive } from "../../../lib/process-alive.ts";
+import { removeTempFile } from "../../../lib/replace-file.ts";
 import { fsyncParentDirectory } from "../../storage/durable-record.ts";
 import { stateDirMode, stateFileMode, stateModeTooOpen } from "../../storage/modes.ts";
 import { acquireNoClobberLease } from "../../storage/no-clobber-lease.ts";
@@ -183,7 +183,7 @@ function publishKeyStore(path: string, store: FingerprintKeyStoreV3, replacing: 
     fsyncParentDirectory(path);
   } finally {
     if (fd !== undefined) closeSync(fd);
-    if (existsSync(temporary)) unlinkSync(temporary);
+    removeTempFile(temporary);
   }
 }
 

@@ -34,6 +34,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { readComputerConfig, resolveBinName, stripJsonComments } from "../../core/config.ts";
+import { withTempFile } from "../replace-file.ts";
 import { ADAPTER_SKILL_DIRS, CURSOR_RULE_FILE, cursorRuleContent } from "./apply.ts";
 import { regionBlock, shortHash } from "./splice.ts";
 import {
@@ -261,15 +262,13 @@ function takeLock(root: string): (() => void) | null {
 /** Replace the file only if it still holds what was checked. */
 function replaceUnchanged(path: string, before: string, after: string): boolean {
   const tmp = `${path}.harnery-${process.pid}.tmp`;
-  try {
+  return withTempFile(tmp, () => {
     writeFileSync(tmp, after, { flag: "wx" });
     chmodSync(tmp, statSync(path).mode & 0o777);
     if (readRegular(path) !== before) return false;
     renameSync(tmp, path);
     return true;
-  } finally {
-    rmSync(tmp, { force: true });
-  }
+  });
 }
 
 /**

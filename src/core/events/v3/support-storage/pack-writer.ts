@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { constants, createReadStream, createWriteStream } from "node:fs";
-import { chmod, lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, realpath, rename } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
+import { removeTempFile } from "../../../../lib/replace-file.ts";
 import { stateDirMode, stateFileMode } from "../../../storage/modes.ts";
 import { canonicalJsonV3 } from "../canonical.ts";
 import {
@@ -155,10 +156,10 @@ export async function writeEventV3SupportPack(
     await rename(manifestPartial, manifestPath);
     return { manifest, manifest_path: manifestPath, payload_path: payloadPath };
   } catch (error) {
-    await rm(payloadPartial, { force: true });
-    await rm(manifestPartial, { force: true });
-    await rm(payloadPath, { force: true });
-    await rm(manifestPath, { force: true });
+    removeTempFile(payloadPartial);
+    removeTempFile(manifestPartial);
+    removeTempFile(payloadPath);
+    removeTempFile(manifestPath);
     throw error;
   }
 }

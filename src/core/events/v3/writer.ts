@@ -21,6 +21,7 @@ import {
 import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { processMayBeAlive } from "../../../lib/process-alive.ts";
+import { removeTempFile } from "../../../lib/replace-file.ts";
 import { fsyncParentDirectory } from "../../storage/durable-record.ts";
 import { stateDirMode, stateFileMode, stateModeTooOpen } from "../../storage/modes.ts";
 import { acquireNoClobberLease, type NoClobberLease } from "../../storage/no-clobber-lease.ts";
@@ -943,7 +944,7 @@ function writeReadyRecord(
     fsyncParentDirectory(readyPath);
   } finally {
     if (fd !== undefined) closeSync(fd);
-    if (existsSync(temporary)) unlinkSync(temporary);
+    removeTempFile(temporary);
   }
 }
 

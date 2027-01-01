@@ -47,6 +47,40 @@ export function removeTempFile(temp: string): void {
   }
 }
 
+/** `removeTempFile` for a staging directory. */
+export function removeTempDir(temp: string): void {
+  try {
+    rmSync(temp, { recursive: true, force: true });
+  } catch {
+    // The caller is already reporting the error that matters.
+  }
+}
+
+/** Run a save that can succeed with `temp` still on disk, then remove it. A
+ * failed save keeps its own error. After a successful one a failed removal is
+ * thrown, because nothing else would report the leftover copy. */
+export function withTempFile<T>(temp: string, save: () => T): T {
+  return withTemp(temp, save, false);
+}
+
+/** `withTempFile` for a staging directory. */
+export function withTempDir<T>(temp: string, save: () => T): T {
+  return withTemp(temp, save, true);
+}
+
+function withTemp<T>(temp: string, save: () => T, recursive: boolean): T {
+  let result: T;
+  try {
+    result = save();
+  } catch (error) {
+    if (recursive) removeTempDir(temp);
+    else removeTempFile(temp);
+    throw error;
+  }
+  rmSync(temp, { recursive, force: true });
+  return result;
+}
+
 /** Move `temp` over `path`. When that fails for good, `temp` is removed and
  * the rename error is thrown. */
 export function replaceFile(

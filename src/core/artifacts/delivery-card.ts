@@ -7,7 +7,6 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -17,6 +16,7 @@ import {
   localFileViewerUrl,
 } from "../../lib/local-file-url.ts";
 import { readPresence } from "../../lib/presence.ts";
+import { removeTempFile } from "../../lib/replace-file.ts";
 import {
   isHtmlPath,
   type LocalFileUrl,
@@ -102,7 +102,7 @@ export function writeArtifactDeliveryManifest(
     });
     renameSync(tmp, target);
   } finally {
-    rmSync(tmp, { force: true });
+    removeTempFile(tmp);
   }
   return manifest;
 }

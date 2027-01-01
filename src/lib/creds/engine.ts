@@ -11,15 +11,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import {
-  existsSync,
-  lstatSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { parseEnv } from "node:util";
@@ -27,6 +19,7 @@ import { JSON_SCHEMA, load as loadYaml } from "js-yaml";
 import type { LocalCredentials } from "../op/local-credentials.ts";
 import { runProcess } from "../op/process.ts";
 import type { OpTarget } from "../op/types.ts";
+import { removeTempFile } from "../replace-file.ts";
 import {
   groupByItem,
   healBackoffHours,
@@ -350,7 +343,7 @@ export function createCredsEngine(config: CredsHostConfig, deps: CredsEngineDeps
       } catch {
         // Leave whatever is there; the failure is reported either way.
       } finally {
-        rmSync(temporary, { force: true });
+        removeTempFile(temporary);
       }
     }
     const output = `${r.stderr}\n${r.stdout}`;

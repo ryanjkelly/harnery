@@ -20,7 +20,11 @@ import {
   resolveLiveEventLedgerRouteV3,
 } from "./live-routing.ts";
 import { recordCommandSignalV3 } from "./producers/command-recorder.ts";
-import { readHookProducerStateV3, recordHookSignalV3 } from "./producers/recorder.ts";
+import {
+  drainHookSessionIntakeV3,
+  readHookProducerStateV3,
+  recordHookSignalV3,
+} from "./producers/recorder.ts";
 import { readLedgerV3 } from "./reader.ts";
 import { drainReadyEventsV3, eventV3Paths, writeEventV3 } from "./writer.ts";
 
@@ -174,6 +178,44 @@ describe("event ledger V3 size rotation", () => {
     process.env.HARNERY_EVENT_V3_ROTATE_ACTIVE_BYTES = "0";
     expect(resolveLiveEventLedgerRouteV3(root).state).toBe("v3");
     expect(archives(root)).toHaveLength(1);
+  });
+
+  test("a hook can skip rotation, and its queued end survives the rotation that follows", () => {
+    const root = activeRoot();
+    const genesis = liveGenesisIdV3(root);
+    const signal = (eventName: string, queueOnly = false) => {
+      const route = resolveLiveEventLedgerRouteV3(root, { rotate: false });
+      if (route.state !== "v3") throw new Error("expected a V3 route");
+      return recordLiveHookSignalV3({
+        coordRoot: root,
+        route,
+        eventName,
+        payload: { session_id: "queued-end", raw: {} },
+        adapter: "codex",
+        instanceId: "queued-end",
+        ...(queueOnly ? { queue_only: true } : {}),
+      });
+    };
+    expect(signal("session-start").state).toBe("recorded");
+    process.env.HARNERY_EVENT_V3_ROTATE_ACTIVE_BYTES = "1";
+    const queued = signal("session-end", true);
+    expect(liveGenesisIdV3(root)).toBe(genesis!);
+    if (queued.state !== "spooled" || !queued.session_hash) throw new Error("not queued");
+
+    expect(resolveLiveEventLedgerRouteV3(root).state).toBe("v3");
+    expect(liveGenesisIdV3(root)).not.toBe(genesis);
+    expect(
+      drainHookSessionIntakeV3({
+        coordRoot: root,
+        adapter: "codex",
+        session_hash: queued.session_hash,
+      }),
+    ).toBe(true);
+    const ledger = readLedgerV3(root);
+    expect(ledger).toMatchObject({ complete: true, diagnostics: [] });
+    expect(ledger.events.filter(({ event }) => event.event_type === "session.ended")).toHaveLength(
+      1,
+    );
   });
 
   test("a stop after rotation ends only the reanchored child", () => {

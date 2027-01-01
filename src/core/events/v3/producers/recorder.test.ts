@@ -59,6 +59,7 @@ import { readToolFailureDetailsV3 } from "../tool-failure-details.ts";
 import { eventV3Paths, writeEventV3 } from "../writer.ts";
 import {
   drainHookIntakeSpoolV3,
+  drainHookSessionIntakeV3,
   listHookProducerStateRecordsV3,
   publishHookProducerStateForTestV3,
   readHookProducerStateV3,
@@ -4809,6 +4810,40 @@ describe("event ledger V3 hook intake spool", () => {
     const directory = join(root, LEDGER_ROOT, "diagnostics");
     return existsSync(directory) ? readdirSync(directory) : [];
   }
+
+  test("queue_only stops at the durable queue, and the session drain records it", () => {
+    const root = candidateRoot();
+    const nativeSession = "queue-only-session";
+    recordHookSignalV3(baseInput(root, "session-start", parsed({ session_id: nativeSession })));
+    const ended = () =>
+      readLedgerV3(root).events.filter(({ event }) => event.event_type === "session.ended");
+
+    const before = Date.now();
+    const queued = recordHookSignalV3({
+      ...baseInput(root, "session-end", parsed({ session_id: nativeSession })),
+      observed_at: undefined,
+      intake: "queue_only",
+    });
+    const after = Date.now();
+    if (queued.state !== "spooled" || !queued.session_hash) throw new Error("not queued");
+    expect(intakeEntryCount(root)).toBe(1);
+    expect(ended()).toHaveLength(0);
+
+    Bun.sleepSync(20);
+    expect(
+      drainHookSessionIntakeV3({
+        coordRoot: root,
+        adapter: "claude-code",
+        session_hash: queued.session_hash,
+      }),
+    ).toBe(true);
+    expect(intakeEntryCount(root)).toBe(0);
+    expect(ended()).toHaveLength(1);
+    // The time the session ended, not the time the worker got to it.
+    const observedAt = Date.parse(ended()[0]!.event.time.observed_at);
+    expect(observedAt).toBeGreaterThanOrEqual(before);
+    expect(observedAt).toBeLessThanOrEqual(after);
+  });
 
   test("a lease-contended signal spools durably and the next signal drains it in order", () => {
     const root = candidateRoot();

@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { dirname, resolve } from "node:path";
+import { withTempFile } from "../replace-file.ts";
 import type {
   BrowserSessionInspection,
   BrowserSessionLocator,
@@ -588,25 +589,25 @@ async function dispatchAction(
 
 function publishDescriptor(path: string, descriptor: BrowserSessionDescriptor): void {
   const temporary = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  try {
-    writeFileSync(temporary, `${JSON.stringify(descriptor)}\n`, {
-      encoding: "utf8",
-      flag: "wx",
-      mode: 0o600,
-    });
-    chmodSync(temporary, 0o600);
-    linkSync(temporary, path);
-  } catch (error) {
-    if (existsSync(path)) {
-      throw new BrowserSessionError(
-        "descriptor_exists",
-        `Control descriptor already exists at ${path}. Inspect or remove the stale file first.`,
-      );
+  withTempFile(temporary, () => {
+    try {
+      writeFileSync(temporary, `${JSON.stringify(descriptor)}\n`, {
+        encoding: "utf8",
+        flag: "wx",
+        mode: 0o600,
+      });
+      chmodSync(temporary, 0o600);
+      linkSync(temporary, path);
+    } catch (error) {
+      if (existsSync(path)) {
+        throw new BrowserSessionError(
+          "descriptor_exists",
+          `Control descriptor already exists at ${path}. Inspect or remove the stale file first.`,
+        );
+      }
+      throw error;
     }
-    throw error;
-  } finally {
-    unlinkIfExists(temporary);
-  }
+  });
 }
 
 function assertPrivateParent(path: string, platform: NodeJS.Platform): void {

@@ -16,7 +16,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { strFromU8, type Zippable, zipSync } from "fflate";
-import { replaceFile } from "../replace-file.ts";
+import { removeTempFile, replaceFile } from "../replace-file.ts";
 
 export interface ZipLimits {
   archiveBytes: number;
@@ -357,7 +357,7 @@ function writeAtomic(path: string, bytes: Uint8Array, overwrite: boolean, anchor
     }
   } finally {
     if (fd !== undefined) closeSync(fd);
-    if (statIfPresent(temp)) unlinkSync(temp);
+    removeTempFile(temp);
   }
 }
 

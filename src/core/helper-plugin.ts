@@ -30,6 +30,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { removeTempDir, removeTempFile } from "../lib/replace-file.ts";
 import { helperUsageDir } from "./helper-usage.ts";
 import { addPathListEntry, removePathListEntry } from "./settings-text-edit.ts";
 import { PERSONAL_FILE_MODE } from "./storage/modes.ts";
@@ -275,7 +276,7 @@ function writeAtomic(file: string, text: string, fixedMode?: number): void {
     chmodSync(temp, mode);
     renameSync(temp, file);
   } catch (err) {
-    rmSync(temp, { force: true });
+    removeTempFile(temp);
     throw err;
   }
 }
@@ -389,7 +390,7 @@ function copyPlugin(sourceDir: string, targetDir: string, stamp: string): void {
     mkdirSync(dirname(targetDir), { recursive: true });
     renameSync(staging, targetDir);
   } catch (err) {
-    rmSync(staging, { recursive: true, force: true });
+    removeTempDir(staging);
     throw err;
   }
 }

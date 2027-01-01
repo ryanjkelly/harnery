@@ -9,10 +9,10 @@ import {
   openSync,
   readFileSync,
   statSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
+import { withTempFile } from "../../lib/replace-file.ts";
 import { stateDirMode, stateFileMode } from "./modes.ts";
 
 const JSON_LIMIT = 512 * 1024;
@@ -36,28 +36,29 @@ export function writeImmutableJson(path: string, value: unknown): boolean {
   }
   mkdirSync(dirname(path), { recursive: true, mode: stateDirMode() });
   const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
-  let fd: number | undefined;
-  try {
-    fd = openSync(temporary, "wx", stateFileMode());
-    writeFileSync(fd, body, "utf8");
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
+  return withTempFile(temporary, () => {
+    let fd: number | undefined;
     try {
-      linkSync(temporary, path);
-      chmodSync(path, stateFileMode());
-      fsyncParentDirectory(path);
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const existing = readFileSync(path, "utf8");
-      if (existing !== body) throw new Error(`immutable record already exists at ${path}`);
-      return false;
+      fd = openSync(temporary, "wx", stateFileMode());
+      writeFileSync(fd, body, "utf8");
+      fsyncSync(fd);
+      closeSync(fd);
+      fd = undefined;
+      try {
+        linkSync(temporary, path);
+        chmodSync(path, stateFileMode());
+        fsyncParentDirectory(path);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        const existing = readFileSync(path, "utf8");
+        if (existing !== body) throw new Error(`immutable record already exists at ${path}`);
+        return false;
+      }
+    } finally {
+      if (fd !== undefined) closeSync(fd);
     }
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-    if (existsSync(temporary)) unlinkSync(temporary);
-  }
+  });
 }
 
 export function fsyncParentDirectory(path: string): void {

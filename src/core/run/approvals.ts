@@ -7,10 +7,10 @@ import {
   readdirSync,
   readFileSync,
   statSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { withTempFile } from "../../lib/replace-file.ts";
 import type { PolicyEvaluation, PolicyRequestSummary, PolicyVerdict } from "../policy/index.ts";
 import { stateDirMode, stateFileMode } from "../storage/modes.ts";
 import { appendWorkflowTranscriptEvent } from "./transcript.ts";
@@ -252,7 +252,7 @@ function writeExclusiveJson(path: string, value: unknown): boolean {
   }
   mkdirSync(dirname(path), { recursive: true, mode: stateDirMode() });
   const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
-  try {
+  return withTempFile(temporary, () => {
     writeFileSync(temporary, body, { encoding: "utf8", flag: "wx", mode: stateFileMode() });
     try {
       linkSync(temporary, path);
@@ -262,9 +262,7 @@ function writeExclusiveJson(path: string, value: unknown): boolean {
     }
     chmodSync(path, stateFileMode());
     return true;
-  } finally {
-    if (existsSync(temporary)) unlinkSync(temporary);
-  }
+  });
 }
 
 function readJsonRecord<T>(path: string): T {

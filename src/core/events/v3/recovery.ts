@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { removeTempFile } from "../../../lib/replace-file.ts";
 import { fsyncParentDirectory } from "../../storage/durable-record.ts";
 import { stateDirMode, stateFileMode } from "../../storage/modes.ts";
 import { eventV3ArchivesRoot } from "./archive-retention.ts";
@@ -274,6 +275,6 @@ function publishExclusive(path: string, serialized: string): void {
     unlinkSync(temporary);
   } finally {
     if (fd !== undefined) closeSync(fd);
-    if (existsSync(temporary)) unlinkSync(temporary);
+    removeTempFile(temporary);
   }
 }

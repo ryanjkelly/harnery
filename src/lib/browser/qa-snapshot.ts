@@ -26,6 +26,7 @@ import {
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { isHeldLockError } from "../held-lock.js";
+import { removeTempDir, removeTempFile } from "../replace-file.ts";
 import {
   PAGE_REVIEW_DECISIONS_SCHEMA,
   type PageReviewDecisionSlot,
@@ -232,7 +233,7 @@ export function saveReviewDecisions(
       writeFileSync(temp, `${JSON.stringify(slot)}\n`);
       renameSync(temp, path);
     } finally {
-      rmSync(temp, { force: true });
+      removeTempFile(temp);
     }
   });
 }
@@ -318,7 +319,7 @@ export function saveQaSnapshot(
         ...(content.tileEvidence ? { tileEvidence: content.tileEvidence } : {}),
       };
     } finally {
-      rmSync(staging, { recursive: true, force: true });
+      removeTempDir(staging);
     }
   });
 }

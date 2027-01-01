@@ -14,6 +14,7 @@ import {
 import { dirname, join } from "node:path";
 import { isHeldFileLockFailure, type LockFileSeam } from "../../lib/held-lock.ts";
 import { processAlive } from "../../lib/process-alive.ts";
+import { removeTempFile } from "../../lib/replace-file.ts";
 import { stateFileMode } from "../storage/modes.ts";
 import type { RunQualitySnapshot } from "./types.ts";
 
@@ -152,7 +153,7 @@ export function writeAtomicJson(
     if (beforeRename && !beforeRename()) throw new Error("run_quality_lock_stolen");
     renameSync(temporary, path);
   } finally {
-    if (existsSync(temporary)) unlinkSync(temporary);
+    removeTempFile(temporary);
   }
 }
 

@@ -10,13 +10,13 @@ import {
   readFileSync,
   readSync,
   renameSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { type DesktopAccount, type DesktopSessionEntry, listAccounts } from "./claude-desktop.ts";
+import { removeTempFile } from "./replace-file.ts";
 
 /**
  * Cross-machine Claude desktop session sharing through a synced folder.
@@ -406,7 +406,7 @@ function atomicCopy(from: string, to: string): void {
     copyFileSync(from, tmp);
     renameSync(tmp, to);
   } catch (err) {
-    rmSync(tmp, { force: true });
+    removeTempFile(tmp);
     throw err;
   }
 }

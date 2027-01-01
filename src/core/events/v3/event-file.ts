@@ -11,7 +11,6 @@ import {
   openSync,
   readFileSync,
   renameSync,
-  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -19,6 +18,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import { processMayBeAlive } from "../../../lib/process-alive.ts";
+import { removeTempFile } from "../../../lib/replace-file.ts";
 import { fsyncParentDirectory } from "../../storage/durable-record.ts";
 import { stateFileMode } from "../../storage/modes.ts";
 import { acquireNoClobberLease } from "../../storage/no-clobber-lease.ts";
@@ -68,7 +68,7 @@ export function publishEventFileV3(
     renameSync(temporary, target);
     fsyncParentDirectory(target);
   } finally {
-    rmSync(temporary, { force: true });
+    removeTempFile(temporary);
   }
 }
 
