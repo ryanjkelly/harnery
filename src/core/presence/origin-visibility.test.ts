@@ -90,7 +90,9 @@ beforeEach(() => {
       const url = new URL(request.url);
       if (url.pathname.startsWith("/v1/room/")) {
         rooms++;
-        return self.upgrade(request, { data: undefined }) ? undefined : new Response("", { status: 400 });
+        return self.upgrade(request, { data: undefined })
+          ? undefined
+          : new Response("", { status: 400 });
       }
       if (url.searchParams.get("service") === "git-receive-pack" || request.method === "POST") {
         writes.push(url.pathname);
