@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BroadcastAgent, BroadcastFrame } from "../../../src/core/presence/broadcast";
+import { selectRoster } from "../../components/codec/CodecRoster";
 import { broadcastScene } from "./broadcast-scene";
 import { Director } from "./director";
 import { deriveCodecEffects } from "./effects/derive";
@@ -86,6 +87,62 @@ describe("standalone broadcast scene", () => {
     });
     expect(theaterCaptions(idle!)).toEqual({ primary: "No task description" });
     expect(working!.identity.task).toBeUndefined();
+  });
+
+  test("shows a helper without a caption under its nearest captioned lead", () => {
+    const helper: BroadcastAgent = { ...child, title: undefined };
+    const middle: BroadcastAgent = { ...helper, id: "f".repeat(24), name: "Carmen", actions: [] };
+    const last = (...agents: BroadcastAgent[]) => scene(now, { agents }).panels.at(-1)!;
+    const primary = (...agents: BroadcastAgent[]) => theaterCaptions(last(...agents)).primary;
+    const borrowed = "Helping Anna: Prepare the report";
+
+    expect(theaterCaptions(last(lead, helper))).toEqual({
+      primary: borrowed,
+      detail: "Running tests",
+    });
+    expect(last(lead, helper).identity.task).toBeUndefined();
+    expect(primary(lead, child)).toBe(child.title);
+    expect(last(lead, child).broadcastInheritedTask).toBeUndefined();
+
+    const grandchild = { ...helper, parent: middle.id };
+    expect(primary(lead, middle, grandchild)).toBe(borrowed);
+    expect(primary(lead, { ...middle, title: "Draft the charts" }, grandchild)).toBe(
+      "Helping Carmen: Draft the charts",
+    );
+
+    const none = "No task description";
+    expect(primary({ ...middle, parent: helper.id }, grandchild)).toBe(none);
+    expect(primary({ ...helper, parent: helper.id })).toBe(none);
+    expect(primary(helper)).toBe(none);
+    expect(primary({ ...lead, title: undefined }, helper)).toBe(none);
+  });
+
+  test("finds a borrowed caption through search without matching across machines", () => {
+    const helper: BroadcastAgent = { ...child, title: undefined };
+    const laptop = { ...lead, name: "Carmen", title: "Sort the photos" };
+    const { panels } = broadcastScene(
+      {
+        now,
+        frames: [
+          { ...frame, agents: [lead, helper] },
+          { ...frame, machine: "laptop", agents: [laptop, helper] },
+          { ...frame, machine: "tablet", agents: [helper] },
+        ],
+      },
+      packs,
+    );
+    expect(
+      panels
+        .filter((p) => p.identity.display_name === "Bob")
+        .map((p) => theaterCaptions(p).primary),
+    ).toEqual([
+      "Helping Anna: Prepare the report",
+      "Helping Carmen: Sort the photos",
+      "No task description",
+    ]);
+    expect(selectRoster(panels, "All", "helping photos").visible.map((p) => p.machine)).toEqual([
+      "laptop",
+    ]);
   });
 
   test("keeps each machine’s parent and child together even when publishers reuse IDs", () => {

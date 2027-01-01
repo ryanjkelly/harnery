@@ -470,6 +470,9 @@ export interface CodecPanelScene {
   broadcastAside?: string;
   /** The publisher sent no caption for this agent, so the card must say so. */
   broadcastUncaptioned?: boolean;
+  /** The nearest captioned lead's text, for a helper without its own. The agent
+   * did not declare it, so it stays out of `identity.task`. */
+  broadcastInheritedTask?: string;
   /** Local-only bounded interpretation of this generation's current evidence. */
   semantic?: CodecSemanticChannel;
   /** Present only on panels read from another machine's presence relay. */

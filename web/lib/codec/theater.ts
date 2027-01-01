@@ -44,6 +44,7 @@ export function theaterCaptions(
 ): { primary?: string; detail?: string } {
   const task =
     panel.identity.task?.value.trim() ||
+    panel.broadcastInheritedTask ||
     (panel.broadcastUncaptioned ? "No task description" : undefined);
   if (
     panel.presence.value !== "online" ||

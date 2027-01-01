@@ -1146,7 +1146,9 @@ function MobileCodecPanel({
         <div className={styles.mobileCardSnapshot}>
           <p className={styles.mobileTaskLabel}>Current assignment</p>
           <p className={styles.mobileTask}>
-            {panel.identity.task?.value ?? "No task has been declared"}
+            {panel.identity.task?.value ??
+              panel.broadcastInheritedTask ??
+              "No task has been declared"}
           </p>
           <CodecRuntimeStrip panel={panel} />
         </div>
@@ -1880,7 +1882,7 @@ const CodecPanel = memo(function CodecPanel({
                         </p>
                       </div>
                     ) : (
-                      "No task has been declared for this agent."
+                      (panel.broadcastInheritedTask ?? "No task has been declared for this agent.")
                     )
                   }
                 >
@@ -1888,7 +1890,9 @@ const CodecPanel = memo(function CodecPanel({
                     data-codec-task
                     className="break-words text-pretty text-xs text-muted-foreground"
                   >
-                    {panel.identity.task?.value ?? "no declared task"}
+                    {panel.identity.task?.value ??
+                      panel.broadcastInheritedTask ??
+                      "no declared task"}
                   </p>
                 </Tooltip>
               </div>

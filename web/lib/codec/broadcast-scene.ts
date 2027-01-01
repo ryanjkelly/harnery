@@ -87,6 +87,18 @@ function projection<T>(value: T, at: number): Presented<T> {
   return { value, observed_at: iso(at), provenance: "projection", confidence: "medium" };
 }
 
+/** Nobody asks a helper for a caption. Borrow the nearest lead's and name it. */
+function inheritedTask(agent: BroadcastAgent, frame: BroadcastFrame): string | undefined {
+  const seen = new Set([agent.id]);
+  let id = agent.parent;
+  while (id && !seen.has(id)) {
+    seen.add(id);
+    const lead = frame.agents.find((a) => a.id === id);
+    if (lead?.title) return `Helping ${lead.name}: ${lead.title}`;
+    id = lead?.parent;
+  }
+}
+
 function panelFor(
   agent: BroadcastAgent,
   frame: BroadcastFrame,
@@ -139,6 +151,7 @@ function panelFor(
     },
     iso(now),
   );
+  const inherited = agent.title ? undefined : inheritedTask(agent, frame);
   const panel: CodecPanelScene = {
     instance_id: scoped(frame, agent.id),
     machine: frame.machine,
@@ -175,7 +188,8 @@ function panelFor(
       outcome: a.outcome,
     })),
     character: character(agent, packs),
-    ...(!agent.title && { broadcastUncaptioned: true }),
+    ...(inherited && { broadcastInheritedTask: inherited }),
+    ...(!agent.title && !inherited && { broadcastUncaptioned: true }),
     updated_at: observed,
   };
   if (agent.context !== undefined) {

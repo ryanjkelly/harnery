@@ -54,7 +54,7 @@ export function selectRoster(panels: CodecPanelScene[], filter: RosterFilter, qu
         const runtime = panel.runtime?.value;
         const haystack = [
           panel.identity.display_name,
-          panel.identity.task?.value,
+          panel.identity.task?.value ?? panel.broadcastInheritedTask,
           panel.machine ?? "local",
           runtime?.harness,
           runtime?.model,
@@ -315,7 +315,7 @@ export function SessionInspector({
             <X aria-hidden />
           </button>
         </header>
-        <p>{panel.identity.task?.value ?? "No task declared"}</p>
+        <p>{panel.identity.task?.value ?? panel.broadcastInheritedTask ?? "No task declared"}</p>
         <small>
           Updated {stamp(panel.updated_at)}
           {panel.lifecycle.value === "blocked" &&

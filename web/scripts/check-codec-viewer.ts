@@ -126,15 +126,30 @@ try {
   const laptop = snapshot(false).frames[0]!;
   laptop.machine = "laptop";
   laptop.agents[0]!.name = "Carmen";
+  // The longest caption an agent can share, borrowed by a helper with none.
+  laptop.agents[0]!.title =
+    "Compare every draft of the long report with its sources and mark the passages that need a review";
+  laptop.agents.push({
+    ...state.frames[0]!.agents[1]!,
+    name: "Diego",
+    title: undefined,
+  });
   state.frames.push(laptop);
   const prior = connected;
   disconnect();
   await page.waitForFunction(
-    () => document.querySelectorAll("[data-codec-portrait-surface]").length === 3,
+    () => document.querySelectorAll("[data-codec-portrait-surface]").length === 4,
   );
   assert(connected > prior);
   assert.equal(await page.locator("[data-codec-director-shot]").count(), 0);
+  const borrowed = page.getByText("Helping Carmen: Compare every draft");
+  assert.equal(await borrowed.count(), 1);
+  assert(await borrowed.evaluate((e) => e.scrollWidth <= e.clientWidth));
+  assert.equal(await page.locator('[data-codec-caption="detail"]').count(), 2);
   if (screenshot) await page.screenshot({ path: screenshot });
+  await page.locator("[data-codec-theater-toggle]").click();
+  await page.locator('[data-theater="false"]').waitFor();
+  assert.equal(await borrowed.count(), 1);
   authorized = false;
   disconnect();
   await page.getByRole("button", { name: "Check access" }).waitFor({ timeout: 14_000 });
