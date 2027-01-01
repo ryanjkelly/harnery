@@ -2,6 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import {
+  openCodePluginSource,
+  renderOpenCodePluginEntry,
+} from "../../src/core/hooks/adapter/opencode-plugin.ts";
 import { removeDir } from "../../tests/helpers/remove-dir.ts";
 import {
   agentHookArgv,
@@ -9,18 +13,25 @@ import {
   type Bridge,
   type BridgeResult,
   closedTurn,
+  contextLimits,
   createHarneryOpenCodePlugin,
   HarneryDeny,
   type HookPayload,
   harneryToolName,
   interpretHookStdout,
+  latestCompaction,
   loadHarneryOpenCodeConfig,
   OPENCODE_SESSION_ENV,
   type OpenCodeBusEvent,
   type OpenCodePluginContext,
+  pluginSourceHash,
   prependShellPath,
+  STATUS_BOX_PILOT_ENV,
   shellPathDirs,
+  stepTokens,
   toolResultText,
+  turnUsage,
+  usedTokens,
 } from "../src/index.ts";
 
 const CWD = "/repo";
@@ -201,6 +212,77 @@ describe("pure translation helpers", () => {
     expect(append(undefined).ok).toBe(false);
   });
 
+  test("counts a step's context the way OpenCode displays it", () => {
+    const tokens = stepTokens({
+      input: 10,
+      output: 3,
+      reasoning: 2,
+      cache: { read: 40, write: 5 },
+    });
+    expect(tokens && usedTokens(tokens)).toBe(60);
+    expect(stepTokens({ output: 3 })).toBeUndefined();
+    expect(stepTokens({ input: Number.NaN, output: 1 })).toBeUndefined();
+    expect(stepTokens(undefined)).toBeUndefined();
+    expect(turnUsage([{ at: 1, tokens: tokens!, cost: 0 }])).toEqual({
+      usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 40, cache_write_tokens: 5 },
+    });
+    expect(turnUsage([])).toEqual({});
+  });
+
+  test("keeps only the context limits the catalog states", () => {
+    const rows = [
+      { providerID: "p", id: "known", limit: { context: 1000 } },
+      { providerID: "p", id: "zero", limit: { context: 0 } },
+      { providerID: "p", id: "none" },
+      null,
+    ];
+    expect([...contextLimits(rows)]).toEqual([["p/known", 1000]]);
+    expect([...contextLimits({ location: {}, data: rows })]).toEqual([["p/known", 1000]]);
+    expect(contextLimits("nonsense").size).toBe(0);
+  });
+
+  test("finds the newest compaction and whether the model has answered since", () => {
+    const rows = [
+      { id: "msg_c1", type: "compaction", status: "completed", reason: "manual" },
+      assistant(2, text("a")),
+      { id: "msg_c2", type: "compaction", status: "running", reason: "auto" },
+    ];
+    expect(latestCompaction(rows)).toMatchObject({ id: "msg_c2", status: "running" });
+    expect(latestCompaction(rows.slice(0, 2))).toEqual({
+      id: "msg_c1",
+      trigger: "manual",
+      status: "completed",
+      answered: true,
+    });
+    expect(latestCompaction([user("u", 1)])).toBeUndefined();
+  });
+
+  test("hashes the source the way init stamps it, with or without the header", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harnery-oc-hash-"));
+    try {
+      expect(pluginSourceHash(dir)).toBeUndefined();
+      writeFileSync(join(dir, "index.ts"), renderOpenCodePluginEntry("harn"));
+      const installed = pluginSourceHash(dir);
+      expect(installed).toBe(
+        /v=([0-9a-f]{8})/.exec(renderOpenCodePluginEntry("harn"))![1] as string,
+      );
+      writeFileSync(join(dir, "index.ts"), openCodePluginSource());
+      expect(pluginSourceHash(dir)).toBe(installed);
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  test("the status-box pilot is off unless its variable is set to 1", () => {
+    expect(loadHarneryOpenCodeConfig("/x", {}).statusBoxPilot).toBe(false);
+    expect(loadHarneryOpenCodeConfig("/x", { [STATUS_BOX_PILOT_ENV]: "0" }).statusBoxPilot).toBe(
+      false,
+    );
+    expect(loadHarneryOpenCodeConfig("/x", { [STATUS_BOX_PILOT_ENV]: "1" }).statusBoxPilot).toBe(
+      true,
+    );
+  });
+
   test("loads harnery.json beside the plugin and derives the project root", () => {
     const root = mkdtempSync(join(tmpdir(), "harnery-oc-plugin-"));
     try {
@@ -294,7 +376,6 @@ describe("Harnery OpenCode plugin", () => {
         hook_event_name: "PreToolUse",
         session_id: "ses_1",
         cwd: CWD,
-        turn_id: "msg_1",
         tool_name: "Shell",
         tool_input: { command: "git status" },
         tool_use_id: "call_1",
@@ -377,7 +458,8 @@ describe("Harnery OpenCode plugin", () => {
       await h.fire("session:context", request);
       return tags(request.system);
     };
-    const tags = (value: unknown) => JSON.stringify(value).match(/<(pre|post):[^>]+>/g) ?? [];
+    const tags = (value: unknown): string[] =>
+      JSON.stringify(value).match(/<(pre|post):[^>]+>/g) ?? [];
 
     test("overlapping calls each keep their own", async () => {
       const h = await named();
@@ -416,17 +498,45 @@ describe("Harnery OpenCode plugin", () => {
       expect(h.logs.map((l) => l.event)).toContain("tool_list_failure");
     });
 
-    test("two parallel scripts deliver each inner notice once", async () => {
+    test("with two scripts running, an inner notice goes to the next model call once", async () => {
       const h = await named();
       await Promise.all([start(h, script("s1")), start(h, script("s2"))]);
-      await start(h, inner("i1"));
-      await finish(h, inner("i1"));
-      await start(h, inner("i2"));
-      const first = await finish(h, script("s1"));
+      await Promise.all([start(h, inner("i1")), start(h, inner("i2"))]);
       await finish(h, inner("i2"));
-      const second = await finish(h, script("s2"));
-      expect(first).toEqual(["<pre:s1>", "<pre:i1>", "<post:i1>", "<pre:i2>", "<post:s1>"]);
-      expect(second).toEqual(["<pre:s2>", "<post:i2>", "<post:s2>"]);
+      await finish(h, inner("i1"));
+      // The scripts end in the other order, and neither claims a call.
+      expect(await finish(h, script("s2"))).toEqual(["<pre:s2>", "<post:s2>"]);
+      expect(await finish(h, script("s1"))).toEqual(["<pre:s1>", "<post:s1>"]);
+      const request = { sessionID: "ses_1", system: [] as Array<{ text: string }> };
+      await h.fire("session:context", request);
+      expect(tags(request.system)).toEqual(["<pre:i1>", "<pre:i2>", "<post:i2>", "<post:i1>"]);
+      expect(request.system[0]!.text).toContain("It came with a `t3-code-666f_x` call");
+      expect(request.system[0]!.text).not.toMatch(/\bs[12]\b/);
+      expect(await nextModelCall(h)).toEqual([]);
+    });
+
+    test("two scripts, one failed, beside a direct call: each notice arrives once", async () => {
+      const h = await named();
+      await Promise.all([start(h, script("s1")), start(h, script("s2"))]);
+      await Promise.all([start(h, inner("i")), start(h, shell("d"))]);
+      expect(await finish(h, shell("d"))).toEqual(["<pre:d>", "<post:d>"]);
+      await finish(h, inner("i"));
+      await fail(h, script("s1"));
+      expect(await finish(h, script("s2"))).toEqual(["<pre:s2>", "<post:s2>"]);
+      expect((await nextModelCall(h)).sort()).toEqual(
+        ["<post:i>", "<post:s1>", "<pre:i>", "<pre:s1>"].sort(),
+      );
+      expect(await nextModelCall(h)).toEqual([]);
+    });
+
+    test("a script in another session never makes a call ambiguous", async () => {
+      const h = await named();
+      const other = { sessionID: "ses_2", messageID: M1.messageID };
+      await Promise.all([start(h, script("s1")), start(h, script("s2", other))]);
+      await start(h, inner("i"));
+      await finish(h, inner("i"));
+      expect(await finish(h, script("s2", other))).toEqual(["<pre:s2>", "<post:s2>"]);
+      expect(await finish(h, script("s1"))).toContain("<post:i>");
     });
 
     test("a failed script hands its notices to the next model call", async () => {
@@ -447,9 +557,70 @@ describe("Harnery OpenCode plugin", () => {
       await start(h, shell("same-turn", later));
       expect(await finish(h, shell("same-turn", later))).toHaveLength(2);
       await h.bus({ type: "session.execution.interrupted", data: { sessionID: "ses_1" } });
-      await start(h, inner("direct"));
-      expect(await finish(h, inner("direct"))).toEqual(["<pre:direct>", "<post:direct>"]);
+      await start(h, inner("direct", later));
+      expect(await finish(h, inner("direct", later))).toEqual(["<pre:direct>", "<post:direct>"]);
+      // Harnery counts the script's own notice as shown, so it is not lost.
+      expect(await nextModelCall(h)).toEqual(["<pre:s>"]);
       expect(await nextModelCall(h)).toEqual([]);
+    });
+
+    test("a script that outlives an interrupted turn reports to the next model call", async () => {
+      const h = await named();
+      await start(h, script("s"));
+      await start(h, inner("i"));
+      await h.bus({ type: "session.execution.interrupted", data: { sessionID: "ses_1" } });
+      // The next prompt is already running when the old call ends.
+      const later = { sessionID: "ses_1", messageID: "msg_b1" };
+      await start(h, shell("new", later));
+      await finish(h, inner("i"));
+      // Its result may never be read, so nothing is left on it.
+      expect(await finish(h, script("s"))).toEqual([]);
+      expect(await finish(h, shell("new", later))).toEqual(["<pre:new>", "<post:new>"]);
+      expect(await nextModelCall(h)).toEqual(["<pre:s>", "<pre:i>", "<post:i>", "<post:s>"]);
+      expect(await nextModelCall(h)).toEqual([]);
+    });
+
+    test("waiting notices expire, are capped, and go with their session", async () => {
+      const clock = { now: 1_000_000 };
+      const h = await harness(
+        {},
+        ok(""),
+        {},
+        (_, payload) => ok(context("PostToolUse", `<post:${payload.tool_use_id}> secret`)),
+        { now: () => clock.now },
+      );
+      await fail(h, shell("old"));
+      clock.now += 31 * 60_000;
+      for (let i = 0; i < 25; i += 1) await fail(h, shell(`n${i}`));
+      const kept = await nextModelCall(h);
+      expect(kept).toHaveLength(20);
+      expect(kept.at(-1)).toBe("<post:n24>");
+      expect(kept).not.toContain("<post:old>");
+      const dropped = h.logs.filter((l) => l.event === "notices_dropped");
+      expect(dropped[0]!.detail).toEqual({ session_id: "ses_1", reason: "expired", count: 1 });
+      expect(dropped.some((l) => l.detail?.reason === "queue_full")).toBe(true);
+      expect(JSON.stringify(dropped)).not.toContain("secret");
+
+      await fail(h, shell("gone"));
+      await h.bus({ type: "session.deleted", data: { sessionID: "ses_1" } });
+      expect(await nextModelCall(h)).toEqual([]);
+    });
+
+    test("a script whose end never comes is forgotten after six hours", async () => {
+      const clock = { now: 1_000_000 };
+      const h = await harness(
+        {},
+        ok(""),
+        {},
+        (_, payload) => ok(context("PostToolUse", `<post:${payload.tool_use_id}>`)),
+        { now: () => clock.now },
+      );
+      await start(h, script("s"));
+      clock.now += 7 * 60 * 60_000;
+      expect(await nextModelCall(h)).toEqual(["<post:s>"]);
+      await start(h, inner("i"));
+      expect(await finish(h, inner("i"))).toEqual(["<post:i>", "<post:i>"]);
+      expect(h.logs.map((l) => l.event)).toContain("scripts_expired");
     });
 
     test("a script still running after its turn reports on its own result", async () => {
@@ -636,6 +807,55 @@ describe("Harnery OpenCode plugin", () => {
     expect(h.calls[0]!.payload.source).toBe("resume");
   });
 
+  test("a start that timed out is sent again at the next prompt, and then only once", async () => {
+    let starts = 0;
+    const h = await harness({}, ok(""), { get: async () => ({ id: "ses_1" }) }, (subcommand) => {
+      if (subcommand !== "session-start") return undefined;
+      starts += 1;
+      return starts === 1
+        ? { exitCode: null, stdout: "", stderr: "", timedOut: true }
+        : ok(context("SessionStart", "You are agent-Damon."));
+    });
+    const prompt = { sessionID: "ses_1", prompt: { text: "hi" } };
+    await h.bus({ type: "session.created", data: { sessionID: "ses_1" } });
+    await Promise.all([h.fire("session:prompt", prompt), h.fire("session:prompt", prompt)]);
+    await h.fire("session:prompt", prompt);
+    expect(h.calls.map((c) => c.subcommand)).toEqual([
+      "session-start",
+      "session-start",
+      "user-prompt-submit",
+      "user-prompt-submit",
+      "user-prompt-submit",
+    ]);
+    const request = { sessionID: "ses_1", system: [] as unknown[] };
+    await h.fire("session:context", request);
+    expect(request.system).toEqual([{ type: "text", text: "You are agent-Damon." }]);
+  });
+
+  test("after a reload, everything a child session sends names the child and its parent", async () => {
+    const h = await harness({}, undefined, {
+      get: async ({ sessionID }) =>
+        sessionID === "ses_child" ? { id: sessionID, parentID: "ses_parent" } : { id: sessionID },
+    });
+    const call = { tool: "shell", sessionID: "ses_child", messageID: "m", id: "c", input: {} };
+    await h.fire("tool:execute.before", call);
+    await h.fire("tool:execute.after", { ...call, status: "completed", result: "" });
+    await h.fire("permission:evaluate", { sessionID: "ses_child", action: "shell", resources: [] });
+    await h.fire("session:prompt", { sessionID: "ses_child", prompt: { text: "hi" } });
+    expect(h.calls.map((c) => c.subcommand)).not.toContain("session-start");
+    for (const { payload } of h.calls) {
+      expect(payload).toMatchObject({
+        session_id: "ses_child",
+        agent_id: "ses_child",
+        parent_session_id: "ses_parent",
+      });
+      expect(payload).not.toHaveProperty("turn_id");
+    }
+    await h.fire("tool:execute.before", { ...call, sessionID: "ses_top" });
+    expect(h.calls.at(-1)!.payload).not.toHaveProperty("agent_id");
+    expect(h.calls.at(-1)!.payload).not.toHaveProperty("parent_session_id");
+  });
+
   test("a child whose turn ends after a reload is still a child", async () => {
     const h = await harness({}, undefined, {
       get: async () => ({ id: "ses_child", parentID: "ses_parent" }),
@@ -682,30 +902,79 @@ describe("Harnery OpenCode plugin", () => {
     });
   });
 
-  test("shell.create.before stamps the originating session id into the tool shell env", async () => {
-    const h = await harness();
-    await h.fire("tool:execute.before", {
+  describe("a tool shell's session", () => {
+    type Env = Record<string, string | undefined>;
+    /** What OpenCode 2.3.2 does: run the hook, then stamp the calling session itself. */
+    const create = async (
+      h: Awaited<ReturnType<typeof harness>>,
+      sessionID?: string,
+      env: Env = {},
+    ) => {
+      const shell = { command: "harn agents whoami", cwd: CWD, env };
+      await h.fire("shell:create.before", shell);
+      if (sessionID) shell.env[OPENCODE_SESSION_ENV] = sessionID;
+      return shell.env;
+    };
+    const call = (sessionID: string, id: string) => ({
       tool: "shell",
-      sessionID: "ses_7",
-      id: "call_1",
+      sessionID,
+      id,
       input: { command: "harn agents whoami" },
     });
-    const shell = {
-      command: "harn agents whoami",
-      cwd: CWD,
-      env: {} as Record<string, string | undefined>,
-    };
-    await h.fire("shell:create.before", shell);
-    expect(shell.env[OPENCODE_SESSION_ENV]).toBe("ses_7");
-    expect(shell.env.HARNERY_AGENT_COORD_PLATFORM).toBe("opencode");
-    // A shell with no matching pending command falls back to the last tool session.
-    const other = {
-      command: "echo other",
-      cwd: CWD,
-      env: {} as Record<string, string | undefined>,
-    };
-    await h.fire("shell:create.before", other);
-    expect(other.env[OPENCODE_SESSION_ENV]).toBe("ses_7");
+
+    test("the same command in two sessions keeps each session's own id", async () => {
+      const h = await harness();
+      await Promise.all([
+        h.fire("tool:execute.before", call("ses_1", "c1")),
+        h.fire("tool:execute.before", call("ses_2", "c2")),
+      ]);
+      const second = await create(h, "ses_2");
+      const first = await create(h, "ses_1");
+      await h.fire("tool:execute.after", {
+        ...call("ses_2", "c2"),
+        status: "completed",
+        result: "",
+      });
+      await h.fire("tool:execute.after", {
+        ...call("ses_1", "c1"),
+        status: "completed",
+        result: "",
+      });
+      expect(first[OPENCODE_SESSION_ENV]).toBe("ses_1");
+      expect(second[OPENCODE_SESSION_ENV]).toBe("ses_2");
+      expect(first.HARNERY_AGENT_COORD_PLATFORM).toBe("opencode");
+    });
+
+    test("a shell OpenCode does not attribute gets no id, not the last tool's", async () => {
+      const h = await harness({ "pre-tool-use": ok(deny("claimed")) });
+      await expect(h.fire("tool:execute.before", call("ses_1", "c1"))).rejects.toBeInstanceOf(
+        HarneryDeny,
+      );
+      expect(await create(h)).not.toHaveProperty(OPENCODE_SESSION_ENV);
+      // A background shell is created after its tool call returned.
+      await h.fire("tool:execute.after", {
+        ...call("ses_2", "c2"),
+        status: "completed",
+        result: "",
+      });
+      expect(await create(h)).not.toHaveProperty(OPENCODE_SESSION_ENV);
+    });
+
+    test("ids inherited from the shell that started the server are removed", async () => {
+      const h = await harness();
+      const inherited = {
+        CODEX_THREAD_ID: "t",
+        CODEX_SESSION_ID: "t",
+        CLAUDE_CODE_SESSION_ID: "c",
+        [OPENCODE_SESSION_ENV]: "ses_old",
+        HARNERY_AGENT_COORD_SESSION_ID: "explicit",
+        HOME: "/home/x",
+      };
+      const env = await create(h, undefined, { ...inherited });
+      expect(Object.keys(env).sort()).toEqual(
+        ["HARNERY_AGENT_COORD_PLATFORM", "HARNERY_AGENT_COORD_SESSION_ID", "HOME", "PATH"].sort(),
+      );
+    });
   });
 
   test("shell PATH stamping adds the project bin and an existing Bun dir once", () => {
@@ -732,22 +1001,369 @@ describe("Harnery OpenCode plugin", () => {
     }
   });
 
-  test("compaction hook bridges pre-compact", async () => {
-    const h = await harness();
-    await h.fire("session:compaction", {
-      sessionID: "ses_1",
-      model: { providerID: "openrouter", id: "x/y", variant: "high" },
-      system: [],
+  describe("compaction", () => {
+    const MODEL = { providerID: "openrouter", id: "x/y", variant: "high" };
+    const RECEIPT = { session_id: "ses_1", instance_id: "i", generation: 1, capsule_id: "c" };
+    const briefing = (text = "[continuity] generation 1\nTask: x") =>
+      ok(
+        `${JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "PostCompact",
+            additionalContext: text,
+            contextRecovery: RECEIPT,
+          },
+        })}\n`,
+      );
+    const compaction = (id: string, status: string, reason = "auto") => ({
+      id,
+      type: "compaction",
+      status,
+      reason,
+      time: { created: 5 },
     });
-    expect(h.calls[0]).toEqual({
-      subcommand: "pre-compact",
-      payload: {
+    /** A session whose conversation the test edits. */
+    const session = async (
+      post: () => BridgeResult = briefing,
+      info: Record<string, unknown> = { id: "ses_1" },
+    ) => {
+      const rows: unknown[] = [user("u1", 1), assistant(2, text("working"))];
+      const h = await harness(
+        {},
+        ok(""),
+        { context: async () => [...rows], get: async () => info },
+        (subcommand) => (subcommand === "post-compact" ? post() : undefined),
+      );
+      const system = async (messages = 10) => {
+        const request = {
+          sessionID: "ses_1",
+          system: [] as Array<{ text: string }>,
+          messages: Array.from({ length: messages }),
+        };
+        await h.fire("session:context", request);
+        return request.system.map((part) => part.text);
+      };
+      const hook = () =>
+        h.fire("session:compaction", { sessionID: "ses_1", model: MODEL, system: [] });
+      const started = (reason = "auto", inputID?: string) =>
+        h.bus({
+          id: "evt_c1",
+          type: "session.compaction.started",
+          data: { sessionID: "ses_1", reason, ...(inputID ? { inputID } : {}) },
+        });
+      const ended = (reason = "auto") =>
+        h.bus({
+          id: "evt_c1_end",
+          type: "session.compaction.ended",
+          data: { sessionID: "ses_1", reason, model: MODEL, text: "summary" },
+        });
+      const sent = (...names: string[]) =>
+        h.calls.map((c) => c.subcommand).filter((name) => names.includes(name));
+      return { h, rows, system, hook, started, ended, sent };
+    };
+    const BRIEFING = "[continuity] generation 1\nTask: x";
+
+    test("an automatic one mid-turn: checkpoint, then one briefing until the turn ends", async () => {
+      const s = await session();
+      expect(await s.system()).toEqual([]);
+      s.rows.push(compaction("msg_c1", "running"));
+      await s.started();
+      await s.hook();
+      s.rows.splice(0, s.rows.length, compaction("msg_c1", "completed"));
+      await s.ended();
+      // The turn goes on without a prompt, and nothing is added to the conversation.
+      expect(await s.system(2)).toEqual([BRIEFING]);
+      expect(await s.system(4)).toEqual([BRIEFING]);
+      expect(s.h.synthetic).toEqual([]);
+      const mine = s.h.calls.filter((c) => c.subcommand !== "stop");
+      expect(mine.map((c) => c.subcommand)).toEqual([
+        "pre-compact",
+        "post-compact",
+        "context-recovered",
+      ]);
+      expect(mine[0]!.payload).toEqual({
         hook_event_name: "PreCompact",
         session_id: "ses_1",
         cwd: CWD,
         trigger: "auto",
+        compaction_id: "msg_c1",
+      });
+      expect(mine[1]!.payload).toMatchObject({
+        hook_event_name: "PostCompact",
+        compaction_id: "msg_c1",
         model: "openrouter/x/y#high",
-      },
+      });
+      expect(mine[2]!.payload).toEqual({
+        session_id: "ses_1",
+        cwd: CWD,
+        context_recovery: RECEIPT,
+      });
+      await s.h.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+      expect(await s.system(5)).toEqual([]);
+    });
+
+    test("a manual one names its own message, and its briefing waits for the next turn", async () => {
+      const s = await session();
+      await s.system();
+      await s.started("manual", "msg_in");
+      s.rows.splice(0, s.rows.length, compaction("msg_in", "completed", "manual"));
+      await s.ended("manual");
+      await s.h.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+      expect(s.sent("context-recovered")).toEqual([]);
+      expect(await s.system(2)).toEqual([BRIEFING]);
+      expect(s.h.calls.find((c) => c.subcommand === "post-compact")!.payload).toMatchObject({
+        trigger: "manual",
+        compaction_id: "msg_in",
+      });
+    });
+
+    test("the next model call does not wait for a bus that lags", async () => {
+      const s = await session();
+      await s.system(10);
+      s.rows.splice(0, s.rows.length, compaction("msg_c1", "completed"));
+      expect(await s.system(2)).toEqual([BRIEFING]);
+      // Late and repeated reports of the same compaction change nothing.
+      await s.started();
+      await s.ended();
+      await s.ended();
+      expect(await s.system(4)).toEqual([BRIEFING]);
+      expect(s.sent("pre-compact", "post-compact", "context-recovered")).toEqual([
+        "pre-compact",
+        "post-compact",
+        "context-recovered",
+      ]);
+    });
+
+    test("a summary written ahead of time is not a compaction", async () => {
+      const s = await session();
+      await s.system();
+      await s.hook();
+      expect(await s.system()).toEqual([]);
+      expect(s.h.calls).toEqual([]);
+    });
+
+    test("a runtime that hides its conversation still gets its checkpoint", async () => {
+      const h = await harness();
+      await h.fire("session:compaction", { sessionID: "ses_1", model: MODEL, system: [] });
+      expect(h.calls).toEqual([
+        {
+          subcommand: "pre-compact",
+          payload: {
+            hook_event_name: "PreCompact",
+            session_id: "ses_1",
+            cwd: CWD,
+            trigger: "auto",
+            model: "openrouter/x/y#high",
+          },
+        },
+      ]);
+    });
+
+    test("a failed one never completes recovery, and the next one starts afresh", async () => {
+      const s = await session();
+      await s.system();
+      await s.started();
+      s.rows.push(compaction("msg_c1", "failed"));
+      await s.h.bus({
+        type: "session.compaction.failed",
+        data: { sessionID: "ses_1", reason: "auto", error: {} },
+      });
+      // Not even a stray report of its end.
+      await s.ended();
+      expect(await s.system()).toEqual([]);
+      expect(s.sent("post-compact")).toEqual([]);
+      s.rows.splice(0, s.rows.length, compaction("msg_c2", "completed"));
+      expect(await s.system(2)).toEqual([BRIEFING]);
+      const ids = s.h.calls.map((c) => [c.subcommand, c.payload.compaction_id]);
+      expect(ids.slice(0, 3)).toEqual([
+        ["pre-compact", "msg_c1"],
+        ["pre-compact", "msg_c2"],
+        ["post-compact", "msg_c2"],
+      ]);
+    });
+
+    test("after a reload, only a compaction nobody has answered yet is recovered", async () => {
+      const fresh = await session();
+      fresh.rows.splice(0, fresh.rows.length, compaction("msg_c1", "completed"), user("u2", 6));
+      expect(await fresh.system(2)).toEqual([BRIEFING]);
+      // The instance before the reload saved the checkpoint.
+      expect(fresh.sent("pre-compact", "post-compact")).toEqual(["post-compact"]);
+
+      const settled = await session();
+      settled.rows.splice(0, settled.rows.length, compaction("msg_c1", "completed"));
+      settled.rows.push(assistant(7, text("after")));
+      expect(await settled.system(3)).toEqual([]);
+      expect(settled.h.calls).toEqual([]);
+    });
+
+    test("a recovery that fails is tried once more", async () => {
+      let tries = 0;
+      const s = await session(() => {
+        tries += 1;
+        return tries === 1 ? { ...ok(""), exitCode: 1 } : briefing();
+      });
+      await s.system();
+      await s.started();
+      s.rows.splice(0, s.rows.length, compaction("msg_c1", "completed"));
+      await s.ended();
+      expect(await s.system(2)).toEqual([BRIEFING]);
+      expect(await s.system(3)).toEqual([BRIEFING]);
+      expect(tries).toBe(2);
+    });
+
+    test("a briefing the prompt already brought is not given twice", async () => {
+      const s = await session();
+      await s.system();
+      await s.started("manual");
+      await s.ended("manual");
+      s.h.respondTo("user-prompt-submit", ok(context("UserPromptSubmit", `${BRIEFING}\n\nritual`)));
+      await s.h.fire("session:prompt", { sessionID: "ses_1", messageID: "m2", prompt: {} });
+      expect(await s.system(2)).toEqual([`${BRIEFING}\n\nritual`]);
+      expect(s.sent("context-recovered")).toEqual([]);
+    });
+
+    test("a child session gets a checkpoint but no briefing", async () => {
+      const s = await session(briefing, { id: "ses_1", parentID: "ses_parent" });
+      await s.system();
+      await s.started();
+      s.rows.splice(0, s.rows.length, compaction("msg_c1", "completed"));
+      await s.ended();
+      expect(await s.system(2)).toEqual([]);
+      expect(s.h.calls.map((c) => c.subcommand)).toEqual(["pre-compact"]);
+      expect(s.h.calls[0]!.payload).toMatchObject({
+        agent_id: "ses_1",
+        parent_session_id: "ses_parent",
+      });
+    });
+  });
+
+  describe("token counts", () => {
+    const A = { providerID: "p", id: "a" };
+    const B = { providerID: "p", id: "b" };
+    const catalog = [
+      { ...A, limit: { context: 1000 } },
+      { ...B, limit: { context: 2000 } },
+    ];
+    const tokens = (input: number) => ({
+      input,
+      output: 5,
+      reasoning: 1,
+      cache: { read: 100, write: 10 },
+    });
+    type H = Awaited<ReturnType<typeof harness>>;
+    const step = async (h: H, id: string, model: object, input: number, created: number) => {
+      const data = { sessionID: "ses_1", assistantMessageID: id };
+      await h.bus({ type: "session.step.started", created, data: { ...data, model } });
+      const end = { type: "session.step.ended", created } as const;
+      await h.bus({ ...end, data: { ...data, cost: 0.5, tokens: tokens(input) } });
+    };
+    const stop = async (h: H, created: number) => {
+      await h.bus({
+        type: "session.execution.succeeded",
+        created,
+        data: { sessionID: "ses_1" },
+      });
+      return h.calls.at(-1)!.payload;
+    };
+
+    test("stop reports the last step's context and the turn's sum, across a model switch", async () => {
+      const h = await harness({}, ok(""), {}, undefined, { models: async () => catalog });
+      await step(h, "m1", A, 10, 1);
+      await step(h, "m2", B, 20, 2);
+      // The same step reported again counts once.
+      await step(h, "m2", B, 20, 2);
+      const payload = await stop(h, 3);
+      expect(payload).toMatchObject({
+        context_window: { used_tokens: 136, context_window_size: 2000 },
+        usage: {
+          input_tokens: 30,
+          output_tokens: 12,
+          cache_read_tokens: 200,
+          cache_write_tokens: 20,
+        },
+        cost_usd: 1,
+        model: "p/b",
+      });
+      // The next turn starts from nothing.
+      expect(await stop(h, 4)).not.toHaveProperty("context_window");
+    });
+
+    test("a turn end handled late leaves the newer turn's steps out", async () => {
+      const h = await harness({}, ok(""), {}, undefined, { models: async () => catalog });
+      await step(h, "m1", A, 10, 1);
+      await step(h, "m2", A, 500, 5);
+      expect((await stop(h, 2)).context_window).toEqual({
+        used_tokens: 126,
+        context_window_size: 1000,
+      });
+      expect((await stop(h, 6)).context_window).toMatchObject({ used_tokens: 616 });
+    });
+
+    test("the conversation fills in steps the bus reported before a reload", async () => {
+      const row = { ...assistant(2, text("a")), id: "m1", model: A, tokens: tokens(10), cost: 0.5 };
+      const h = await harness(
+        {},
+        ok(""),
+        { context: async () => [user("u1", 1), row] },
+        undefined,
+        {
+          models: async () => catalog,
+        },
+      );
+      await step(h, "m1", A, 10, 2);
+      expect(await stop(h, 3)).toMatchObject({
+        turn_id: "u1",
+        context_window: { used_tokens: 126, context_window_size: 1000 },
+        cost_usd: 0.5,
+      });
+    });
+
+    test("an unknown, unstated or unreadable limit is left out, never guessed", async () => {
+      const unknown = await harness({}, ok(""), {}, undefined, {
+        models: async () => [{ ...A, limit: { context: 0 } }],
+      });
+      await step(unknown, "m1", A, 10, 1);
+      expect((await stop(unknown, 2)).context_window).toEqual({ used_tokens: 126 });
+
+      let reads = 0;
+      const failing = await harness({}, ok(""), {}, undefined, {
+        models: async () => {
+          reads += 1;
+          if (reads === 1) throw new Error("catalog down");
+          return catalog;
+        },
+      });
+      await step(failing, "m1", A, 10, 1);
+      expect((await stop(failing, 2)).context_window).toEqual({ used_tokens: 126 });
+      expect(failing.logs.map((l) => l.event)).toContain("model_list_failure");
+      // A failure is not remembered.
+      await step(failing, "m2", A, 10, 3);
+      expect((await stop(failing, 4)).context_window).toMatchObject({ context_window_size: 1000 });
+    });
+
+    test("a step without counts reports nothing", async () => {
+      const h = await harness();
+      await h.bus({ type: "session.step.ended", created: 1, data: { sessionID: "ses_1" } });
+      const payload = await stop(h, 2);
+      expect(payload).not.toHaveProperty("usage");
+      expect(payload).not.toHaveProperty("context_window");
+    });
+
+    test("tool results and the checkpoint carry the latest step; a compaction resets it", async () => {
+      const clock = { now: 10 };
+      const h = await harness({}, ok(""), {}, undefined, {
+        models: async () => catalog,
+        now: () => clock.now,
+      });
+      const after = { tool: "read", sessionID: "ses_1", id: "c", input: {}, status: "completed" };
+      await step(h, "m1", A, 10, 5);
+      await h.fire("tool:execute.after", { ...after, result: "" });
+      expect(h.calls.at(-1)!.payload.context_window).toMatchObject({ used_tokens: 126 });
+      const data = { sessionID: "ses_1", reason: "auto" };
+      await h.bus({ id: "evt_c", type: "session.compaction.started", data });
+      expect(h.calls.at(-1)!.payload.context_window).toMatchObject({ used_tokens: 126 });
+      await h.bus({ id: "evt_d", type: "session.compaction.ended", data });
+      await h.fire("tool:execute.after", { ...after, result: "" });
+      expect(h.calls.at(-1)!.payload).not.toHaveProperty("context_window");
     });
   });
 
@@ -823,7 +1439,14 @@ describe("Harnery OpenCode plugin", () => {
       agent_type: "explore",
       cwd: CWD,
     });
-    expect(h.calls[1]!.payload).toMatchObject({ exit_status: "ok" });
+    expect(h.calls[1]!.payload).toEqual({
+      hook_event_name: "SubagentStop",
+      session_id: "ses_parent",
+      parent_session_id: "ses_parent",
+      subagent_id: "ses_child",
+      cwd: CWD,
+      exit_status: "ok",
+    });
     expect(h.calls[2]!.payload).toMatchObject({ exit_status: "error", reason: "boom" });
   });
 
@@ -855,6 +1478,155 @@ describe("Harnery OpenCode plugin", () => {
     await h.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
     expect(h.synthetic).toEqual([]);
     expect(h.logs).toContainEqual(expect.objectContaining({ event: "bridge_failure" }));
+  });
+
+  test("a prompt that waited behind a turn opens its own after that turn's stop", async () => {
+    const h = await harness();
+    const prompt = (messageID: string) =>
+      h.fire("session:prompt", { sessionID: "ses_1", messageID, prompt: { text: messageID } });
+    const delivered = (inboxID: string) =>
+      h.bus({ type: "session.inbox.delivered", data: { sessionID: "ses_1", inboxID } });
+    const ended = () =>
+      h.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+    await h.bus({ type: "session.created", data: { sessionID: "ses_1" } });
+    await prompt("m1");
+    await delivered("m1");
+    await prompt("m2");
+    await ended();
+    // OpenCode also delivers follow-ups that are not prompts.
+    await delivered("synthetic");
+    await delivered("m2");
+    await ended();
+    await prompt("m3");
+    await delivered("m3");
+    expect(h.calls.map((c) => [c.subcommand, c.payload.turn_id])).toEqual([
+      ["session-start", undefined],
+      ["user-prompt-submit", "m1"],
+      ["user-prompt-submit", "m2"],
+      ["stop", "m1"],
+      ["prompt-delivered", "m2"],
+      ["stop", "m2"],
+      ["user-prompt-submit", "m3"],
+    ]);
+    expect(h.calls[4]!.payload).toMatchObject({ session_id: "ses_1", cwd: CWD, prompt: "m2" });
+  });
+
+  test("plugin_ready says which plugin build and OpenCode version loaded", async () => {
+    const h = await harness();
+    expect(h.logs.find((l) => l.event === "plugin_ready")!.detail).toMatchObject({
+      plugin_hash: expect.stringMatching(/^[0-9a-f]{8}$/),
+      opencode_version: "2.3.2",
+      pid: process.pid,
+      status_box_pilot: false,
+    });
+  });
+
+  describe("status-box pilot", () => {
+    const missed = ok(
+      `${JSON.stringify({
+        schema: "harnery-stop-check/v1",
+        state: "evaluated",
+        allow: false,
+        rule: "status-box",
+        missed: ["status-box"],
+        reason: "Print the status box.",
+      })}\n`,
+    );
+    const pilot = (
+      check: BridgeResult | (() => Promise<BridgeResult>) = missed,
+      rows: unknown[] = [user("u1", 1), assistant(2, text("The answer."))],
+      info: Record<string, unknown> | null = { id: "ses_1" },
+    ) =>
+      harness(
+        {},
+        ok(""),
+        {
+          context: async () => rows,
+          get: async () => {
+            if (!info) throw new Error("gone");
+            return info;
+          },
+        },
+        (subcommand) =>
+          subcommand === "stop-check" ? (typeof check === "function" ? check() : check) : undefined,
+        { statusBoxPilot: true },
+      );
+    const IDLE = { sessionID: "ses_1", background: [] as unknown[] };
+
+    test("asks once per prompt, and the recorded reply keeps the answer", async () => {
+      const rows: unknown[] = [user("u1", 1), assistant(2, text("The answer."))];
+      const h = await pilot(missed, rows);
+      await h.fire("session:experimental.idle", IDLE);
+      expect(h.synthetic).toHaveLength(1);
+      expect(h.synthetic[0]!.text).toContain("Your answer stands");
+      expect(h.synthetic[0]!.text).toContain("Print the status box.");
+      expect(h.calls[0]!.payload).toMatchObject({
+        hook_event_name: "Stop",
+        last_assistant_message: "The answer.",
+      });
+      // The model ignored it or answered: either way the turn may end now.
+      rows.push({ type: "synthetic", id: "x" }, assistant(4, text("box")));
+      await h.fire("session:experimental.idle", IDLE);
+      expect(h.synthetic).toHaveLength(1);
+      await h.bus({ type: "session.execution.succeeded", data: { sessionID: "ses_1" } });
+      expect(h.calls.at(-1)!.payload.last_assistant_message).toBe("The answer.\n\nbox");
+    });
+
+    test("lets the turn end when nothing is missing or the check is unclear", async () => {
+      const line = (value: object) => ok(`${JSON.stringify(value)}\n`);
+      const schema = "harnery-stop-check/v1";
+      for (const answer of [
+        line({ schema, state: "evaluated", allow: true, missed: [] }),
+        line({ schema, state: "unavailable", allow: false, reason: "x" }),
+        line({ allow: false, reason: "x" }),
+        ok("noise"),
+        { exitCode: null, stdout: "", stderr: "", timedOut: true },
+        { ...missed, exitCode: 1 },
+      ]) {
+        const h = await pilot(answer);
+        await h.fire("session:experimental.idle", IDLE);
+        expect(h.synthetic).toEqual([]);
+      }
+      const broken = await pilot(async () => {
+        throw new Error("no bridge");
+      });
+      await broken.fire("session:experimental.idle", IDLE);
+      expect(broken.synthetic).toEqual([]);
+    });
+
+    test("leaves out children, background work, unreadable replies and unknown sessions", async () => {
+      const cases: Array<[Awaited<ReturnType<typeof pilot>>, object]> = [
+        [await pilot(missed, undefined, { id: "ses_1", parentID: "p" }), IDLE],
+        [await pilot(missed, undefined, null), IDLE],
+        [await pilot(), { sessionID: "ses_1", background: [{ kind: "shell" }] }],
+        [await pilot(), { sessionID: "ses_1" }],
+        [await pilot(missed, []), IDLE],
+        [await pilot(missed, [user("u1", 1), assistant(2, { type: "tool" })]), IDLE],
+      ];
+      for (const [h, event] of cases) {
+        await h.fire("session:experimental.idle", event);
+        expect(h.calls).toEqual([]);
+        expect(h.synthetic).toEqual([]);
+      }
+      const before = process.env.HARNERY_WORKFLOW_CHILD;
+      process.env.HARNERY_WORKFLOW_CHILD = "1";
+      try {
+        const h = await pilot();
+        await h.fire("session:experimental.idle", IDLE);
+        expect(h.calls).toEqual([]);
+      } finally {
+        if (before === undefined) delete process.env.HARNERY_WORKFLOW_CHILD;
+        else process.env.HARNERY_WORKFLOW_CHILD = before;
+      }
+    });
+
+    test("a runtime without the hook still loads the plugin", async () => {
+      const h = await harness({}, ok(""), {}, undefined, {
+        statusBoxPilot: true,
+        refuses: "experimental.idle",
+      });
+      expect(h.logs.map((l) => l.event)).toEqual(["status_box_pilot_unavailable", "plugin_ready"]);
+    });
   });
 
   test("cleanup aborts the bus subscription and disposes every registration", async () => {
@@ -902,13 +1674,25 @@ async function harness(
   responses: Record<string, BridgeResult> = {},
   fallback: BridgeResult = ok(""),
   session: Pick<OpenCodePluginContext["session"], "context" | "get"> = {},
-  respond?: (subcommand: string, payload: HookPayload) => BridgeResult,
+  respond?: (
+    subcommand: string,
+    payload: HookPayload,
+  ) => BridgeResult | undefined | Promise<BridgeResult | undefined>,
+  options: {
+    now?: () => number;
+    statusBoxPilot?: boolean;
+    models?: () => Promise<unknown>;
+    /** A hook name this runtime refuses. */
+    refuses?: string;
+  } = {},
 ): Promise<{
   tools: { list: () => Promise<unknown> };
   hooks: Map<string, Handler>;
   calls: Array<{ subcommand: string; payload: HookPayload }>;
   logs: Array<{ event: string; detail?: Record<string, unknown> }>;
   synthetic: Array<{ sessionID: string; text: string; description?: string }>;
+  /** Answer one subcommand differently from now on. */
+  respondTo(subcommand: string, result: BridgeResult): void;
   fire(hook: string, event: unknown): Promise<void>;
   bus(event: OpenCodeBusEvent): Promise<void>;
   cleanup(): Promise<void>;
@@ -919,10 +1703,12 @@ async function harness(
   const calls: Array<{ subcommand: string; payload: HookPayload }> = [];
   const logs: Array<{ event: string; detail?: Record<string, unknown> }> = [];
   const synthetic: Array<{ sessionID: string; text: string; description?: string }> = [];
+  const overrides = new Map<string, BridgeResult>();
   const state = { disposed: 0, aborted: false };
   const bridge: Bridge = async (subcommand, payload) => {
     calls.push({ subcommand, payload });
-    return respond?.(subcommand, payload) ?? responses[subcommand] ?? fallback;
+    const override = overrides.get(subcommand);
+    return override ?? (await respond?.(subcommand, payload)) ?? responses[subcommand] ?? fallback;
   };
   // OpenCode offers built-in tools directly and connected servers' tools to scripts.
   const tools = {
@@ -937,6 +1723,7 @@ async function harness(
   let signal: AbortSignal | undefined;
   const drained: Array<() => void> = [];
   const register = (domain: string) => async (name: string, callback: Handler) => {
+    if (name === options.refuses) throw new Error(`unknown hook ${name}`);
     hooks.set(`${domain}:${name}`, callback);
     return {
       dispose: async () => {
@@ -945,7 +1732,9 @@ async function harness(
     };
   };
   const ctx = {
+    app: { name: "opencode", version: "2.3.2" },
     location: { directory: CWD },
+    ...(options.models ? { model: { list: options.models } } : {}),
     session: {
       ...session,
       hook: register("session"),
@@ -985,7 +1774,14 @@ async function harness(
   const plugin = createHarneryOpenCodePlugin({
     bridge,
     log: (event, detail) => void logs.push({ event, detail }),
-    config: { schema: "s", agentHook: "agent-hook", projectRoot: CWD, timeoutMs: 100 },
+    config: {
+      schema: "s",
+      agentHook: "agent-hook",
+      projectRoot: CWD,
+      timeoutMs: 100,
+      ...(options.statusBoxPilot ? { statusBoxPilot: true } : {}),
+    },
+    ...(options.now ? { now: options.now } : {}),
   });
   const cleanup = await plugin.setup(ctx);
   // Let the subscription loop start and park on the queue.
@@ -997,6 +1793,7 @@ async function harness(
     calls,
     logs,
     synthetic,
+    respondTo: (subcommand, result) => void overrides.set(subcommand, result),
     fire: async (hook, event) => {
       const handler = hooks.get(hook);
       if (!handler) throw new Error(`no handler for ${hook}`);
