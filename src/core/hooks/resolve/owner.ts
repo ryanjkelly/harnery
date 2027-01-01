@@ -16,7 +16,8 @@ import { verifyProcessGeneration } from "../../agents/state/proc-start.ts";
  *      child wins when it belongs to the payload session, otherwise the live
  *      session/conversation wins over a stale adapter `agent_id`. With no live
  *      evidence, the legacy `agent_id` → `subagent_id` → `session_id` →
- *      `conversation_id` order remains the startup fallback.
+ *      `conversation_id` order remains the startup fallback. A subagent's own
+ *      start and stop belong to the session that delegated it.
  *   2. `HARNERY_AGENT_COORD_OWNER` outside bridge mode. Bridge-marked children
  *      ignore this unvalidated override.
  *   3. Adapter-exported session identity matched to one live V3 generation.
@@ -35,6 +36,11 @@ import { verifyProcessGeneration } from "../../agents/state/proc-start.ts";
 export function resolveOwner(opts: {
   payload: Record<string, unknown> | null;
   coordRoot: string;
+  /**
+   * The signal reports a child's start or stop, which is its parent session's
+   * observation. The payload session then owns it, whichever of the two is live.
+   */
+  delegatorOwns?: boolean;
 }): {
   instance_id: string;
   source: "env" | "payload" | "session_env" | "pidmap-self" | "pidmap-ancestor";
@@ -50,6 +56,10 @@ export function resolveOwner(opts: {
     // lookup. Live-authority tie-breaking matters only when the adapter also
     // supplies a child candidate that could be stale or belong to the parent.
     if (sessionId && !childId) return { instance_id: sessionId, source: "payload" };
+    // The producer files these signals under the parent session. Owned by the
+    // child, the first one in a new epoch would open the parent's session under
+    // the child's identity, and the parent would lose its task and claims.
+    if (opts.delegatorOwns && sessionId) return { instance_id: sessionId, source: "payload" };
     const child = childId ? readLiveCoordinationRow(opts.coordRoot, childId) : null;
     const session = sessionId ? readLiveCoordinationRow(opts.coordRoot, sessionId) : null;
 

@@ -9,13 +9,13 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { processMayBeAlive } from "../../../../lib/process-alive.ts";
+import { replaceFile } from "../../../../lib/replace-file.ts";
 import { normalizeAdapter } from "../../../adapter.ts";
 import { adapterBehavior } from "../../../hooks/adapter/behaviors/index.ts";
 import { extractBashCommand, type ParsedPayload } from "../../../hooks/adapter/parse.ts";
@@ -5176,7 +5176,7 @@ function publishProducerState(coordRoot: string, path: string, state: HookProduc
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
-    renameSync(temporary, path);
+    replaceFile(temporary, path);
     chmodSync(path, stateFileMode());
     fsyncParentDirectory(path);
   } finally {

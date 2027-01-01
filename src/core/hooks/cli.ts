@@ -978,6 +978,7 @@ async function main(): Promise<number> {
   const owner = resolveOwner({
     payload: payload?.raw ?? null,
     coordRoot,
+    delegatorOwns: norm.event_type === "agent.started" || norm.event_type === "agent.completed",
   });
   if (!owner) {
     appendDebug(coordRoot, {
