@@ -340,7 +340,7 @@ function collectSetCookie(headers: Headers): string[] {
   return raw ? splitSetCookieHeader(raw) : [];
 }
 
-function splitSetCookieHeader(raw: string): string[] {
+export function splitSetCookieHeader(raw: string): string[] {
   // Splits on ", " that precedes a new cookie (heuristic: a token followed
   // by `=`), avoiding date-internal commas like `Expires=Wed, 21 Oct …`.
   const parts: string[] = [];

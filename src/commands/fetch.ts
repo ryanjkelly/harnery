@@ -14,6 +14,7 @@ import {
   decodeTextBody,
   detectBinaryContent,
   fetchWithJar,
+  printableHeaders,
 } from "../lib/http/index.ts";
 import { commandPaceGate } from "../lib/pace/index.ts";
 import {
@@ -113,8 +114,11 @@ export function registerFetchCommand(
       "Character budget for --read (0 = disable; defaults to 100000, or 4000 with --query)",
     )
     .option("--status", "Print status to stderr")
-    .option("--headers", "Print response headers to stderr")
-    .option("--json", "Output the full FetchResult (status, headers, body) as JSON")
+    .option("--headers", "Print response headers to stderr (cookie values and credentials masked)")
+    .option(
+      "--json",
+      "Output the full FetchResult (status, headers, body) as JSON (same header masking)",
+    )
     .action(async (url: string, opts: FetchOpts) => {
       try {
         await runFetch(url, opts, emit, context, binName);
@@ -170,7 +174,8 @@ async function runFetch(
   for (const h of opts.header ?? []) {
     const idx = h.indexOf(":");
     if (idx < 0) {
-      throw new Error(`Bad header (expected 'Name: value'): ${h}`);
+      // The text may be a credential typed without its colon, so never echo it.
+      throw new Error("Bad header (expected 'Name: value'); its text is not shown.");
     }
     headers[h.slice(0, idx).trim()] = h.slice(idx + 1).trim();
   }
@@ -244,7 +249,8 @@ async function runFetch(
     if (blocked && !opts.json) {
       if (opts.status) emit.log(`${result.status} ${result.statusText}  ${result.url}`, "info");
       if (opts.headers) {
-        for (const [k, v] of Object.entries(result.headers)) emit.log(`${k}: ${v}`, "info");
+        for (const [k, v] of Object.entries(printableHeaders(result.headers)))
+          emit.log(`${k}: ${v}`, "info");
       }
       throw new FetchRefusal(
         blocked.kind === "bot-challenge" ? "fetch_blocked" : "fetch_http_error",
@@ -301,6 +307,7 @@ async function runFetch(
     if (opts.json) {
       emit.data({
         ...result,
+        headers: printableHeaders(result.headers),
         body: bodyOut,
         title,
         sparseScripted,
@@ -314,7 +321,7 @@ async function runFetch(
       emit.log(`${result.status} ${result.statusText}  ${result.url}`, "info");
     }
     if (opts.headers) {
-      for (const [k, v] of Object.entries(result.headers)) {
+      for (const [k, v] of Object.entries(printableHeaders(result.headers))) {
         emit.log(`${k}: ${v}`, "info");
       }
     }
@@ -334,6 +341,7 @@ async function runFetch(
   if (opts.json) {
     emit.data({
       ...result,
+      headers: printableHeaders(result.headers),
       body: decodeTextBody(result.body, result.headers["content-type"]).text,
     });
     return;
@@ -342,7 +350,7 @@ async function runFetch(
     emit.log(`${result.status} ${result.statusText}  ${result.url}`, "info");
   }
   if (opts.headers) {
-    for (const [k, v] of Object.entries(result.headers)) {
+    for (const [k, v] of Object.entries(printableHeaders(result.headers))) {
       emit.log(`${k}: ${v}`, "info");
     }
   }

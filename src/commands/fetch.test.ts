@@ -61,7 +61,7 @@ describe("fetch command response bodies", () => {
     const captured = captureEmit();
 
     await createHarneryProgram({ emit: captured.emit }).parseAsync(
-      ["fetch", "https://example.com/file", "--no-cookies", "--output", output],
+      ["fetch", "https://example.com/file", "--no-cookies", "--no-pace", "--output", output],
       { from: "user" },
     );
 
@@ -82,7 +82,7 @@ describe("fetch command response bodies", () => {
     const captured = captureEmit();
 
     await createHarneryProgram({ emit: captured.emit }).parseAsync(
-      ["fetch", "https://example.com/empty", "--no-cookies", "--output", output],
+      ["fetch", "https://example.com/empty", "--no-cookies", "--no-pace", "--output", output],
       { from: "user" },
     );
 
@@ -108,6 +108,77 @@ describe("fetch command response bodies", () => {
     );
     expect(json.data).toHaveLength(1);
     expect(json.data[0]).toMatchObject({ body: "café", status: 200 });
+  });
+});
+
+describe("fetch command printed headers", () => {
+  const SECRET = "s3cr3t-session-value";
+  const JWT = `${"eyJ"}hbGciOiJIUzI1NiJ9.${"eyJ"}zdWIiOiJ0ZXN0In0.c2lnbmF0dXJl`;
+  const respond = (contentType = "text/plain") => {
+    globalThis.fetch = (async () => {
+      const headers = new Headers({
+        "content-type": contentType,
+        authorization: `Bearer ${SECRET}`,
+        "x-auth-token": SECRET,
+        "x-csrf-token": "csrf-visible",
+        location: `https://example.com/next?t=${JWT}`,
+      });
+      headers.append(
+        "set-cookie",
+        `__Host-session=${JWT}; Path=/; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Secure; HttpOnly`,
+      );
+      headers.append("set-cookie", `refresh=${SECRET}; Path=/; Secure`);
+      const response = new Response(
+        `<!doctype html><html><head><title>Title</title></head><body><article><h1>Title</h1><p>page body ${"with enough ordinary prose to read. ".repeat(20)}</p></article></body></html>`,
+        { headers },
+      );
+      Object.defineProperty(response, "url", { value: "https://example.com/" });
+      return response;
+    }) as unknown as typeof fetch;
+  };
+  const run = async (...args: string[]) => {
+    const captured = captureEmit();
+    await createHarneryProgram({ emit: captured.emit }).parseAsync(
+      ["fetch", "https://example.com/", "--no-pace", ...args],
+      { from: "user" },
+    );
+    return captured;
+  };
+
+  for (const args of [["--headers"], ["--json"], ["--headers", "--read"], ["--json", "--read"]]) {
+    test(`${args.join(" ")} masks credentials and keeps cookie names`, async () => {
+      respond(args.includes("--read") ? "text/html" : undefined);
+      const captured = await run("--no-cookies", "--redirect", "manual", ...args);
+      const printed = JSON.stringify([captured.data, captured.logs, captured.text]);
+      expect(printed).not.toContain(SECRET);
+      expect(printed).not.toContain(JWT);
+      expect(printed).toContain("refresh=‹redacted›; Path=/; Secure");
+      expect(printed).toContain("Bearer ‹redacted›");
+      expect(printed).toContain("csrf-visible");
+      expect(printed).toContain("page body");
+    });
+  }
+
+  test("--store still saves the real cookie values", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harnery-fetch-command-"));
+    roots.push(root);
+    const store = join(root, "jar.json");
+    respond();
+    const captured = await run("--store", store, "--json", "--redirect", "manual");
+    expect(JSON.stringify(captured.data)).not.toContain(SECRET);
+    const saved = readFileSync(store, "utf8");
+    expect(saved).toContain(SECRET);
+    expect(saved).toContain(JWT);
+  });
+
+  test("a malformed --header is not echoed in the error", async () => {
+    const failure = run("--no-cookies", "-H", `Authorization Bearer ${SECRET}`).then(
+      () => "no error",
+      (error: unknown) => JSON.stringify(error) + String(error),
+    );
+    const text = await failure;
+    expect(text).toContain("Bad header");
+    expect(text).not.toContain(SECRET);
   });
 });
 

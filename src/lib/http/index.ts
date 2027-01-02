@@ -22,4 +22,5 @@ export {
   type ImpersonateTransportOptions,
   resolveImpersonateProfile,
 } from "./impersonate.ts";
+export { printableHeaders, printableHeaderValue } from "./printable-headers.ts";
 export * from "./request.ts";

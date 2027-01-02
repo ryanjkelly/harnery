@@ -31,7 +31,7 @@ An HTTP request that writes the response body to stdout and speaks to the **shar
 | `--query <terms>` | With `--read`, return only passages matching these query terms within `--max-chars` (default `4000`). |
 | `--max-chars <n>` | Character budget for `--read` (`0` disables; defaults to `100000`, or `4000` with `--query`). |
 | `--status` | Print the status line to stderr. |
-| `--headers` | Print response headers to stderr. |
+| `--headers` | Print response headers to stderr, with cookie values and credentials masked. |
 | `--json` | Output the full `FetchResult` (status, headers, body) as JSON. |
 
 Requests are paced like every other Harnery page load: consecutive requests to the same site wait a random 3 to 9 seconds, shared across processes through `~/.cache/harnery/pace.json`, with local and private hosts exempt. `--no-pace` skips it for one run and `HARNERY_PACE=off` disables it machine-wide. The full set of controls is in [Human pace](/cli/browse/#human-pace).
@@ -53,6 +53,8 @@ A redirect within the same origin keeps every header you passed. A redirect to a
 ## Output
 
 The body goes to stdout by default. With `--output`, Harnery writes the HTTP representation bytes exactly as received, before content decoding, regardless of the file extension or `Content-Type`. Byte-mode requests ask the server for identity encoding and do not automatically decompress a response that still carries `Content-Encoding`, so `--headers` continues to describe the saved file. The Bun runtime supports this directly. The Node fallback fails instead of saving altered bytes if a server ignores the identity request and returns content-encoded data. Stdout and `--json` decode the body as text using the `charset` in `Content-Type`, then a `<meta charset>` or `<meta http-equiv="content-type">` declaration in the first 2 KB of an HTML or XML body, then UTF-8; an unknown label falls back to UTF-8. Use `--output` for binary files. `--json` emits the whole `FetchResult` (`{ status, statusText, url, headers, body, cookiesSaved }`) as a single JSON object. When cookies are saved back to the jar, a note is logged to stderr.
+
+`--headers` and `--json` keep cookie names and attributes but replace cookie values, authorization headers and other token headers with `‹redacted›`, because command output often ends up in logs. The body is printed as received. To keep real cookie values, save them with `--store <path>`; that file holds live credentials, so list its cookies by name instead of printing it.
 
 ## Reading pages
 
