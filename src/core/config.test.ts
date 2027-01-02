@@ -1116,45 +1116,6 @@ describe("readAdmissionConfig", () => {
   });
 });
 
-describe("readAdmissionConfig guard programs", () => {
-  const entry = { program: "encoder", resource: "media", args_any: ["-b"], args_none: ["--help"] };
-  const guard = (admission: unknown, local?: unknown) => {
-    const root = makeRoot(JSON.stringify({ admission }));
-    try {
-      if (local) {
-        writeFileSync(
-          join(root, ".harnery", "config.local.jsonc"),
-          JSON.stringify({ admission: local }),
-        );
-      }
-      return readAdmissionConfig(root)?.guard;
-    } finally {
-      removeDir(root);
-    }
-  };
-
-  test("work without a resource for heavy checks, and drop whole when malformed", () => {
-    const programs = [
-      entry,
-      { program: "encoder", resource: "undeclared" },
-      { program: "/opt/encoder", resource: "media" },
-      { program: "other", resource: "media", args_any: "-b" },
-      { program: "other", resource: "media", args_none: [] },
-      "nope",
-    ];
-    expect(guard({ resources: { media: {} }, guard: { programs } })).toEqual({
-      programs: [entry],
-    });
-    expect(guard({ resources: { media: {} }, guard: { programs: [] } })).toBeUndefined();
-  });
-
-  test("turning the resource off on one machine turns its programs off", () => {
-    const shared = { resources: { media: {} }, guard: { resource: "build", programs: [entry] } };
-    expect(guard(shared)?.programs).toHaveLength(1);
-    expect(guard(shared, { resources: { media: false } })).toEqual({ resource: "build" });
-  });
-});
-
 describe("readAutoUpdateConfig", () => {
   test("null without an autoUpdate section", () => {
     const root = makeRoot("{}");

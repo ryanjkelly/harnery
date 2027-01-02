@@ -68,7 +68,7 @@ Use `.harnery/config.local.jsonc` when one machine needs a different value from 
 | `binName`      | string  | `harn`           | Host CLI bin name used in agent-facing prompts (see below) |
 | `timeZone`     | string  | system zone      | IANA zone for human-facing times and new journal timestamps (see below) |
 | `agents`       | object  | see below        | Host-owned agent ritual policy |
-| `admission`    | object  | see [`harn admission`](/cli/admission/#per-resource-defaults) | Per-resource slot limits, timeouts, and memory and processor load limits; `guard` queues heavy checks and named programs for agents |
+| `admission`    | object  | see [`harn admission`](/cli/admission/#per-resource-defaults) | Per-resource slot limits, timeouts, and memory and processor load limits; `guard` queues heavy checks for agents |
 | `coord`        | object  | see below        | Coord-layer settings |
 | `storage`      | object  | see below        | Who can use the project's `.harnery/` state |
 | `artifacts`    | object  | see below        | Working-artifact retention |

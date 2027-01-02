@@ -68,37 +68,11 @@ a rewritten command run in bash with a stub wrapper that keeps `cd`, pipes, and
 the exit code. An agent-hook test confirms the rewrite appears only once the
 config names a resource and that `commit-tree` is denied.
 
-## Amendment, 2027-01-02: programs by name, and Git Bash on Windows
+## Amendment, 2027-01-02: Git Bash on Windows, and no programs by name
 
-The guard knew checks and builds only. A program an agent starts directly, such as
-a renderer, went straight to the processors, even where a project's own wrapper
-for it queues. Separately, the guard ignored every Windows shell. That is right for
-a Windows shell served by hooks inside WSL, whose work runs on another system. It
-was wrong for Harnery running on Windows itself.
-
-**Programs.** `admission.guard.programs` maps the file name of an executable to a
-resource, with `args_any` and `args_none` to leave light uses alone. Nothing is built
-in. A launch is queued only when the command line starts the program directly:
-written out, or through a variable it sets once, to plain text, in a statement that
-always runs, because that is how scripts usually hold a long path. An entry counts only when its resource is declared, so one switch turns off
-both the queue and the match.
-
-**Always durable.** A matched program becomes a job of its own ([ADR
-0319](/decisions/0319-start-queued-jobs-by-load-and-outlive-the-client/)) in foreground and
-background shells alike. Both have limits, and waiting in a queue makes reaching
-them likelier. The cost is that stopping the shell no longer stops the program;
-`admission cancel` does. Checks keep the plain form: they are short, and an agent
-that stops one wants it gone. A program fed by a pipe or a redirect also keeps the
-plain form, because a durable job has no input.
-
-**When in doubt, as written.** A launch inside `bash -c`, a function or an array is
-left alone, and so is one whose variable or input cannot be told from the command
-line. An earlier draft followed all of these. It put several launches into one slot,
-queued commands that were not the program, and lost input. A missed launch costs
-little, because the load limits measure the whole machine; a command changed wrongly
-costs the agent's work.
-
-**Windows.** Claude Code's Bash tool is Git Bash there, so its commands get the same
+**Windows.** The guard ignored every Windows shell. That is right for a Windows shell
+served by hooks inside WSL, whose work runs on another system. It was wrong for Harnery
+running on Windows itself. Claude Code's Bash tool is Git Bash there, so its commands get the same
 rewrite. Two things differ. A native process cannot start the scripts Git Bash
 runs by name, so the slot hands the command back to the same bash. And nothing is
 rewritten when Git Bash could not find the program that would do the queueing.
@@ -111,7 +85,27 @@ on the Git Bash runtime lost all their output, because they cannot write to a
 file another process opened for appending. A cancel also missed them, because that
 runtime breaks the parent links Windows records; cancel now asks its own `ps`.
 
-**Checked with.** Unit cases for each launch form and each exclusion, a full agent-hook
-run per adapter, and rewritten commands run by a real bash through the real command
-line, on Linux and on Windows. Replaying about 71,000 recorded shell commands through
-the old and the new guard gave identical results for checks.
+**Programs by name, tried and removed.** A program an agent starts directly, such as a
+renderer, went straight to the processors. A draft setting, `admission.guard.programs`,
+queued such programs by the name of their executable. It was never released. Programs are
+started through variables, loops and functions far more often than checks are, and each
+review found new commands that the rewrite changed: a function named like the program or
+like `nice`, an option hidden in a variable (`V=--version; encoder "$V"`), a name set
+through `declare -n` or `read "$name"`, input from a numbered file. Following the shell
+that far means being the shell. A launcher in front of the program gets the exact
+arguments, its real input and every caller, scripts included, and needs no parsing. So
+the guard keeps to checks and builds, and a project that wants a program queued installs
+a launcher that calls `admission run`.
+
+**When in doubt, as written.** The same reviews found text that the guard for checks
+misread, and it now leaves more alone. Quotes nested in `"$( ... )"` or `"${ ... }"` end
+where bash ends them. Array elements, the rest of an argument after a substitution
+(`$(npm bin)/tsc`), names that the command line defines as functions, and checks that are
+given an extra open file are not touched. A command line that cannot be followed to its
+end runs as written. A missed check costs little, because the load limits of the queues
+measure the whole machine; a command changed wrongly costs the agent's work.
+
+**Checked with.** Unit cases for each of these, a full agent-hook run per adapter, and a
+rewritten command run by a real bash through the real command line, on Linux and on
+Windows. Replaying about 71,500 recorded shell commands through the guard from before
+this amendment and the new one gave identical results.
