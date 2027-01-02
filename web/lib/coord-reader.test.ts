@@ -2,13 +2,14 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { recordOpenWork } from "../../src/core/agents/state/open-work-writer.ts";
+import { clearOpenWork, recordOpenWork } from "../../src/core/agents/state/open-work-writer.ts";
 import { initializeEventLedgerV3 } from "../../src/core/events/v3/bootstrap.ts";
 import { sha256V3 } from "../../src/core/events/v3/canonical.ts";
 import {
   recordLiveHookSignalV3,
   resolveLiveEventLedgerRouteV3,
 } from "../../src/core/events/v3/live-routing.ts";
+import type { CodecSourceEvidence } from "./codec/contracts";
 import { projectScene } from "./codec/projector";
 import {
   __resetCoordRootCache,
@@ -181,6 +182,81 @@ describe("V3 web coordination reader", () => {
     expect(
       scene.panels.find((panel) => panel.instance_id === "helper")?.parent_instance_id?.value,
     ).toBe("lead");
+  });
+
+  test("Codec keeps a closed session's card when its cache file remains", () => {
+    const root = freshRoot();
+    process.env.HARNERY_COORD_ROOT = root;
+    __resetCoordRootCache();
+    mkdirSync(join(root, ".harnery", "active"), { recursive: true });
+    const now = Date.now();
+    const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+    const cache = (id: string, name: string, minutesAgo: number) =>
+      writeFileSync(
+        join(root, ".harnery", "active", `${id}.json`),
+        JSON.stringify({
+          schema_version: 2,
+          instance_id: id,
+          v3_instance_id: `inst_${id}`,
+          v3_generation_id: `gen_${id}`,
+          name,
+          last_heartbeat: at(minutesAgo),
+          // The end of a turn does not rewrite the cache.
+          activity: "working",
+          activity_updated_at: at(minutesAgo),
+          files_touched: [],
+        }),
+      );
+    cache("lead", "Ximena", 4);
+    cache("helper", "Harriet", 0);
+    recordOpenWork(root, "helper", "turn", process.pid, new Date(now), () => "lead");
+
+    const event = (
+      id: string,
+      type: CodecSourceEvidence["event_type"],
+      minutesAgo: number,
+    ): CodecSourceEvidence => ({
+      schema_version: 2,
+      event_id: id,
+      event_type: type,
+      ts: at(minutesAgo),
+      instance_id: "inst_lead",
+      generation_id: "gen_lead",
+    });
+    const closed = [
+      event("evt_start", "session.started", 6),
+      event("evt_turn", "turn.started", 5),
+      event("evt_stop", "turn.completed", 3),
+      event("evt_end", "session.ended", 1),
+    ];
+    const panels = (events = closed) =>
+      new Map(
+        projectScene({ snapshot: readCachedAgentsForCodec(), events }).panels.map((panel) => [
+          panel.instance_id,
+          panel,
+        ]),
+      );
+
+    // The card stays idle, also after the log tail has moved past its events.
+    for (const events of [closed, []]) {
+      const scene = panels(events);
+      expect(scene.get("lead")?.presence.value).toBe("online");
+      expect(scene.get("lead")?.activity.value).toBe("idle");
+      expect(scene.get("helper")?.parent_instance_id?.value).toBe("lead");
+    }
+
+    // A lead that comes back shows its own new turn.
+    cache("lead", "Ximena", 0);
+    recordOpenWork(root, "lead", "turn", process.pid);
+    const back = panels([...closed, event("evt_back", "turn.started", 0)]);
+    expect(back.get("lead")?.activity.value).toBe("working");
+    expect(back.get("helper")?.parent_instance_id?.value).toBe("lead");
+    clearOpenWork(root, "lead");
+    cache("lead", "Ximena", 4);
+
+    // Without a working helper the ended session leaves the wall.
+    clearOpenWork(root, "helper");
+    expect([...panels().keys()]).toEqual(["helper"]);
   });
 
   test("Codec caches recover a history name instead of a blank or UUID heading", () => {

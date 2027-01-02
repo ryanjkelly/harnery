@@ -348,12 +348,17 @@ export function readAgents(): AgentsSnapshot {
 }
 
 /**
- * Rows for sessions that wait on a helper after their client closed their
- * process (ADR 0317). Their cache is gone and a ledger rotation may have
- * dropped their generation, so the name and title come from durable files.
+ * Rows for sessions that wait on a helper and have no cache file (ADR 0317).
+ * A ledger rotation may also have dropped their generation, so the name and
+ * title come from durable files.
  */
-function waitingParentRows(root: string, cached: ReadonlySet<string>, now: number): Heartbeat[] {
-  return listWaitingParents(root, now)
+function waitingParentRows(
+  root: string,
+  waiting: ReturnType<typeof listWaitingParents>,
+  cached: ReadonlySet<string>,
+  now: number,
+): Heartbeat[] {
+  return waiting
     .filter(({ instance_id }) => !cached.has(instance_id))
     .map(({ instance_id, since }) => {
       const name = historyNameForInstance(instance_id) ?? "";
@@ -391,6 +396,8 @@ export function readCachedAgentsForCodec(): AgentsSnapshot {
   const { invalid, dir, rows } = readCacheDiagnostics();
   const root = coordRoot();
   const now = Date.now();
+  const waiting = listWaitingParents(root, now);
+  const waitingIds = new Set(waiting.map((row) => row.instance_id));
   const all: Heartbeat[] = rows
     .map((row): Heartbeat => {
       const ts = Date.parse(row.last_heartbeat);
@@ -405,9 +412,13 @@ export function readCachedAgentsForCodec(): AgentsSnapshot {
         age_seconds: Number.isFinite(ts)
           ? Math.max(0, Math.floor((now - ts) / 1_000))
           : Number.MAX_SAFE_INTEGER,
+        // A closed process leaves its cache file, which can still say "working".
+        ...(waitingIds.has(row.instance_id)
+          ? { activity: "idle" as const, waiting_on_helper: true }
+          : {}),
       };
     })
-    .concat(waitingParentRows(root, new Set(rows.map((row) => row.instance_id)), now))
+    .concat(waitingParentRows(root, waiting, new Set(rows.map((row) => row.instance_id)), now))
     .sort((left, right) => right.last_heartbeat.localeCompare(left.last_heartbeat));
   const active = all.filter(isActiveRow);
   const stale = all.filter((heartbeat) => !active.includes(heartbeat));

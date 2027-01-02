@@ -36,9 +36,13 @@ T3 Code escaped that rule, so Codec showed helpers without their leads:
 
 ## Consequences
 
-- Codec takes such a lead's name and task from the name history and the session
-  title memory, so the card survives a ledger rotation. The broadcast wall needs
-  the ended generation and loses the card at a rotation until the lead returns.
+- A lead's cache file usually outlives its process, because the stale sweep keeps
+  it while a helper works. Codec then reads the name and task from that file, and
+  ignores its activity, which can still say "working".
+- Without a cache file, Codec takes the name and task from the name history and
+  the session title memory, so the card survives a ledger rotation. The broadcast
+  wall needs the ended generation and loses the card at a rotation until the lead
+  returns.
 - The presence blob still lists live sessions only, because other machines use
   it for coordination as well as display.
 - A lead is not shown between its helper's last turn and its own next one.
