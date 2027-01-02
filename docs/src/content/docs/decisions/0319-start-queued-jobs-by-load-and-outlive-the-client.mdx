@@ -67,7 +67,9 @@ different ages can share a queue directory.
 
 ## Consequences
 
-- A project that sets nothing sees clearer wait messages, and no other change in when jobs start.
+- A project that sets nothing sees clearer wait messages and one change in when jobs start. When
+  callers pass different capacities, a later one no longer starts ahead of an earlier one that
+  is still waiting.
 - An older copy on the same queue still expires entries after six hours. It also
   neither holds nor sees a hold, but it keeps its place in line behind a held job.
 - Two jobs at the front of different queues can read the same calm moment within
