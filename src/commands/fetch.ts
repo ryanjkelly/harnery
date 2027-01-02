@@ -14,9 +14,9 @@ import {
   decodeTextBody,
   detectBinaryContent,
   fetchWithJar,
-  printableHeaders,
 } from "../lib/http/index.ts";
 import { commandPaceGate } from "../lib/pace/index.ts";
+import { printableHeaders } from "../lib/printable-headers.ts";
 import {
   assessSparseScriptedHtml,
   extractQueryHighlights,

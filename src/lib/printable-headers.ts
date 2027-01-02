@@ -1,5 +1,5 @@
-import { REDACTED_MARKER } from "../redact-secrets.ts";
-import { splitSetCookieHeader } from "./client.ts";
+import { splitSetCookieHeader } from "./http/client.ts";
+import { REDACTED_MARKER } from "./redact-secrets.ts";
 
 /**
  * Headers whose whole value is a credential. CSRF tokens are left readable:
