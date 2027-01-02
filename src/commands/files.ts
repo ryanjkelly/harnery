@@ -5,6 +5,12 @@ import type { EmitContext, HarneryProgramContext } from "../commander.ts";
 import { resolveCoordRoot } from "../core/agents/coord-client.ts";
 import { DEFAULT_WEB_PORT, resolveWebPort } from "../core/config.ts";
 import { coordRootId, localCoordRootIdUrl } from "../lib/coord-root-id.ts";
+import {
+  type DenyVerdict,
+  evaluateDeny,
+  FilesConfigError,
+  loadFilesConfig,
+} from "../lib/files-policy.ts";
 import { localFilesOriginUrl, localFileViewerUrl } from "../lib/local-file-url.ts";
 import { readPresence } from "../lib/presence.ts";
 import {
@@ -14,7 +20,14 @@ import {
   TunnelLinkError,
   tunnelFileUrl,
 } from "../lib/tunnel/file-url.ts";
-import { listStates } from "../lib/tunnel/state.ts";
+import { checkPublicAddress, type PublicAddressCheck } from "../lib/tunnel/public-address.ts";
+import {
+  isTunnelStateLive,
+  listStates,
+  type ProcessAliveCheck,
+  type TunnelState,
+  tunnelTargetPort,
+} from "../lib/tunnel/state.ts";
 import {
   ensureViewerStarted,
   readViewerStartConfig,
@@ -150,13 +163,25 @@ function canonicalRepoPath(input: string, coordRoot: string): string {
   return relPath.split(path.sep).join("/");
 }
 
+/** The file viewer's deny policy blocks this file, so any link to it would fail. */
+export class FileDeniedError extends Error {
+  constructor(relPath: string, verdict: Extract<DenyVerdict, { denied: true }>) {
+    super(`the file viewer will not serve ${relPath}: blocked by policy (${verdict.pattern})`);
+    this.name = "FileDeniedError";
+  }
+}
+
 /**
  * Mint the local browser URL for a file under the dashboard's coord root.
  * HTML defaults to the isolated files origin so scripts and relative assets
- * work. Other files default to the dashboard viewer.
+ * work. Other files default to the dashboard viewer. Throws FileDeniedError
+ * when the viewer's own policy blocks the file, and FilesConfigError when that
+ * policy is unreadable, because the viewer then serves nothing.
  */
 export function mintLocalFileUrl(input: string, options: LocalFileUrlOptions): LocalFileUrl {
   const relPath = canonicalRepoPath(input, options.coordRoot);
+  const verdict = evaluateDeny(relPath, loadFilesConfig(options.coordRoot));
+  if (verdict.denied) throw new FileDeniedError(relPath, verdict);
   const requestedMode = options.mode ?? "auto";
   const mode = requestedMode === "auto" ? (isHtmlPath(relPath) ? "raw" : "viewer") : requestedMode;
   const url =
@@ -164,6 +189,53 @@ export function mintLocalFileUrl(input: string, options: LocalFileUrlOptions): L
       ? localFilesOriginUrl(relPath, options.port)
       : localFileViewerUrl(relPath, options.port);
   return { url, relPath, mode };
+}
+
+/**
+ * The file's URL on a live tunnel whose public address still exists. A tunnel
+ * whose address is gone is skipped, since its link could never open. An address
+ * that could not be confirmed is still used, with a warning.
+ */
+export async function reachableTunnelFileUrl(
+  local: LocalFileUrl,
+  port: number,
+  states: TunnelState[],
+  options: {
+    warn: (message: string) => void;
+    checkAddress?: (state: TunnelState) => Promise<PublicAddressCheck>;
+    processAlive?: ProcessAliveCheck;
+  },
+): Promise<string> {
+  const checkAddress = options.checkAddress ?? ((state) => checkPublicAddress(state));
+  const live = states.filter(
+    (state) => tunnelTargetPort(state) === port && isTunnelStateLive(state, options.processAlive),
+  );
+  const checked = await Promise.all(
+    live.map(async (state) => ({ state, check: await checkAddress(state) })),
+  );
+  const gone = checked.filter(({ check }) => check.state === "gone").map(({ state }) => state);
+  const usable = checked.filter(({ check }) => check.state !== "gone");
+  let url: string;
+  try {
+    url = tunnelFileUrl(
+      local,
+      port,
+      usable.map(({ state }) => state),
+      options.processAlive,
+    );
+  } catch (error) {
+    if (!(error instanceof TunnelLinkError) || gone.length === 0) throw error;
+    const names = gone.map((state) => `[${state.name}] ${state.url}`).join(", ");
+    throw new TunnelLinkError(
+      `${error.message}; the public address of a running tunnel no longer exists: ${names}`,
+      `${error.hint}. Stop a tunnel whose address is gone before reusing its name`,
+    );
+  }
+  const chosen = usable.find(({ state }) => new URL(state.url).origin === new URL(url).origin);
+  if (chosen && chosen.check.state !== "answers") {
+    options.warn(`this link may not open: tunnel [${chosen.state.name}]: ${chosen.check.detail}`);
+  }
+  return url;
 }
 
 /**
@@ -314,9 +386,31 @@ export function registerFilesCommand(
           }
           const useTunnel =
             opts.tunnel === true || (opts.local !== true && readPresence().state === "mobile");
-          const url = useTunnel ? tunnelFileUrl(result, port, listStates(coordRoot)) : result.url;
+          const url = useTunnel
+            ? await reachableTunnelFileUrl(result, port, listStates(coordRoot), {
+                warn: (message) => emit.log(message, "warn"),
+              })
+            : result.url;
           emit.text(`${url}\n`);
         } catch (error) {
+          if (error instanceof FileDeniedError) {
+            emit.error({
+              code: "file_denied",
+              message: error.message,
+              hint: "No link to this file would open, so none was printed. Show its contents another way.",
+            });
+            emit.setExitCode(1);
+            return;
+          }
+          if (error instanceof FilesConfigError) {
+            emit.error({
+              code: "files_config_error",
+              message: error.message,
+              hint: "The file viewer serves nothing until the files section of .harnery/config.jsonc is valid.",
+            });
+            emit.setExitCode(1);
+            return;
+          }
           if (error instanceof TunnelLinkError) {
             emit.error({ code: "no_tunnel_for_file", message: error.message, hint: error.hint });
             emit.setExitCode(1);

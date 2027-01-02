@@ -33,8 +33,13 @@ reports the cause and leaves stdout empty.
 
 The check compares opaque SHA-256 digests; the dashboard does not return its
 absolute filesystem path. Use `--no-verify` only when you intentionally need to
-construct a URL while the dashboard is unavailable. The command never bypasses
-the file server's deny rules.
+construct a URL while the dashboard is unavailable.
+
+The file viewer refuses some files: the built-in secret patterns and the
+project's own [`files.deny_globs`](/reference/config-schema/). For those, `url`
+prints no link, exits 1 with the code `file_denied`, and names the pattern that
+blocked the file. This holds for every option, including `--tunnel` and
+`--no-verify`. The command and the viewer use the same matcher.
 
 ## Starting the dashboard
 
@@ -94,5 +99,7 @@ harn tunnel up --name pages --target 127.0.0.1:4276 \
 
 Other files need a dashboard tunnel whose scope covers `/files`, `/api/file`,
 and `/_next`. The command picks the newest live tunnel on the dashboard port
-whose Host and path scope serve the file. When none does, it prints nothing to
-stdout and names the `tunnel up` command that would.
+whose Host and path scope serve the file. It skips a tunnel whose public address
+no longer exists, and warns on stderr when it could not confirm that the address
+works. When no tunnel is left, it prints nothing to stdout and names the
+`tunnel up` command that would.

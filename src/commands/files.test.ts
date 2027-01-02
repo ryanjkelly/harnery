@@ -11,6 +11,7 @@ import type { TunnelState } from "../lib/tunnel/state.ts";
 import {
   FILES_ORIGIN_HOST,
   mintLocalFileUrl,
+  reachableTunnelFileUrl,
   registerFilesCommand,
   TunnelLinkError,
   tunnelFileUrl,
@@ -219,6 +220,60 @@ describe("files url command", () => {
   });
 });
 
+describe("files url on a file the viewer blocks", () => {
+  function policyFixture(files: unknown): string {
+    const root = fixture();
+    mkdirSync(join(root, ".harnery"), { recursive: true });
+    writeFileSync(join(root, ".harnery", "config.jsonc"), JSON.stringify({ files }));
+    mkdirSync(join(root, "private"), { recursive: true });
+    writeFileSync(join(root, "private", "page.html"), "<p>private</p>");
+    writeFileSync(join(root, ".env"), "A=1");
+    return root;
+  }
+
+  async function run(root: string, ...args: string[]) {
+    const output = captureEmit();
+    const program = createHarneryProgram({
+      emit: output.emit,
+      context: { repoRoot: root },
+      skipCommands: ["web"],
+    });
+    await program.parseAsync(["files", "url", ...args], { from: "user" });
+    return output;
+  }
+
+  test("refuses with the matching rule and prints no link, in every link form", async () => {
+    const root = policyFixture({ deny_globs: ["**/private/**"] });
+    for (const extra of [[], ["--tunnel"], ["--raw"], ["--viewer"], ["--local"]]) {
+      const output = await run(root, "private/page.html", "--no-verify", ...extra);
+      expect(output.text).toEqual([]);
+      expect(output.exitCodes).toEqual([1]);
+      expect(output.errors[0]).toMatchObject({
+        code: "file_denied",
+        message:
+          "the file viewer will not serve private/page.html: blocked by policy (**/private/**)",
+      });
+    }
+  });
+
+  test("applies the viewer's built-in rules too, and still links other files", async () => {
+    const root = policyFixture({ deny_globs: ["**/private/**"] });
+    expect((await run(root, ".env", "--no-verify")).errors[0]).toMatchObject({
+      code: "file_denied",
+    });
+    const allowed = await run(root, "docs/notes.md", "--no-verify", "--local");
+    expect(allowed.errors).toEqual([]);
+    expect(allowed.text).toHaveLength(1);
+  });
+
+  test("reports an unreadable policy, because the viewer then serves nothing", async () => {
+    const root = policyFixture({ deny_globs: ["private/**"] });
+    const output = await run(root, "docs/notes.md", "--no-verify", "--local");
+    expect(output.text).toEqual([]);
+    expect(output.errors[0]).toMatchObject({ code: "files_config_error" });
+  });
+});
+
 function captureEmit(): {
   emit: EmitContext;
   text: string[];
@@ -414,5 +469,47 @@ describe("tunnelFileUrl", () => {
       { from: "user" },
     );
     expect(conflictOut.errors[0]).toMatchObject({ code: "conflicting_url_modes" });
+  });
+});
+
+describe("reachableTunnelFileUrl", () => {
+  const pages = (name: string, started: string) =>
+    tunnelState({
+      name,
+      url: `https://${name}.example`,
+      vhost: FILES_ORIGIN_HOST,
+      started_at: started,
+    });
+  const states = [pages("older", "2026-09-01T00:00:00Z"), pages("newer", "2026-10-01T00:00:00Z")];
+
+  async function link(check: Record<string, "answers" | "gone" | "disconnected" | "unknown">) {
+    const local = mintLocalFileUrl("docs/page name.html", { coordRoot: fixture(), port: 4276 });
+    const warnings: string[] = [];
+    const url = await reachableTunnelFileUrl(local, 4276, states, {
+      warn: (message) => warnings.push(message),
+      checkAddress: async (state) => ({ state: check[state.name] ?? "unknown", detail: "why" }),
+      processAlive: alive,
+    });
+    return { url, warnings };
+  }
+
+  test("skips a tunnel whose public address is gone", async () => {
+    expect(await link({ newer: "gone", older: "answers" })).toEqual({
+      url: "https://older.example/docs/page%20name.html",
+      warnings: [],
+    });
+  });
+
+  test("names the dead address when no tunnel is left", async () => {
+    await expect(link({ newer: "gone", older: "gone" })).rejects.toMatchObject({
+      name: "TunnelLinkError",
+      message: expect.stringContaining("no longer exists: [older] https://older.example"),
+    });
+  });
+
+  test("keeps an address it could not confirm, with a warning", async () => {
+    const { url, warnings } = await link({ newer: "unknown", older: "answers" });
+    expect(url).toBe("https://newer.example/docs/page%20name.html");
+    expect(warnings).toEqual(["this link may not open: tunnel [newer]: why"]);
   });
 });
