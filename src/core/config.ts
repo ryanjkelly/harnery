@@ -33,7 +33,6 @@
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import type { CpuHoldConfig, MemoryHoldConfig } from "../lib/admission-hold.ts";
 import {
   CORNERS,
   type Corner,
@@ -1155,15 +1154,26 @@ export function doctorEnvironmentFindings(coordRoot?: string | null): {
 }
 
 /** Wait at the front of the queue while Linux memory pressure is high (PSI `full avg10`). */
-export type AdmissionPressureConfig = MemoryHoldConfig;
+export interface AdmissionPressureConfig {
+  psi_full_avg10: number;
+  max_wait_seconds: number;
+}
+
+/** Wait at the front of the queue while far more tasks want a processor than there are. */
+export interface AdmissionCpuConfig {
+  runnable_per_cpu: number;
+  max_wait_seconds: number;
+  release_per_cpu?: number;
+  sustained_seconds?: number;
+  settle_seconds?: number;
+}
 
 /** Per-resource defaults for `admission run`; command-line flags win. */
 export interface AdmissionResourceConfig {
   capacity?: number;
   timeout_minutes?: number;
   defer_on_pressure?: AdmissionPressureConfig;
-  /** Wait at the front of the queue while far more tasks want a processor than there are. */
-  defer_on_cpu?: CpuHoldConfig;
+  defer_on_cpu?: AdmissionCpuConfig;
 }
 
 export interface AdmissionProjectConfig {

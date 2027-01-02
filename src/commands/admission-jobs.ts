@@ -17,7 +17,7 @@ import {
   agentLabel,
   resolveAgentIdentity,
 } from "../core/agents/git-activity.ts";
-import { resolveBinName, resolveTimeZone } from "../core/config.ts";
+import { resolveTimeZone } from "../core/config.ts";
 import { findCoordRoot } from "../core/hooks/resolve/coord-root.ts";
 import {
   AdmissionAbortedError,
@@ -82,9 +82,9 @@ export function jobsBaseDir(): string {
 }
 
 /** The agent session running this command, when coordination can tell. */
-export function callerIdentity(): AgentIdentity | undefined {
+export function callerIdentity(projectRoot?: string): AgentIdentity | undefined {
   try {
-    const root = findCoordRoot();
+    const root = projectRoot ?? findCoordRoot();
     return (root ? resolveAgentIdentity(root) : null) ?? undefined;
   } catch {
     return undefined;
@@ -116,7 +116,7 @@ function nowIso(): string {
 export type JobRequest = Pick<
   DurableJobDocument,
   "resource" | "capacity" | "label" | "argv" | "defer_on_pressure" | "defer_on_cpu" | "output"
-> & { timeoutMinutes: number };
+> & { timeoutMinutes: number; projectRoot?: string };
 
 export interface LaunchedJob {
   jobId: string;
@@ -127,7 +127,7 @@ export interface LaunchedJob {
 /** Record a job and start its supervisor. Undefined after reporting why it could not. */
 export async function launchJob(
   emit: EmitContext,
-  { timeoutMinutes, ...request }: JobRequest,
+  { timeoutMinutes, projectRoot, ...request }: JobRequest,
 ): Promise<LaunchedJob | undefined> {
   const cliScript = process.argv[1];
   if (!cliScript) {
@@ -144,7 +144,7 @@ export async function launchJob(
   try {
     pruneJobs(base);
     jobDir = createJobDir(base, jobId);
-    const owner = callerIdentity();
+    const owner = callerIdentity(projectRoot);
     writeJobDocument(jobDir, {
       schema_version: DURABLE_JOB_SCHEMA_VERSION,
       job_id: jobId,
@@ -152,6 +152,7 @@ export async function launchJob(
       cwd: process.cwd(),
       created_at: nowIso(),
       ...(owner ? { owner } : {}),
+      time_zone: resolveTimeZone(projectRoot),
     });
     if (request.output === "split") {
       writeFileSync(join(jobDir, DURABLE_JOB_STDOUT_FILENAME), "");
@@ -325,7 +326,7 @@ export async function superviseJob(emit: EmitContext, opts: SuperviseOptions): P
       const queue = { resource: job.resource, waiting_since: startedAt, message };
       save({ ...status, queue });
     };
-    const announcer = new WaitAnnouncer(job.resource, resolveTimeZone(), say);
+    const announcer = new WaitAnnouncer(job.resource, job.time_zone ?? resolveTimeZone(), say);
     try {
       handle = await acquireAdmission(
         { dir: admissionBaseDir(), resource: job.resource, capacity: job.capacity },
@@ -478,8 +479,8 @@ class OutputCopy {
   }
 }
 
-function jobCommand(action: "attach" | "cancel", jobDir: string): string {
-  return `${resolveBinName()} admission ${action} ${jobDir}`;
+function jobCommand(bin: string, action: "attach" | "cancel", jobDir: string): string {
+  return `${bin} admission ${action} ${jobDir}`;
 }
 
 const EXIT_ON: Partial<Record<NodeJS.Signals, number>> = { SIGTERM: 143, SIGHUP: 129 };
@@ -489,7 +490,11 @@ const EXIT_ON: Partial<Record<NodeJS.Signals, number>> = { SIGTERM: 143, SIGHUP:
  * the exit code to pass on. With `ownsJob`, Ctrl-C cancels the job; without
  * it, Ctrl-C only ends the view.
  */
-export async function followJob(jobDir: string, options: { ownsJob: boolean }): Promise<number> {
+export async function followJob(
+  jobDir: string,
+  options: { ownsJob: boolean; bin: string },
+): Promise<number> {
+  const { bin } = options;
   const dir = resolve(jobDir);
   const copies = [
     new OutputCopy(join(dir, DURABLE_JOB_STDOUT_FILENAME), process.stdout),
@@ -503,7 +508,7 @@ export async function followJob(jobDir: string, options: { ownsJob: boolean }): 
   let interrupted = false;
   const onInterrupt = (): void => {
     if (!options.ownsJob) {
-      note(`The job carries on. Cancel it with: ${jobCommand("cancel", dir)}`);
+      note(`The job carries on. Cancel it with: ${jobCommand(bin, "cancel", dir)}`);
       process.exit(130);
     }
     if (interrupted) process.exit(130);
@@ -512,7 +517,9 @@ export async function followJob(jobDir: string, options: { ownsJob: boolean }): 
     note("Cancelling the job. Press Ctrl-C again to leave without waiting for it to stop.");
   };
   const onStop = (signal: NodeJS.Signals): void => {
-    note(`This client was stopped; the job carries on. Reconnect: ${jobCommand("attach", dir)}`);
+    note(
+      `This client was stopped; the job carries on. Reconnect: ${jobCommand(bin, "attach", dir)}`,
+    );
     process.exit(EXIT_ON[signal] ?? 1);
   };
   process.on("SIGINT", onInterrupt);
@@ -538,7 +545,7 @@ export async function followJob(jobDir: string, options: { ownsJob: boolean }): 
         unreadableSince = undefined;
         const report = outcome.report;
         if (report.terminal || report.state === "dead") {
-          reportEnd(report);
+          reportEnd(report, bin);
           return attachedExitCode(report, constants.signals);
         }
         const message = report.queue?.message;
@@ -560,7 +567,7 @@ export async function followJob(jobDir: string, options: { ownsJob: boolean }): 
   }
 }
 
-function reportEnd(report: DurableJobReport): void {
+function reportEnd(report: DurableJobReport, bin: string): void {
   if (report.state === "dead") {
     note(`The job's supervisor died before the job ended. Its notes: ${report.log_path}`, "warn");
   } else if (report.ended_by === "cancelled") {
@@ -568,7 +575,7 @@ function reportEnd(report: DurableJobReport): void {
   } else if (report.ended_by === "queue-timeout") {
     note(
       `No ${report.resource} slot became free in time; the command never ran. ` +
-        `See who holds it: ${resolveBinName()} admission status --resource ${report.resource}`,
+        `See who holds it: ${bin} admission status --resource ${report.resource}`,
       "warn",
     );
   } else if (report.signal !== null) {
@@ -577,9 +584,11 @@ function reportEnd(report: DurableJobReport): void {
 }
 
 /** Say how to get back to a job, before anything can interrupt the client. */
-export function announceJob(jobDir: string): void {
-  note(`This job survives if this command is stopped. Reconnect: ${jobCommand("attach", jobDir)}`);
-  note(`Cancel it with Ctrl-C or: ${jobCommand("cancel", jobDir)}`);
+export function announceJob(jobDir: string, bin: string): void {
+  note(
+    `This job survives if this command is stopped. Reconnect: ${jobCommand(bin, "attach", jobDir)}`,
+  );
+  note(`Cancel it with Ctrl-C or: ${jobCommand(bin, "cancel", jobDir)}`);
 }
 
 // ---------------------------------------------------------------------------

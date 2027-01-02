@@ -244,6 +244,8 @@ function describeJobReport(report: DurableJobReport, nowMs: number): string {
 }
 
 export function registerAdmissionCommand(program: Command, emit: EmitContext): void {
+  // The name this CLI was started as; a project's setting can name another one.
+  const bin = (projectRoot?: string): string => program.name() || resolveBinName(projectRoot);
   const admission = program
     .command("admission")
     .description(
@@ -418,6 +420,7 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
           capacity,
           label,
           timeoutMinutes,
+          ...(opts.projectRoot ? { projectRoot: opts.projectRoot } : {}),
           ...(resourceConfig?.defer_on_pressure
             ? { defer_on_pressure: resourceConfig.defer_on_pressure }
             : {}),
@@ -427,15 +430,15 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
         if (!launched) return;
         const { jobId, jobDir, pid } = launched;
         if (opts.durable) {
-          announceJob(jobDir);
-          setExit(emit, await followJob(jobDir, { ownsJob: true }));
+          announceJob(jobDir, bin(opts.projectRoot));
+          setExit(emit, await followJob(jobDir, { ownsJob: true, bin: bin(opts.projectRoot) }));
           return;
         }
         const logPath = join(jobDir, DURABLE_JOB_LOG_FILENAME);
         emit.log(`detached job ${jobId} (supervisor pid ${pid})`, "info");
         emit.log(`job dir: ${jobDir}`, "info");
         emit.log(`log: ${logPath}`, "info");
-        emit.log(`reconnect: ${resolveBinName()} admission wait ${jobDir}`, "info");
+        emit.log(`reconnect: ${bin(opts.projectRoot)} admission wait ${jobDir}`, "info");
         if (opts.json) {
           emit.data({
             detached: true,
@@ -450,7 +453,7 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
       }
 
       const dir = admissionBaseDir();
-      const owner = callerIdentity();
+      const owner = callerIdentity(opts.projectRoot);
       const say = (message: string): void => emit.log(message, "info");
       const announcer = new WaitAnnouncer(opts.resource, resolveTimeZone(opts.projectRoot), say);
       let handle: Awaited<ReturnType<typeof acquireAdmission>>;
@@ -476,7 +479,7 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
           emit.error({
             code: "admission_timeout",
             message: err.message,
-            hint: `${resolveBinName()} admission status --resource ${opts.resource} lists current holders`,
+            hint: `${bin(opts.projectRoot)} admission status --resource ${opts.resource} lists current holders`,
           });
           setExit(emit, 4);
           return;
@@ -620,7 +623,7 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
         setExit(emit, 1);
         return;
       }
-      setExit(emit, await followJob(jobDir, { ownsJob: false }));
+      setExit(emit, await followJob(jobDir, { ownsJob: false, bin: bin() }));
     });
 
   // ------------------------------------------------------------------ cancel

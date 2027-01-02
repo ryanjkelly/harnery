@@ -10,7 +10,8 @@
 // Lexical filename order is enqueue order in BOTH directories. Admission is
 // an atomic rename tickets/ → held/. A waiter may rename only when the live
 // held count is under capacity AND its ticket is among the first
-// (capacity − heldCount) live tickets. After renaming it re-lists held/: if
+// (capacity − heldCount) live tickets, taking the smallest capacity among its
+// own and those of the tickets in front. After renaming it re-lists held/: if
 // live holders exceed capacity and its file is not among the capacity
 // lexically-oldest, it renames itself back and rejoins the queue — the
 // transient over-admission race self-corrects. Any participant prunes entries
@@ -500,7 +501,12 @@ export async function acquireAdmission(
         continue;
       }
       const free = config.capacity - liveHeld.length;
-      let admit = free > 0 && myIndex < free;
+      // Callers can allow different capacities. Starting beside a ticket in
+      // front means overtaking it unless its own capacity leaves room as well.
+      const shared = liveTickets
+        .slice(0, myIndex)
+        .reduce((least, { entry }) => Math.min(least, entry.capacity ?? least), config.capacity);
+      let admit = myIndex < shared - liveHeld.length;
       let hold: HoldState | undefined;
       let nextLookMs = pollMs;
       if (gate) {

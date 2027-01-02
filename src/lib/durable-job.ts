@@ -92,6 +92,8 @@ export interface DurableJobDocument {
   defer_on_cpu?: CpuHoldConfig;
   /** `split` keeps stdout and stderr in separate files that an attached client replays. */
   output?: "split";
+  /** Zone for the times in waiting messages, from the client's project. */
+  time_zone?: string;
 }
 
 export interface DurableJobStatus {
@@ -284,6 +286,7 @@ export function readJobDocument(jobDir: string): DurableJobDocument | null {
     ...readDeferOnPressure(parsed.defer_on_pressure),
     ...readDeferOnCpu(parsed.defer_on_cpu),
     ...(parsed.output === "split" ? { output: "split" as const } : {}),
+    ...(typeof parsed.time_zone === "string" ? { time_zone: parsed.time_zone } : {}),
     ...readOwner(parsed.owner),
   };
 }
