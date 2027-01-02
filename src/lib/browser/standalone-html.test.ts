@@ -158,6 +158,29 @@ describe("standalone HTML snapshots", () => {
     expect(snapshot.html).toContain('name="harnery:snapshot-source"');
   });
 
+  test("keeps commas inside srcset URLs", async () => {
+    const browser = new Browser({ profileDir: profile(), navigationTimeout: 10_000 });
+    browsers.push(browser);
+    await browser.open();
+    await browser.navigate(fixtureOrigin);
+    const embedded = `data:image/png;base64,${PIXEL_PNG.toString("base64")}`;
+    await browser.evaluate(`document.body.insertAdjacentHTML("beforeend", \`<picture>
+        <source id="embedded" srcset="${embedded}">
+        <source id="mixed" srcset="${embedded} 1x, /assets/huge.png?fit=2,2 2x">
+        <source id="bare" srcset="/assets/huge.png?a, /assets/huge.png?b 2x,/assets/huge.png?c 3x">
+        <img alt="">
+      </picture>\`)`);
+    const requested: string[] = [];
+    fixtureServer.on("request", (request) => requested.push(request.url ?? ""));
+    const { html } = await browser.standaloneHtml({ maxResourceBytes: 1024 });
+
+    const huge = `${fixtureOrigin}/assets/huge.png`;
+    expect(html).toContain(`id="embedded" srcset="${embedded}"`);
+    expect(html).toContain(`id="mixed" srcset="${embedded} 1x, ${huge}?fit=2,2 2x"`);
+    expect(html).toContain(`id="bare" srcset="${huge}?a, ${huge}?b 2x, ${huge}?c 3x"`);
+    expect(requested.filter((url) => !url.startsWith("/assets/"))).toEqual([]);
+  });
+
   test("leaves the live page untouched", async () => {
     const browser = new Browser({ profileDir: profile(), navigationTimeout: 10_000 });
     browsers.push(browser);

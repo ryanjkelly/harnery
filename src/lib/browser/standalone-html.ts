@@ -273,17 +273,17 @@ export function buildStandaloneHtmlScript(): (
     await applyAttrs(inlineAttrs, true);
     await applyAttrs(absoluteAttrs, false);
 
-    // srcset is a comma-separated list of `url descriptor` pairs.
+    // A srcset URL runs to the next whitespace and may contain commas, as every
+    // data: URI does. Only a comma after the URL or its descriptor separates candidates.
+    const srcsetCandidate = /([^\s,](?:\S*[^\s,])?)(?:,|\s([^,]*)|$)/g;
     for (const el of Array.from(doc.querySelectorAll("img[srcset], source[srcset]"))) {
       const raw = el.getAttribute("srcset");
       if (!raw) continue;
       const rewritten: string[] = [];
-      for (const candidate of raw.split(",")) {
-        const parts = candidate.trim().split(/\s+/);
-        const url = parts.shift();
+      for (const [, url, descriptor] of raw.matchAll(srcsetCandidate)) {
         if (!url) continue;
         const next = (await resolveRef(url, base, true)) ?? url;
-        rewritten.push([next, ...parts].join(" "));
+        rewritten.push(`${next} ${descriptor?.trim() ?? ""}`.trim());
       }
       if (rewritten.length) el.setAttribute("srcset", rewritten.join(", "));
     }
