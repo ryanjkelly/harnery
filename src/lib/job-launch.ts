@@ -45,8 +45,11 @@ let scopeWorks: boolean | undefined;
 export function ownScope(unit: string, argv: string[]): string[] {
   if (process.platform !== "linux" || coordEnv("JOB_SCOPE") === "off") return argv;
   scopeWorks ??=
-    spawnSync("systemd-run", [...SCOPE, "--", "true"], { stdio: "ignore", timeout: 5_000 })
-      .status === 0;
+    spawnSync("systemd-run", [...SCOPE, "--", "true"], {
+      stdio: "ignore",
+      timeout: 5_000,
+      windowsHide: true,
+    }).status === 0;
   if (!scopeWorks) return argv;
   let slice: string | undefined;
   try {
