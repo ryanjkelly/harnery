@@ -49,7 +49,7 @@ import {
   writeJobStatus,
 } from "../lib/durable-job.ts";
 import { coordEnv } from "../lib/env.ts";
-import { launchSurvivor } from "../lib/job-launch.ts";
+import { LOG_FLAGS, launchSurvivor } from "../lib/job-launch.ts";
 import { startToken } from "../lib/process-identity.ts";
 
 /**
@@ -207,14 +207,41 @@ function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
   }
 }
 
+/**
+ * Windows pids of everything a Git Bash process started. Its runtime replaces
+ * processes as it starts programs, which breaks the parent links Windows keeps
+ * and hides most of the tree from taskkill. Its own `ps` still knows them.
+ */
+function gitBashTree(pid: number, bash: string): number[] {
+  const listing = spawnSync(bash, ["-c", "/usr/bin/ps -e"], {
+    windowsHide: true,
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  const rows = (listing.stdout ?? "").split("\n").flatMap((line) => {
+    const [, id, parent, group, windows] =
+      /^[A-Z]?\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s/.exec(line) ?? [];
+    return id ? [{ id, parent, group, windows: Number(windows) }] : [];
+  });
+  const found = new Set(rows.filter((row) => row.windows === pid));
+  // A Set visits members added while it is walked, so this follows the whole tree.
+  for (const member of found) {
+    for (const row of rows) {
+      if (row.parent === member.id || row.group === member.group) found.add(row);
+    }
+  }
+  return [...found].map((row) => row.windows);
+}
+
 /** Stop a command and everything it started: politely, then by force. */
-async function stopTree(pid: number): Promise<void> {
+async function stopTree(pid: number, executable: string): Promise<void> {
   if (process.platform === "win32") {
+    // System32 has a bash.exe too, which starts a Linux guest.
+    const bash = /[\\/]bash(\.exe)?$/i.test(executable) && !/system32/i.test(executable);
+    const pids = new Set([pid, ...(bash ? gitBashTree(pid, executable) : [])]);
     // Windows has no polite request that a console program would receive.
-    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
-      windowsHide: true,
-      stdio: "ignore",
-    });
+    const targets = [...pids].flatMap((each) => ["/PID", String(each)]);
+    spawnSync("taskkill", [...targets, "/T", "/F"], { windowsHide: true, stdio: "ignore" });
     return;
   }
   const deadline = performance.now() + STOP_GRACE_MS;
@@ -279,7 +306,7 @@ export async function superviseJob(emit: EmitContext, opts: SuperviseOptions): P
   const stop = (): void => {
     queueAbort.abort();
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
-      stopping ??= stopTree(child.pid);
+      stopping ??= stopTree(child.pid, job.argv[0] as string);
     }
   };
   const onSignal = (signal: NodeJS.Signals): void => {
@@ -358,9 +385,11 @@ export async function superviseJob(emit: EmitContext, opts: SuperviseOptions): P
     }
 
     const split = job.output === "split";
-    const open = (name: string): number => openSync(join(jobDir, name), "a");
-    const out = open(split ? DURABLE_JOB_STDOUT_FILENAME : DURABLE_JOB_LOG_FILENAME);
-    outFd = out;
+    const open = (name: string): number => openSync(join(jobDir, name), LOG_FLAGS);
+    // On Windows the combined log has one handle, which is already our stdout.
+    const ours = !split && process.platform === "win32";
+    const out = ours ? 1 : open(split ? DURABLE_JOB_STDOUT_FILENAME : DURABLE_JOB_LOG_FILENAME);
+    if (!ours) outFd = out;
     const err = split ? open(DURABLE_JOB_STDERR_FILENAME) : out;
     if (split) errFd = err;
 
@@ -636,7 +665,9 @@ export async function cancelJob(
       // Nobody is left to read the request. Stop the command itself, but only
       // when its start time proves the pid is still the same process.
       const child = outcome.report.child;
-      if (child?.start && recordedProcessAlive(child.pid, child.start)) await stopTree(child.pid);
+      if (child?.start && recordedProcessAlive(child.pid, child.start)) {
+        await stopTree(child.pid, job.argv[0] as string);
+      }
       emit.log(`cancelled: ${job.label} (its supervisor had already died)`, "info");
       return 0;
     }

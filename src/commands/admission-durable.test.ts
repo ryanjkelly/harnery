@@ -33,6 +33,8 @@ import { cancelJob, superviseJob } from "./admission-jobs.ts";
 
 const CLI = resolve(import.meta.dir, "..", "cli.ts");
 const POSIX = process.platform !== "win32";
+const GIT_BASH = "C:/Program Files/Git/usr/bin/bash.exe";
+const BASH = POSIX ? "bash" : "C:\\Program Files\\Git\\bin\\bash.exe";
 
 const roots: string[] = [];
 const strays: number[] = [];
@@ -176,6 +178,27 @@ describe("what the caller gets", () => {
     expect(box.holders()).toBe(0);
   }, 30_000);
 
+  // Git Bash and its tools lose their output to a log opened for appending.
+  test.if(POSIX || existsSync(BASH))(
+    "a shell's output lands in order, in the split logs and in a detached job's one log",
+    async () => {
+      const box = new Sandbox();
+      const script = "echo one; echo two >&2; uname > /dev/null; echo three; exit 7";
+      const client = box.durable([BASH, "-c", script]);
+      expect(await client.exit).toBe(7);
+      expect(client.stdout().toString()).toBe("one\nthree\n");
+      expect(client.stderr()).toContain("two\n");
+
+      const args = ["run", "--detach", "--json", "--resource", "t", "--", BASH, "-c", script];
+      const launch = box.admission(args);
+      expect(await launch.exit).toBe(0);
+      const { job_dir } = JSON.parse(launch.stdout().toString()) as { job_dir: string };
+      await until(() => readJobStatus(job_dir)?.state === "completed");
+      expect(readFileSync(join(job_dir, "job.log"), "utf8")).toContain("one\ntwo\nthree\n");
+    },
+    30_000,
+  );
+
   test.if(POSIX)(
     "a command killed by a signal exits as 128 plus the signal",
     async () => {
@@ -286,6 +309,24 @@ setInterval(() => {}, 1000);
       client.process.kill("SIGINT");
       expect(await client.exit).toBe(130);
       for (const pid of pids) await until(() => !processAlive(pid), 5_000);
+      expect(box.holders()).toBe(0);
+    },
+    30_000,
+  );
+
+  test.if(!POSIX && existsSync(GIT_BASH))(
+    "admission cancel reaches what Git Bash started behind broken parent links",
+    async () => {
+      const box = new Sandbox();
+      const inner = "read p < /proc/$$/winpid; echo $p > pid.txt; /usr/bin/sleep 50; true";
+      const runner = [GIT_BASH, "-c", '"$@"; exit $?', "bash"];
+      box.durable([...runner, "/usr/bin/timeout", "60", "/usr/bin/bash", "-c", inner]);
+      const job = await box.running();
+      const file = join(box.dir, "pid.txt");
+      const pid = await until(() => existsSync(file) && Number(readFileSync(file, "utf8")));
+      strays.push(pid);
+      expect(await box.admission(["cancel", job]).exit).toBe(0);
+      await until(() => !processAlive(pid));
       expect(box.holders()).toBe(0);
     },
     30_000,

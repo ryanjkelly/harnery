@@ -64,13 +64,21 @@ export function ownScope(unit: string, argv: string[]): string[] {
   ];
 }
 
+/**
+ * How to open a log that child processes write to. Programs built on the
+ * Cygwin runtime (everything in Git Bash) lose all output to a Windows handle
+ * opened for appending, so there the file is opened for writing, and whoever
+ * shares it must share the one handle.
+ */
+export const LOG_FLAGS = process.platform === "win32" ? "w" : "a";
+
 /** Runs in the launcher: start the command, print its pid, and exit. */
 function launcherScript(argv: string[], logPath: string): string {
   return `
 const { spawn } = require("node:child_process");
 const { openSync } = require("node:fs");
 const [file, ...args] = ${JSON.stringify(argv)};
-const fd = openSync(${JSON.stringify(logPath)}, "a");
+const fd = openSync(${JSON.stringify(logPath)}, ${JSON.stringify(LOG_FLAGS)});
 const child = spawn(file, args, { detached: true, windowsHide: true, stdio: ["ignore", fd, fd] });
 child.on("error", (error) => console.log(JSON.stringify({ error: error.message })));
 child.on("spawn", () => { console.log(JSON.stringify({ pid: child.pid })); child.unref(); });
@@ -78,8 +86,8 @@ child.on("spawn", () => { console.log(JSON.stringify({ pid: child.pid })); child
 }
 
 /**
- * Start `argv` so that it survives this process, with its output appended to
- * `logPath`. Resolves with its pid. It inherits this process's directory,
+ * Start `argv` so that it survives this process, with its output in a new log
+ * at `logPath`. Resolves with its pid. It inherits this process's directory,
  * environment and priority.
  */
 export function launchSurvivor(argv: string[], logPath: string, unit: string): Promise<number> {
