@@ -17,6 +17,7 @@ import { initializeEventLedgerV3 } from "./bootstrap.ts";
 import { canonicalJsonV3, sha256V3 } from "./canonical.ts";
 import {
   EVENT_V3_ACTIVATION_MANIFEST,
+  EVENT_V3_GENESIS_MANIFEST,
   type EventV3ControlState,
   readEventV3ControlState,
 } from "./control.ts";
@@ -27,13 +28,24 @@ import { eventV3Paths } from "./writer.ts";
  * A hook is a cold one-shot process, so what it costs is what one process pays
  * to resolve the control state before it records anything. That cost used to
  * scale with the whole epoch: a 100 MB segment made every hook read and
- * validate 100 MB. This suite measures the cost in separate processes at 1 MiB
- * and at 40 MiB, in both control states, and holds the ratio near one.
+ * validate 100 MB. This suite counts the work in separate processes at 1 MiB and
+ * at 40 MiB, in both control states, and requires it to be the same.
+ *
+ * Work, not time, is the gate. The whole operation takes about four
+ * milliseconds, so scheduling noise alone moved the duration ratio between 0.72
+ * and 1.38 while the work was identical. Processor time that grows with the
+ * epoch still shows here, because the rows have to be read before they can be
+ * parsed or hashed.
  */
 const SMALL_BYTES = 1024 * 1024;
 const LARGE_BYTES = 40 * 1024 * 1024;
-const MAX_RATIO = 1.2;
-const PROBE_RUNS = 7;
+const PROBE_RUNS = 3;
+// The witness records the epoch's size, which is one digit longer at 40 MiB, and
+// a receipt reads the witness more than once. Nothing else may differ.
+const SIZE_DIGIT_ALLOWANCE = 16;
+// Loading the 40 MiB epoch adds at least 40 MiB. Identical work varies by about
+// 2 MiB between processes.
+const MAX_EXTRA_RSS = 16 * 1024 * 1024;
 // Includes fixture generation and cold subprocess probes, even in focused runs.
 const FIXTURE_TIMEOUT_MS = 15_000;
 
@@ -41,9 +53,17 @@ type ControlStateName = EventV3ControlState["state"];
 
 interface ProbeReceipt {
   state: ControlStateName;
-  ms: number;
+  /** Every synchronous filesystem call in order, with its root-relative path. */
+  calls: string[];
+  /** Bytes returned by those calls. */
+  bytesRead: number;
+  /** Characters given to JSON.parse. */
+  charactersParsed: number;
   rss: number;
+  /** Linux only: bytes the kernel returned to the process by any route. */
   rchar?: number;
+  /** Printed for context, never asserted. */
+  ms: number;
 }
 
 const roots: string[] = [];
@@ -111,29 +131,29 @@ describe("event ledger V3 hook receipts are epoch-size independent", () => {
 });
 
 function expectSizeIndependent(label: string, small: ProbeReceipt, large: ProbeReceipt): void {
-  const durationRatio = large.ms / small.ms;
-  const rssRatio = large.rss / small.rss;
-  const rcharRatio =
-    small.rchar !== undefined && large.rchar !== undefined ? large.rchar / small.rchar : undefined;
   console.log(
-    `${label} receipt: 1 MiB ${small.ms.toFixed(1)} ms / ${mib(small.rss)} MiB RSS / ${bytes(small.rchar)} read; ` +
-      `40 MiB ${large.ms.toFixed(1)} ms / ${mib(large.rss)} MiB RSS / ${bytes(large.rchar)} read; ` +
-      `ratios duration ${durationRatio.toFixed(2)}, rss ${rssRatio.toFixed(2)}` +
-      (rcharRatio === undefined ? "" : `, bytes-read ${rcharRatio.toFixed(2)}`),
+    `${label} receipt: 1 MiB ${describeReceipt(small)}; 40 MiB ${describeReceipt(large)}`,
   );
   expect(small.state).toBe(large.state);
-  expect(durationRatio).toBeLessThan(MAX_RATIO);
-  expect(rssRatio).toBeLessThan(MAX_RATIO);
-  if (rcharRatio !== undefined) {
-    expect(rcharRatio).toBeLessThan(MAX_RATIO);
+  // Proves the counters were attached; an empty record would match itself.
+  expect(small.calls).toContain(`readFileSync ${EVENT_V3_GENESIS_MANIFEST}`);
+  expect(small.charactersParsed).toBeGreaterThan(0);
+
+  expect(large.calls).toEqual(small.calls);
+  expect(Math.abs(large.bytesRead - small.bytesRead)).toBeLessThanOrEqual(SIZE_DIGIT_ALLOWANCE);
+  expect(Math.abs(large.charactersParsed - small.charactersParsed)).toBeLessThanOrEqual(
+    SIZE_DIGIT_ALLOWANCE,
+  );
+  expect(large.rss - small.rss).toBeLessThan(MAX_EXTRA_RSS);
+  if (large.rchar !== undefined) {
     // The point of the witness: the 40 MiB epoch is never read.
-    expect(large.rchar!).toBeLessThan(4 * 1024 * 1024);
+    expect(large.rchar).toBeLessThan(SMALL_BYTES);
   }
 }
 
 /**
- * Measure one cold process, the way a hook runs, and keep the fastest run so
- * unrelated machine load cannot decide the comparison.
+ * Measure cold processes, the way a hook runs. Each must do the same work, so a
+ * read that happens only sometimes fails here instead of being discarded.
  */
 function probe(root: string, expectedState: ControlStateName): ProbeReceipt {
   // Publish the state witness first: this is the steady state every hook after
@@ -157,33 +177,73 @@ function probe(root: string, expectedState: ControlStateName): ProbeReceipt {
     expect(receipt.state).toBe(expectedState);
     receipts.push(receipt);
   }
-  receipts.sort((left, right) => left.ms - right.ms);
-  return receipts[0]!;
+  const first = receipts[0]!;
+  for (const receipt of receipts) {
+    expect(receipt.calls).toEqual(first.calls);
+    expect(receipt.bytesRead).toBe(first.bytesRead);
+    expect(receipt.charactersParsed).toBe(first.charactersParsed);
+  }
+  return {
+    ...first,
+    rss: Math.min(...receipts.map(({ rss }) => rss)),
+    ms: Math.min(...receipts.map(({ ms }) => ms)),
+  };
 }
 
 function probeSource(root: string): string {
   const controlModule = join(import.meta.dir, "control.ts");
-  return `import { readFileSync } from "node:fs";
+  return `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { relative, sep } from "node:path";
 import { readEventV3ControlState } from ${JSON.stringify(controlModule)};
+
+const root = ${JSON.stringify(root)};
+const readFile = fs.readFileSync;
+const calls: string[] = [];
+let bytesRead = 0;
+let charactersParsed = 0;
 
 function charactersRead(): number | undefined {
   try {
-    const io = readFileSync("/proc/self/io", "utf8");
-    const match = /^rchar:\\s*(\\d+)$/m.exec(io);
+    const match = /^rchar:\\s*(\\d+)$/m.exec(readFile("/proc/self/io", "utf8"));
     return match ? Number(match[1]) : undefined;
   } catch {
     return undefined;
   }
 }
 
+const functions = fs as unknown as Record<string, unknown>;
+for (const [name, original] of Object.entries(functions)) {
+  if (typeof original !== "function" || !name.endsWith("Sync")) continue;
+  functions[name] = (...args: unknown[]) => {
+    const target = typeof args[0] === "string" ? relative(root, args[0]).split(sep).join("/") : "";
+    // Temporary names are random; a fallback that publishes files still compares.
+    calls.push(name + " " + target.replace(/\\.tmp-.*$/, ".tmp"));
+    const result = original(...args);
+    if (name === "readFileSync") bytesRead += Buffer.byteLength(result);
+    else if (name === "readSync" || name === "readvSync") bytesRead += result;
+    return result;
+  };
+}
+// Named imports of node:fs in the modules under test follow the patched object.
+syncBuiltinESMExports();
+const parse = JSON.parse;
+JSON.parse = (text, reviver) => {
+  charactersParsed += String(text).length;
+  return parse(text, reviver);
+};
+
 const readBefore = charactersRead();
 const startedAt = process.hrtime.bigint();
-const control = readEventV3ControlState(${JSON.stringify(root)});
+const control = readEventV3ControlState(root);
 const elapsed = process.hrtime.bigint() - startedAt;
 const readAfter = charactersRead();
 console.log(
   JSON.stringify({
     state: control.state,
+    calls,
+    bytesRead,
+    charactersParsed,
     ms: Number(elapsed) / 1e6,
     rss: process.memoryUsage().rss,
     ...(readBefore !== undefined && readAfter !== undefined
@@ -277,12 +337,13 @@ function archives(root: string): string[] {
   return existsSync(directory) ? readdirSync(directory).sort() : [];
 }
 
-function mib(value: number): string {
-  return (value / (1024 * 1024)).toFixed(0);
-}
-
-function bytes(value: number | undefined): string {
-  return value === undefined ? "n/a" : `${(value / 1024).toFixed(0)} KiB`;
+function describeReceipt(receipt: ProbeReceipt): string {
+  return (
+    `${receipt.calls.length} file calls / ${receipt.bytesRead} bytes read / ` +
+    `${receipt.charactersParsed} characters parsed / ` +
+    `${(receipt.rss / (1024 * 1024)).toFixed(1)} MiB RSS / ` +
+    `${receipt.rchar ?? "n/a"} kernel bytes / ${receipt.ms.toFixed(1)} ms`
+  );
 }
 
 function freshRoot(): string {
