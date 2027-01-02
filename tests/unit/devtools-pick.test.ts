@@ -181,6 +181,30 @@ describe("devtools pick", () => {
     expect(text).toMatch(/you → Claude \(Personal\)\s+7% left/);
   });
 
+  test("names the account to use next when a batch should go elsewhere", async () => {
+    const expiring = report("claude-code");
+    const [personal, work] = expiring.tools[0]!.accounts;
+    personal!.quota = [{ window: "weekly", usedPercent: 88, resetsAt: "2026-12-04T14:31:00Z" }];
+    work!.quota = [{ window: "weekly", usedPercent: 20, resetsAt: "2026-12-10T09:00:00Z" }];
+    const readReport = async () => expiring;
+    const nextLine =
+      "Other work, including one or two short helpers: use Claude (Personal) (`claudeAgent`) next.";
+    for (const env of [{ CLAUDE_CONFIG_DIR: "/h/.claude_personal" }, {}]) {
+      const { out } = await run(["--family", "claude"], { readReport, env });
+      const text = out.text.join("\n");
+      expect(text).toMatch(/start the next helper batch on Claude \(Work\)/i);
+      expect(text).toContain(nextLine);
+      expect(text).toContain("12% left on its weekly limit, which resets in 3h 31m. A large batch");
+    }
+    const stay = await run(["--family", "claude"], {
+      readReport,
+      env: { CLAUDE_CONFIG_DIR: "/h/.claude_work" },
+    });
+    expect(stay.out.text.join("\n")).toContain(nextLine);
+    // One answer for both questions needs no second line.
+    expect((await run(["--family", "claude"])).out.text.join("\n")).not.toContain("Other work");
+  });
+
   test("--no-api reads local figures and saves nothing", async () => {
     const { reads, saved } = await run(["--family", "claude", "--no-api", "--format", "json"]);
     expect(reads).toEqual([["claude-code", false]]);

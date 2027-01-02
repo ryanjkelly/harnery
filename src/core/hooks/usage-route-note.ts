@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { activeLimitHits } from "../../lib/usage/limit-hits.ts";
+import { resetsIn } from "../../lib/usage/rank.ts";
 import {
   adviseRoute,
   familyForAdapter,
@@ -46,16 +47,47 @@ function fields(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** Wording for a `switch` advice; "" for anything else. Pure. */
-export function buildRouteNote(advice: RouteAdvice, event: RouteNoteEvent, bin: string): string {
+/** True when the session's own account is the one to use next (ADR 0318). */
+function currentIsNext(advice: RouteAdvice): boolean {
+  return advice.next != null && advice.next.accountId === advice.current?.accountId;
+}
+
+/**
+ * Wording for a `switch` advice; "" for anything else. Pure. An account that
+ * is low because its limit is about to reset is still the one to use next, so
+ * the line then sends only large batches away and says why.
+ */
+export function buildRouteNote(
+  advice: RouteAdvice,
+  event: RouteNoteEvent,
+  bin: string,
+  now = Date.now(),
+): string {
   if (advice.action !== "switch" || !advice.current || !advice.best?.instanceId) return "";
   const cur = advice.current;
   const best = advice.best;
   const curName = cur.instanceId ? cur.displayName : "This session's account";
   const where = `\`delegate_task\` with provider instance \`${best.instanceId}\``;
-  const facts =
-    `${curName} has ${Math.round(cur.room.left)}% left on its ${cur.room.window} limit; ` +
-    `${best.displayName} has ${Math.round(best.room.left)}% left.`;
+  const pick = `\`${bin} devtools pick --family ${advice.family}\` shows the current pick.`;
+  const curLeft = `${Math.round(cur.room.left)}% left on its ${cur.room.window} limit`;
+  const bestLeft = `${best.displayName} has ${Math.round(best.room.left)}% left`;
+  if (currentIsNext(advice)) {
+    const reset = resetsIn(cur.room.resetsAt, now);
+    const facts = `${curLeft}${reset ? `, which ${reset}` : ""}`;
+    if (event === "PreToolUse") {
+      return (
+        `Usage: ${curName}, where this subagent will run, has ${facts}. ` +
+        "One or two short helpers are a good use of it. A batch of three or more, or a long one, " +
+        `could empty it mid-job; for those, consider ${where} if the chosen model and account are allowed. ${bestLeft}.`
+      );
+    }
+    return (
+      `Usage: ${curName} has ${facts}. Use it first: keep this session's own work and one or two short helpers on it. ` +
+      "A large batch could empty it mid-job, so start helper batches (three or more subagents, or long ones) " +
+      `on ${best.displayName} through ${where}; ${bestLeft}. ${pick}`
+    );
+  }
+  const facts = `${curName} has ${curLeft}; ${bestLeft}.`;
   if (event === "PreToolUse") {
     return (
       `Usage: this subagent will run on ${curName}, which is nearly spent. ${facts} ` +
@@ -65,8 +97,7 @@ export function buildRouteNote(advice: RouteAdvice, event: RouteNoteEvent, bin: 
   return (
     `Usage: this session's account is nearly spent. ${facts} ` +
     `Start helper batches (three or more subagents, or long ones) on ${best.displayName} through ${where}; ` +
-    "one or two short helpers can stay on your own subagent tool. " +
-    `\`${bin} devtools pick --family ${advice.family}\` shows the current pick.`
+    `one or two short helpers can stay on your own subagent tool. ${pick}`
   );
 }
 
@@ -142,9 +173,9 @@ export function sessionRouteNote(input: RouteNoteInput): string {
       limitHits: activeLimitHits({ home, now }),
       now,
     });
-    const text = buildRouteNote(advice, input.event, input.bin);
+    const text = buildRouteNote(advice, input.event, input.bin, now);
     if (!text) return "";
-    const key = `${advice.current?.accountId}>${advice.best?.instanceId}`;
+    const key = `${advice.current?.accountId}>${advice.best?.instanceId}${currentIsNext(advice) ? ":next" : ""}`;
     if (!dueAgain(home, input.instanceId, input.event, key, now)) return "";
     return text;
   } catch {

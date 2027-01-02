@@ -193,10 +193,88 @@ describe("adviseRoute", () => {
     expect(a.action).toBe("switch");
   });
 
-  test("picks the roomiest without a known session account", () => {
+  test("picks an account with room without a known session account", () => {
     const a = adviseRoute({ family: "claude", accounts: [personal, work], instances, now: NOW });
     expect(a.action).toBe("pick");
     expect(a.best?.instanceId).toBe("claudeAgent_work");
+  });
+
+  // 12% left that resets in hours, beside 80% that is over pace with days to go.
+  const expiring = acct(
+    "personal",
+    ["/h/.claude_personal"],
+    [q("5h", 42, "2026-12-04T12:11:00Z"), q("weekly", 88, "2026-12-04T14:31:00Z")],
+  );
+  const roomy = acct(
+    "work",
+    ["/h/.claude_work"],
+    [q("5h", 20, "2026-12-04T12:11:00Z"), q("weekly", 20, "2026-12-10T09:00:00Z")],
+  );
+
+  test("expiring allowance: next names it, a batch still goes where it fits", () => {
+    const from = (currentHome: string | null) =>
+      adviseRoute({
+        family: "claude",
+        accounts: [roomy, expiring],
+        instances,
+        currentHome,
+        now: NOW,
+      });
+    const onExpiring = from("/h/.claude_personal");
+    expect(onExpiring.action).toBe("switch");
+    expect(onExpiring.best?.instanceId).toBe("claudeAgent_work");
+    expect(onExpiring.next?.instanceId).toBe("claudeAgent");
+    expect(onExpiring.next?.limit).toMatchObject({ window: "weekly", left: 12 });
+    const onRoomy = from("/h/.claude_work");
+    expect(onRoomy.action).toBe("stay");
+    expect(onRoomy.next?.instanceId).toBe("claudeAgent");
+    const elsewhere = from(null);
+    expect(elsewhere.action).toBe("pick");
+    expect(elsewhere.best?.instanceId).toBe("claudeAgent_work");
+    expect(elsewhere.next?.instanceId).toBe("claudeAgent");
+  });
+
+  test("among accounts with room for a batch, the expiring one comes first", () => {
+    const soon = acct("soon", ["/h/.claude_soon"], [q("weekly", 60, LATER)]);
+    const a = adviseRoute({
+      family: "claude",
+      accounts: [roomy, soon],
+      instances: [...instances, inst("claudeAgent_soon", "/h/.claude_soon")],
+      now: NOW,
+    });
+    expect(a.best?.instanceId).toBe("claudeAgent_soon");
+    expect(a.next?.instanceId).toBe("claudeAgent_soon");
+  });
+
+  test("a switch skips a sibling inside the gap for one that clears it", () => {
+    const current = acct(
+      "personal",
+      ["/h/.claude_personal"],
+      [q("weekly", 88, "2026-12-10T09:00:00Z")],
+    );
+    const small = acct("small", ["/h/.claude_small"], [q("weekly", 80, SOON)]);
+    const a = adviseRoute({
+      family: "claude",
+      accounts: [current, small, roomy],
+      instances: [...instances, inst("claudeAgent_small", "/h/.claude_small")],
+      currentHome: "/h/.claude_personal",
+      now: NOW,
+    });
+    expect(a.candidates[0]?.instanceId).toBe("claudeAgent_small");
+    expect(a.action).toBe("switch");
+    expect(a.best?.instanceId).toBe("claudeAgent_work");
+  });
+
+  test("next can be an account no provider instance uses, and is null for one account", () => {
+    const a = adviseRoute({
+      family: "claude",
+      accounts: [roomy, { ...expiring, id: "loose", email: "loose@example.com", stores: ["/h/x"] }],
+      instances,
+      now: NOW,
+    });
+    expect(a.next).toMatchObject({ instanceId: null, displayName: "loose@example.com" });
+    const alone = adviseRoute({ family: "claude", accounts: [roomy], instances, now: NOW });
+    expect(alone.next).toBeNull();
   });
 
   test("ignores other families, signed-out accounts and disabled instances", () => {

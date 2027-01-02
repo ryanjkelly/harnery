@@ -15,9 +15,14 @@
  *   model family, or to pay-per-use routes, is never suggested here.
  * - An account is tight when a short (under a day) limit is at least 80% used
  *   or a longer one at least 85% used. A switch is suggested only when the
- *   session's account is tight, the best sibling is not, and the sibling has
- *   at least 15 more percentage points left. The gap stops two tight accounts
- *   from trading work back and forth.
+ *   session's account is tight, a sibling is not, and the sibling has at least
+ *   15 more percentage points left. The gap stops two tight accounts from
+ *   trading work back and forth.
+ * - Accounts are ordered by `lib/usage/rank`, the ranking behind the
+ *   dashboard's "use next" tag: most allowance for the time before its reset
+ *   first. A batch skips tight accounts in that order, because it can empty a
+ *   small remainder in mid-job; `next` carries the tagged account, so a
+ *   caller can say what the small remainder is still good for. ADR 0318.
  * - Model-scoped limits (`weekly · Fable`) count only when that model is
  *   requested. A limit whose reset time has passed counts as fully available.
  * - Several provider instances can share one account (a wrapper profile that
@@ -50,14 +55,18 @@ import {
   readDevtools,
 } from "./devtools.ts";
 import { decodeJwtClaims, readJson, strOr } from "./devtools-accounts.ts";
-import { blockingLimitHit, limitHitResetMs } from "./usage/limit-hits.ts";
 import {
-  CURSOR_API_WINDOW,
-  CURSOR_AUTO_WINDOW,
-  LIMIT_POOL_LABELS,
-  poolWindowMatches,
-  windowDurationMs,
-} from "./usage/pools.ts";
+  type AccountRoom,
+  type AccountStanding,
+  accountLimits,
+  accountRoom,
+  accountStanding,
+  compareStandings,
+  DEFAULT_ROUTE_THRESHOLDS,
+  nextAccount,
+  type RankOptions,
+  type RouteThresholds,
+} from "./usage/rank.ts";
 import type { LimitHit } from "./usage/types.ts";
 
 export type RouteFamily = "claude" | "codex" | "gemini";
@@ -77,23 +86,6 @@ const DRIVER_TOOL: Record<string, DevtoolName> = {
   antigravity: "antigravity",
 };
 
-export interface RouteThresholds {
-  /** Percent used at which a limit shorter than a day makes an account tight. */
-  shortTightUsed: number;
-  /** Percent used at which a day-or-longer limit makes an account tight. */
-  longTightUsed: number;
-  /** Extra percentage points left a sibling needs before a switch is suggested. */
-  minGain: number;
-}
-
-export const DEFAULT_ROUTE_THRESHOLDS: RouteThresholds = {
-  shortTightUsed: 80,
-  longTightUsed: 85,
-  minGain: 15,
-};
-
-const DAY_MS = 24 * 3_600_000;
-
 // ---------------------------------------------------------------------------
 // limits
 // ---------------------------------------------------------------------------
@@ -106,99 +98,13 @@ export {
   windowScope,
 } from "./usage/pools.ts";
 
-export interface AccountRoom {
-  /** Percent left on the most-used relevant limit, 0-100. */
-  left: number;
-  /** That limit's label (`weekly`, `5h`, `weekly · Fable`). */
-  window: string;
-  /** ISO reset time of that limit, when known. */
-  resetsAt: string | null;
-  /** Any relevant limit is at or past its tight threshold. */
-  tight: boolean;
-}
-
-/** Options for `accountRoom`. */
-export interface AccountRoomOptions {
-  model?: string;
-  now?: number;
-  thresholds?: RouteThresholds;
-  /**
-   * The account's tool. With it, window matching follows the tool's pools
-   * (Cursor's API and Auto windows are kept apart); without it, an unscoped
-   * window always applies and a scoped one when it names the model.
-   */
-  tool?: DevtoolName;
-  /** The usage reader's account id, needed to apply `limitHits`. */
-  accountId?: string;
-  /**
-   * Usage-limit hits (the record `harnery/lib/usage` keeps). An active hit on
-   * a pool that blocks this launch makes the room zero until it resets, unless
-   * the figures were read after the hit (`quotaReadAt`) and still show room.
-   */
-  limitHits?: readonly LimitHit[];
-  /** When the quota figures were read (ISO or epoch ms). */
-  quotaReadAt?: string | number | null;
-}
-
-/**
- * How much room an account has for `model`: the least left across the limits
- * that apply to it (see `AccountRoomOptions.tool`). Null when no relevant
- * limit reports a percentage and no limit hit applies.
- */
-export function accountRoom(
-  quota: readonly QuotaWindow[] | null | undefined,
-  opts: AccountRoomOptions = {},
-): AccountRoom | null {
-  const now = opts.now ?? Date.now();
-  const t = opts.thresholds ?? DEFAULT_ROUTE_THRESHOLDS;
-  let worst: AccountRoom | null = null;
-  let tight = false;
-  for (const q of quota ?? []) {
-    if (q.usedPercent == null || !Number.isFinite(q.usedPercent)) continue;
-    if (!poolWindowMatches(opts.tool, q.window, opts.model)) continue;
-    const resetMs = q.resetsAt ? Date.parse(q.resetsAt) : Number.NaN;
-    // A window whose reset has passed has refilled since the figure was read.
-    const used = Number.isFinite(resetMs) && resetMs <= now ? 0 : clamp(q.usedPercent);
-    const duration = windowDurationMs(q.window);
-    const threshold = duration != null && duration < DAY_MS ? t.shortTightUsed : t.longTightUsed;
-    if (used >= threshold) tight = true;
-    const left = 100 - used;
-    if (!worst || left < worst.left) {
-      worst = { left, window: q.window, resetsAt: q.resetsAt, tight: false };
-    }
-  }
-  const room = worst ? { ...worst, tight } : null;
-  const hit =
-    opts.limitHits?.length && opts.tool && opts.accountId
-      ? blockingLimitHit(opts.limitHits, {
-          tool: opts.tool,
-          accountId: opts.accountId,
-          model: opts.model,
-          now,
-        })
-      : null;
-  if (!hit) return room;
-  // A reading taken after the hit that still shows room supersedes it.
-  const readMs =
-    typeof opts.quotaReadAt === "number"
-      ? opts.quotaReadAt
-      : opts.quotaReadAt
-        ? Date.parse(opts.quotaReadAt)
-        : Number.NaN;
-  if (room && room.left > 0 && Number.isFinite(readMs) && readMs > Date.parse(hit.hitAt)) {
-    return room;
-  }
-  return {
-    left: 0,
-    window: LIMIT_POOL_LABELS[hit.pool],
-    resetsAt: new Date(limitHitResetMs(hit)).toISOString(),
-    tight: true,
-  };
-}
-
-function clamp(n: number): number {
-  return Math.max(0, Math.min(100, Math.round(n * 10) / 10));
-}
+export {
+  type AccountRoom,
+  type AccountRoomOptions,
+  accountRoom,
+  DEFAULT_ROUTE_THRESHOLDS,
+  type RouteThresholds,
+} from "./usage/rank.ts";
 
 // ---------------------------------------------------------------------------
 // T3 Code provider instances
@@ -349,34 +255,10 @@ function routeAccount(tool: DevtoolName, a: AccountUsage): RouteAccount {
     plan: a.plan,
     loggedIn: a.loggedIn,
     stores: a.stores.map((s) => s.path),
-    quota: routeQuota(a),
+    quota: accountLimits(a),
     asOf: a.asOf,
     stale: a.stale,
   };
-}
-
-/**
- * Cursor reports its limits as billing-cycle usage, not quota windows. They
- * become three windows: `monthly` (all included usage), `CURSOR_API_WINDOW`
- * (named models such as Gemini or Grok) and `CURSOR_AUTO_WINDOW` (Cursor's own
- * models), each resetting at the cycle end.
- */
-function routeQuota(a: AccountUsage): QuotaWindow[] | null {
-  const out: QuotaWindow[] =
-    a.quota?.map((q) => ({ window: q.window, usedPercent: q.usedPercent, resetsAt: q.resetsAt })) ??
-    [];
-  const u = a.usage;
-  if (u) {
-    const cycle: [string, number | null][] = [
-      ["monthly", u.totalPercentUsed],
-      [CURSOR_API_WINDOW, u.apiPercentUsed],
-      [CURSOR_AUTO_WINDOW, u.firstPartyPercentUsed],
-    ];
-    for (const [window, usedPercent] of cycle) {
-      if (usedPercent != null) out.push({ window, usedPercent, resetsAt: u.cycleEnd });
-    }
-  }
-  return a.quota === null && out.length === 0 ? null : out;
 }
 
 /**
@@ -445,12 +327,18 @@ export interface RouteCandidate {
   room: AccountRoom;
 }
 
+/** The account to use next for ordinary work, as the dashboard tags it. */
+export interface RouteNext extends RouteCandidate {
+  /** The limit whose remaining allowance and reset put this account first. */
+  limit: AccountStanding["limit"];
+}
+
 export type RouteAction =
   /** Start helpers on `best` instead of this session's account. */
   | "switch"
   /** This session's account is fine, or no sibling is clearly better. */
   | "stay"
-  /** This session's account could not be identified; `best` is still the roomiest. */
+  /** This session's account could not be identified; `best` is where a batch fits. */
   | "pick";
 
 export interface RouteAdvice {
@@ -458,8 +346,15 @@ export interface RouteAdvice {
   model: string | null;
   action: RouteAction;
   current: RouteCandidate | null;
+  /** Where the next helper batch goes. */
   best: RouteCandidate | null;
-  /** Every same-family account with a known limit, most room first. */
+  /**
+   * The account to use next for ordinary work. It can be a tight one, which
+   * `best` never prefers. Null with fewer than two accounts to compare, or
+   * when none has useful room.
+   */
+  next: RouteNext | null;
+  /** Every same-family account with a known limit, best for a batch first. */
   candidates: RouteCandidate[];
   reason: string;
 }
@@ -484,7 +379,8 @@ function pctLeft(room: AccountRoom): string {
 }
 
 /**
- * Which same-family account should take the next batch of helpers. Only
+ * Which same-family account should take the next batch of helpers, and which
+ * one to use next for ordinary work. Only
  * accounts a T3 provider instance signs in to can be targets, since the
  * target is handed to `delegate_task`.
  */
@@ -492,16 +388,13 @@ export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
   const t = input.thresholds ?? DEFAULT_ROUTE_THRESHOLDS;
   const tool = FAMILY_TOOL[input.family];
   const model = input.model ?? null;
-  const roomFor = (acct: RouteAccount) =>
-    accountRoom(acct.quota, {
-      model: input.model,
-      now: input.now,
-      thresholds: t,
-      tool,
-      accountId: acct.id,
-      limitHits: input.limitHits,
-      quotaReadAt: acct.stale ? null : acct.asOf,
-    });
+  const rankOptions: RankOptions = {
+    tool,
+    model: input.model,
+    now: input.now ?? Date.now(),
+    thresholds: t,
+    limitHits: input.limitHits,
+  };
   const accounts = input.accounts.filter((a) => a.tool === tool && a.loggedIn);
 
   // One candidate per account, named by its plain (non-wrapper) enabled instance.
@@ -509,27 +402,49 @@ export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
     .filter((i) => i.tool === tool && i.enabled)
     .sort((a, b) => Number(a.wrapper) - Number(b.wrapper));
   const byAccount = new Map<string, RouteCandidate>();
+  const standings = new Map<string, AccountStanding>();
   const instanceAccountId = new Map<string, string>();
   for (const inst of instances) {
     const acct = instanceAccount(inst, accounts);
     if (!acct) continue;
     instanceAccountId.set(inst.id, acct.id);
     if (byAccount.has(acct.id)) continue;
-    const room = roomFor(acct);
-    if (!room) continue;
+    const standing = accountStanding(acct, rankOptions);
+    if (!standing) continue;
+    standings.set(acct.id, standing);
     byAccount.set(acct.id, {
       instanceId: inst.id,
       displayName: inst.displayName,
       accountId: acct.id,
       email: acct.email,
-      room,
+      room: standing.room,
     });
   }
-  // Accounts that are not tight rank first, then by room.
+  const unnamed = (acct: RouteAccount, room: AccountRoom): RouteCandidate => ({
+    instanceId: null,
+    displayName: acct.email ?? acct.id,
+    accountId: acct.id,
+    email: acct.email,
+    room,
+  });
+  // A batch can empty a tight account in mid-job, so those come last; the
+  // shared ranking orders the rest.
   const candidates = [...byAccount.values()].sort(
-    (a, b) => Number(a.room.tight) - Number(b.room.tight) || b.room.left - a.room.left,
+    (a, b) =>
+      Number(a.room.tight) - Number(b.room.tight) ||
+      compareStandings(
+        standings.get(a.accountId) as AccountStanding,
+        standings.get(b.accountId) as AccountStanding,
+      ),
   );
   const best = candidates[0] ?? null;
+  const pick = nextAccount(accounts, rankOptions);
+  const next: RouteNext | null = pick
+    ? {
+        ...(byAccount.get(pick.account.id) ?? unnamed(pick.account, pick.standing.room)),
+        limit: pick.standing.limit,
+      }
+    : null;
 
   // The asking session's account.
   let currentAccountId: string | null = null;
@@ -552,19 +467,11 @@ export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
     : null;
   if (!current && currentAccountId) {
     const acct = accounts.find((a) => a.id === currentAccountId);
-    const room = acct ? roomFor(acct) : null;
-    if (acct && room) {
-      current = {
-        instanceId: null,
-        displayName: acct.email ?? acct.id,
-        accountId: acct.id,
-        email: acct.email,
-        room,
-      };
-    }
+    const standing = acct ? accountStanding(acct, rankOptions) : null;
+    if (acct && standing) current = unnamed(acct, standing.room);
   }
 
-  const base = { family: input.family, model, current, best, candidates };
+  const base = { family: input.family, model, current, best, next, candidates };
   if (!best) {
     return {
       ...base,
@@ -576,7 +483,9 @@ export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
     return {
       ...base,
       action: "pick",
-      reason: `${best.displayName} has the most room (${pctLeft(best.room)}).`,
+      reason: best.room.tight
+        ? `Every account in this family is tight; ${best.displayName} has ${pctLeft(best.room)}.`
+        : `${best.displayName} has ${pctLeft(best.room)}, enough for a batch.`,
     };
   }
   if (!current.room.tight) {
@@ -600,7 +509,11 @@ export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
       reason: `Every account in this family is tight; ${best.displayName} has ${pctLeft(best.room)}.`,
     };
   }
-  if (best.room.left - current.room.left < t.minGain) {
+  // The first candidate can have a modest amount that expires soon; a batch
+  // still needs the gap, so take the first one that clears it.
+  const currentLeft = current.room.left;
+  const target = candidates.find((c) => !c.room.tight && c.room.left - currentLeft >= t.minGain);
+  if (!target) {
     return {
       ...base,
       action: "stay",
@@ -609,8 +522,9 @@ export function adviseRoute(input: AdviseRouteInput): RouteAdvice {
   }
   return {
     ...base,
+    best: target,
     action: "switch",
-    reason: `This account has ${pctLeft(current.room)}; ${best.displayName} has ${pctLeft(best.room)}.`,
+    reason: `This account has ${pctLeft(current.room)}; ${target.displayName} has ${pctLeft(target.room)}.`,
   };
 }
 

@@ -9,6 +9,7 @@ import {
   readDevtools,
 } from "../lib/devtools.ts";
 import { activeLimitHits } from "../lib/usage/limit-hits.ts";
+import { resetsIn } from "../lib/usage/rank.ts";
 import {
   adviseRoute,
   ROUTE_FAMILIES,
@@ -26,7 +27,9 @@ import {
  * the next batch of helper agents, named as the T3 Code provider instance to
  * hand to `delegate_task`. Reads live usage, saves the routing snapshot that
  * the session hooks read, and suggests a switch only when the asking session's
- * own account is tight and a sibling has clearly more room.
+ * own account is tight and a sibling has clearly more room. When a different
+ * account should be used next for ordinary work (the dashboard's "use next"
+ * tag), the answer names that one too. ADR 0318.
  */
 
 const FAMILY_TOOL: Record<RouteFamily, DevtoolName> = {
@@ -133,22 +136,38 @@ export function registerPickCommand(
         emit.data({ ok: true, generatedAt: report.generatedAt, ...advice });
         return;
       }
-      emit.text(renderPick(advice));
+      emit.text(renderPick(advice, now));
     });
 }
 
 const ACTION_LINE: Record<RouteAdvice["action"], string> = {
   switch: "Switch: start the next helper batch on",
   stay: "Stay on this session's account.",
-  pick: "Most room:",
+  pick: "Start the next helper batch on",
 };
 
-export function renderPick(a: RouteAdvice): string {
+/** The "use next" account, when the batch answer above it names another one. */
+function nextLines(a: RouteAdvice, now: number): string[] {
+  const named = a.action === "stay" ? a.current : a.best;
+  if (!a.next || a.next.accountId === named?.accountId) return [];
+  const n = a.next;
+  const reset = resetsIn(n.limit.resetsAt, now);
+  const target = n.instanceId ? `${n.displayName} (\`${n.instanceId}\`)` : n.displayName;
+  return [
+    `  Other work, including one or two short helpers: use ${target} next.`,
+    `  It has ${Math.round(n.limit.left)}% left on its ${n.limit.window} limit${reset ? `, which ${reset}` : ""}.${
+      n.room.tight ? " A large batch could empty it mid-job." : ""
+    }`,
+  ];
+}
+
+export function renderPick(a: RouteAdvice, now = Date.now()): string {
   const lines: string[] = [];
   const target = a.best ? `${a.best.displayName} (\`${a.best.instanceId}\`)` : "none";
   lines.push(
     a.action === "stay" ? ACTION_LINE.stay : `${ACTION_LINE[a.action]} ${target}`,
     `  ${a.reason}`,
+    ...nextLines(a, now),
     "",
   );
   if (!a.candidates.length) {

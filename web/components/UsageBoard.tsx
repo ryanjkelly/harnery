@@ -2,6 +2,7 @@
 
 import { limitHitResetMs } from "harnery/lib/usage/limit-hits";
 import { LIMIT_POOL_LABELS, windowDurationMs } from "harnery/lib/usage/pools";
+import { accountHits, accountLimits, nextAccount } from "harnery/lib/usage/rank";
 import type { LimitHit } from "harnery/lib/usage/types";
 import type * as React from "react";
 import { BrandLogo } from "@/components/BrandLogo";
@@ -410,56 +411,54 @@ export function paceBasis(p: Pace): string {
   return `Based on your last ${span}.`;
 }
 
-/** The limit that decides how much room an account has, for the "use next" pick. */
-export function limitingMeter(meters: Meter[]): Meter | null {
-  const known = meters.filter((m) => m.left != null);
-  if (!known.length) return null;
-  const isShort = (m: Meter) => m.durationMs != null && m.durationMs < DAY;
-  const min = (ms: Meter[]) => ms.reduce((a, b) => ((b.left ?? 101) < (a.left ?? 101) ? b : a));
-  const shortLow = known.filter((m) => isShort(m) && (m.left ?? 101) <= 10);
-  if (shortLow.length) return min(shortLow);
-  const long = known.filter((m) => !isShort(m));
-  return min(long.length ? long : known);
-}
-
 export interface UseNextPick {
+  /** Percent left on the limit that put this account first. */
   left: number;
-  /** "weekly", "monthly", "5-hour", … for the hint. */
+  /** That limit: "weekly", "monthly", "5-hour", … */
   kind: string;
+  /** Its reset, when known and still ahead. */
+  resetsAt: string | null;
 }
 
 /**
- * Per tool with two or more signed-in accounts reporting usage, the account
- * with the most room: the lowest left across its day-or-longer limits, unless
- * a short limit is down to 10% or less. A tie goes to the later run-out.
+ * Per tool with two or more signed-in accounts reporting usage, the account to
+ * use next: the one with the most allowance for the time before its reset,
+ * skipping blocked and nearly empty ones. The rule is `lib/usage/rank`, shared
+ * with `devtools pick` and the session hooks (ADR 0318).
  */
-export function pickNextAccounts(tools: ToolStatus[], now: number): Map<string, UseNextPick> {
+export function pickNextAccounts(
+  tools: ToolStatus[],
+  now: number,
+  limitHits: readonly LimitHit[] = [],
+): Map<string, UseNextPick> {
   const picks = new Map<string, UseNextPick>();
   for (const t of tools) {
-    const scored = t.accounts
-      .filter((a) => a.loggedIn)
-      .map((a) => ({ a, m: limitingMeter(accountMeters(a)) }))
-      .filter((x): x is { a: AccountUsage; m: Meter } => x.m != null);
-    if (scored.length < 2) continue;
-    const runOut = (m: Meter) => paceOf(m, now)?.runOutMs ?? Number.POSITIVE_INFINITY;
-    const best = scored.reduce((a, b) => {
-      const la = a.m.left ?? 0;
-      const lb = b.m.left ?? 0;
-      if (lb !== la) return lb > la ? b : a;
-      return runOut(b.m) > runOut(a.m) ? b : a;
+    const next = nextAccount(
+      t.accounts.map((a) => ({
+        id: a.id,
+        loggedIn: a.loggedIn,
+        stores: a.stores.map((s) => s.path),
+        quota: accountLimits(a),
+        asOf: a.asOf,
+        stale: a.stale,
+      })),
+      { tool: t.tool, now, limitHits },
+    );
+    if (!next) continue;
+    const { window, left, resetsAt } = next.standing.limit;
+    picks.set(`${t.tool}:${next.account.id}`, {
+      left: Math.round(left),
+      kind: windowName(window).toLowerCase(),
+      resetsAt,
     });
-    const left = best.m.left ?? 0;
-    if (left <= 0) continue;
-    const d = best.m.durationMs;
-    const kind =
-      d === 7 * DAY
-        ? "weekly"
-        : d != null && d >= 28 * DAY
-          ? "monthly"
-          : best.m.label.replace(/\s*\(.*\)/, "").toLowerCase();
-    picks.set(`${t.tool}:${best.a.id}`, { left, kind });
   }
   return picks;
+}
+
+/** Hover text for the "use next" tag. */
+export function nextPickHint(tool: ToolStatus["tool"], pick: UseNextPick, now: number): string {
+  const reset = pick.resetsAt ? `, which ${resetLabel(pick.resetsAt, now)}` : "";
+  return `Use this account first: ${pick.left}% left on its ${pick.kind} limit${reset}. Of your ${TOOL_LABELS[tool]} accounts with useful room, it has the most allowance for the time before its reset, and what is unused then is lost.`;
 }
 
 export const PACE_LABEL: Record<
@@ -498,14 +497,7 @@ export function accountLimitHits(
   a: AccountUsage,
   hits: readonly LimitHit[],
 ): LimitHit[] {
-  const dirPrefix = `${tool}:dir:`;
-  return hits.filter((h) => {
-    if (h.tool !== tool) return false;
-    if (h.accountId === a.id) return true;
-    if (!h.accountId.startsWith(dirPrefix)) return false;
-    const dir = h.accountId.slice(dirPrefix.length).replace(/\/+$/, "");
-    return a.stores.some((s) => s.path === dir || s.path.startsWith(`${dir}/`));
-  });
+  return accountHits(tool, { id: a.id, stores: a.stores.map((s) => s.path) }, hits);
 }
 
 /** Badge text and hint for one limit hit. */
@@ -561,11 +553,11 @@ export function UsageBoard({
 }) {
   const rows = tools.flatMap((t) => t.accounts.map((a) => ({ tool: t.tool, account: a })));
   if (!rows.length) return null;
-  const picks = pickNextAccounts(tools, now);
+  const picks = pickNextAccounts(tools, now, limitHits);
   return (
     <Section
       title="Usage left"
-      hint="What each account has left. The big number is the limit most at risk right now. Colour shows risk: how much of the allowance for the rest of the window was already spent early. The thin mark on each bar is where an even pace would be; the faint ticks are hours, days or weeks back from the reset."
+      hint="What each account has left. The big number is the limit most at risk right now. Colour shows risk: how much of the allowance for the rest of the window was already spent early. The thin mark on each bar is where an even pace would be; the faint ticks are hours, days or weeks back from the reset. “Use next” marks the account with the most allowance for the time before its reset, so less of it goes unused."
     >
       <div className="overflow-hidden rounded-lg border border-border bg-card">
         <div
@@ -643,10 +635,7 @@ export function UsageRow({
               {a.plan ? ` · ${titleize(a.plan)}` : ""}
             </span>
             {pick ? (
-              <Badge
-                tone="act"
-                title={`Most room of your ${TOOL_LABELS[tool]} accounts: ${pick.left}% left on its tightest ${pick.kind} limit.`}
-              >
+              <Badge tone="act" title={nextPickHint(tool, pick, now)}>
                 use next
               </Badge>
             ) : null}

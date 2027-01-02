@@ -1,0 +1,82 @@
+---
+title: "ADR 0318: Use the allowance that expires first"
+description: "ADR: one ranking names the account to use next by the allowance left for the time before its reset, for the Usage page, `devtools pick` and the session hooks; large helper batches still avoid nearly spent accounts."
+sidebar:
+  order: 318
+---
+
+**Date:** 2027-01-01
+
+**Status:** Accepted. Amends [ADR 0282](/decisions/0282-route-helper-batches-by-account-room/):
+its ordering of accounts by room left (decision 2) and its separate Usage page
+hint (Consequences).
+
+## Context
+
+The Usage page tagged the account with the highest percentage left on its
+longest limits. The time to the reset was not part of that choice. An account
+with 80% of a week's allowance and six days to go, already ahead of an even
+pace, was tagged over one with 12% that would be lost in three and a half hours.
+
+`devtools pick` and the session hooks used a second ranking, also by percentage
+left. They called the 12% account "nearly spent". That is a fair warning for a
+large batch of helpers and the wrong advice for everything else. The tag also
+ignored recorded usage-limit hits, which `devtools pick` counted.
+
+## Decision
+
+1. **One ranking, in `lib/usage/rank`.** The tag, `devtools pick` and the hook
+   line all call it.
+2. **Order by allowance for the time left.** An account's pace is the share of
+   its allowance left divided by the share of the window left. 1 is an even
+   pace. Above 1, some is lost at the reset unless use speeds up. The highest
+   pace is used next: 12% with 2% of the week to go is 6, and 80% with 85% of
+   the week to go is 0.94. With several limits of a day or longer, the lowest
+   pace counts. Ties go to the sooner reset, then to more left.
+3. **Short limits only rule an account out.** A 5-hour limit refills several
+   times a day, so its unused part is not worth chasing.
+4. **Useful room is an hour of ordinary work, or enough to last until the reset
+   when that is sooner.** An hour counts as 10 points of a limit shorter than a
+   day and 3 points of a longer one. In two weeks of recorded usage a median
+   busy hour took 5 to 12 points of a 5-hour limit and 1 to 3 points of a
+   weekly or monthly one. Under 1% never counts. Every limit that applies must
+   pass, and an active usage-limit hit fails it. When no account passes,
+   none is named.
+5. **Unclear readings are not rewarded.** A reset already past means a full
+   limit at an even pace. An unknown reset counts the whole window as ahead. An
+   old reading loses one hour of ordinary work per hour of age, and one of
+   unknown age counts as empty. Fewer than two accounts with readings means
+   no pick.
+6. **Large batches differ on purpose.** A batch can empty a small remainder in
+   mid-job, so for batches the same order puts tight accounts last (80% of a
+   short limit used, 85% of a longer one). The `switch` conditions of ADR 0282
+   stay, except that a batch goes to the first account that clears the 15-point
+   gap. `devtools pick` returns both answers, `best` for a batch and `next` for
+   other work, and prints both when they differ. When a session's own account is
+   the one to use next, the hook line says to use it first and moves only large
+   batches.
+
+With no model named, only account-wide limits count, as in `devtools pick`. The
+tag used to let one model's own limit lower an account.
+
+## Consequences
+
+- The tag can move to an account with a low percentage. Its hover text gives the
+  percentage and the time to the reset.
+- A session on an account that is not tight still gets no hook line, even when
+  the tag names a sibling. Moving work starts a fresh session, which is worth it
+  only when the account is running out.
+- `headlessAccounts` and scheduled jobs keep their own orders. They choose an
+  account for an unattended run and move on when it runs out.
+
+## Alternatives rejected
+
+- **The soonest reset first.** It would name an account that is over pace, and
+  will run out anyway, over one that is going to waste.
+- **The most points ahead of an even pace.** It favours a full account with days
+  to go over a smaller amount that expires today.
+- **The projected unused share at the recent rate.** That rate comes from the
+  agents already on the account, so following the advice would remove the
+  reason for it, and the tag would flip back.
+- **A special case for accounts that reset within a few hours.** It needs a
+  cut-off, and the answer would jump as an account crossed it.

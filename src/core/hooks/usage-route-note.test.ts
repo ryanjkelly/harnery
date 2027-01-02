@@ -100,6 +100,40 @@ describe("sessionRouteNote", () => {
     expect(text).toContain("`harn devtools pick --family claude`");
   });
 
+  test("an account whose limit resets soon is used first, and only batches move", () => {
+    // 12% left for the last 3.5 hours of the week; the sibling has days to go.
+    const account = (id: string, used: number, resetsAt: string) => ({
+      tool: "claude-code",
+      id,
+      email: null,
+      plan: null,
+      loggedIn: true,
+      stores: [join(home, `.claude_${id}`)],
+      quota: [{ window: "weekly", usedPercent: used, resetsAt }],
+      stale: false,
+    });
+    writeSnapshot("2026-12-04T10:55:00Z", 0, {
+      "claude-code": {
+        at: "2026-12-04T10:55:00Z",
+        accounts: [
+          account("personal", 88, "2026-12-04T14:30:00Z"),
+          account("work", 20, "2026-12-10T09:00:00Z"),
+        ],
+      },
+    });
+    const prompt = note("SessionStart");
+    expect(prompt).toContain(
+      "Claude (Personal) has 12% left on its weekly limit, which resets in 3h 30m. Use it first",
+    );
+    expect(prompt).toContain("A large batch could empty it mid-job");
+    expect(prompt).toContain("on Claude (Work) through `delegate_task`");
+    expect(prompt).not.toContain("nearly spent");
+    const launch = note("PreToolUse");
+    expect(launch).toContain("One or two short helpers are a good use of it");
+    expect(launch).toContain("provider instance `claudeAgent_work`");
+    expect(launch).not.toContain("nearly spent");
+  });
+
   test("is silent outside T3 Code, for other adapters, and when skipped", () => {
     writeSnapshot("2026-12-04T10:55:00Z", 93);
     expect(note("SessionStart", NOW, { T3CODE_THREAD_ID: "" })).toBe("");
@@ -196,6 +230,7 @@ describe("helpers", () => {
           action: "stay",
           current: c,
           best: c,
+          next: null,
           candidates: [c],
           reason: "",
         },

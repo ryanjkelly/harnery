@@ -3,7 +3,7 @@ title: "0282: Route helper batches by account room"
 description: "ADR: `devtools pick` names the same-family T3 Code provider instance with the most room, and session hooks remind a session on a tight account to start helper batches there, from a cached snapshot only, without blocking anything."
 ---
 
-**Status:** accepted (2026-12-04) · **Scope:** `harn devtools pick`, session hooks (SessionStart, UserPromptSubmit, PreToolUse on subagent tools), `~/.cache/harnery/devtools/route-snapshot.json`
+**Status:** accepted (2026-12-04); amended by [ADR 0318](/decisions/0318-use-expiring-allowance-first/), which orders accounts by allowance for the time before the reset and gives the Usage page the same ranking · **Scope:** `harn devtools pick`, session hooks (SessionStart, UserPromptSubmit, PreToolUse on subagent tools), `~/.cache/harnery/devtools/route-snapshot.json`
 
 ## Context
 

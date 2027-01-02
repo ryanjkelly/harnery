@@ -306,21 +306,38 @@ harn devtools pick --family codex --instance codex_agents --format json
 
 ```text
 Switch: start the next helper batch on Claude (Work) (`claudeAgent_work`)
-  This account has 7% left on its weekly limit; Claude (Work) has 99% left on its 5h limit.
+  This account has 12% left on its weekly limit; Claude (Work) has 80% left on its weekly limit.
+  Other work, including one or two short helpers: use Claude (Personal) (`claudeAgent`) next.
+  It has 12% left on its weekly limit, which resets in 3h 31m. A large batch could empty it mid-job.
 
-      Claude (Work)       99% left (5h)      claudeAgent_work
-you → Claude (Personal)    7% left (weekly)  claudeAgent
+      Claude (Work)       80% left (weekly)  claudeAgent_work
+you → Claude (Personal)   12% left (weekly)  claudeAgent  tight
 ```
+
+Unused allowance is lost when its limit resets, so the account to **use next** is
+the one with the most allowance for the time it has left: the share of the
+allowance still there, divided by the share of the window still to run. 12% with
+2% of the week to go comes before 80% with 85% of the week to go. Weekly and
+monthly limits decide the order. An account is skipped when a limit that
+applies, the 5-hour one included, has less than about an hour of ordinary work
+left (10% of a 5-hour limit, 3% of a longer one, and less when the reset is under
+an hour away), or when a launch just hit its usage limit. An old reading counts
+as lower than it shows. The dashboard's **use next** tag follows the same rule.
+
+A large helper batch can empty a small remainder in mid-job. The batch answer
+therefore uses the same order but puts tight accounts last, and the extra lines
+appear when the two answers differ.
 
 An account's room is the least left across its limits. A limit for one model
 (`weekly · Fable`) counts only when `--model` names that model, and a limit
 whose reset has passed counts as refilled. An account is **tight** when a limit
 shorter than a day is at least 80% used, or a longer one at least 85% used.
-The answer is `switch` only when the asking session's account is tight, the
-best sibling is not, and the sibling has at least 15 more points left; the gap
+The answer is `switch` only when the asking session's account is tight, a
+sibling is not, and the sibling has at least 15 more points left; the gap
 keeps two tight accounts from trading work back and forth. Otherwise it is
-`stay`, or `pick` (just the roomiest) when the session's own account is
-unknown. Only the same family is ever compared, so the command never suggests
+`stay`, or `pick` (the first account with room for a batch) when the session's
+own account is unknown. With `--format json`, `best` is the account for a batch
+and `next` the one for other work. Only the same family is ever compared, so the command never suggests
 moving work to another model family.
 
 The session's account comes from `--instance`, else `--home`, else the
@@ -337,7 +354,9 @@ when the session's account is tight and a sibling is clearly better: at session
 start, on a new prompt (at most hourly while nothing changes), and when a
 Claude Code subagent is launched (at most every ten minutes). The line names
 the provider instance to give `delegate_task` and suggests keeping one or two
-short helpers on the session's own subagent tool. Nothing is blocked.
+short helpers on the session's own subagent tool. When the session's account is
+low but is still the one to use next, the line says to use it first and moves
+only large batches. Nothing is blocked.
 
 Each tool's entry keeps its own read time. When the session's own family is
 missing or was read more than 15 minutes ago, the hooks stay silent and start

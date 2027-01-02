@@ -13,6 +13,7 @@ import {
   limitHitLabel,
   type Meter,
   mostAtRisk,
+  nextPickHint,
   PaceExplanation,
   PaceTag,
   paceGap,
@@ -71,7 +72,7 @@ describe("UsageBoard — Antigravity meters", () => {
     ]);
   });
 
-  test("pickNextAccounts selects the Antigravity account with more weekly room", () => {
+  test("pickNextAccounts selects the Antigravity account with more weekly room for the same reset", () => {
     const tools: ToolStatus[] = [
       {
         tool: "antigravity",
@@ -96,7 +97,11 @@ describe("UsageBoard — Antigravity meters", () => {
       },
     ];
     const picks = pickNextAccounts(tools, Date.parse("2099-01-01T00:00:00.000Z"));
-    expect(picks.get("antigravity:antigravity:b")).toEqual({ left: 95, kind: "weekly" });
+    expect(picks.get("antigravity:antigravity:b")).toEqual({
+      left: 100,
+      kind: "weekly",
+      resetsAt: "2099-01-08T00:00:00.000Z",
+    });
     expect(picks.has("antigravity:antigravity:a")).toBe(false);
   });
 });
@@ -120,6 +125,73 @@ function meter(
     ...extra,
   };
 }
+
+describe("UsageBoard — use next", () => {
+  const tool = (
+    accounts: AccountUsage[],
+    name: ToolStatus["tool"] = "claude-code",
+  ): ToolStatus => ({
+    tool: name,
+    installed: true,
+    loggedIn: true,
+    account: null,
+    plan: null,
+    rateLimitTier: null,
+    authExpiresAt: null,
+    sessions: null,
+    lastActivity: null,
+    quota: null,
+    tokensUsed: null,
+    api: null,
+    usage: null,
+    spend: null,
+    accounts,
+    notes: [],
+  });
+  const account = (id: string, quota: AccountUsage["quota"]): AccountUsage => ({
+    ...antigravityAccount(id, `${id}@example.com`, 0, 0),
+    quota,
+  });
+  const at = (ms: number) => new Date(NOW + ms).toISOString();
+  const roomy = account("roomy", [
+    { window: "5h", usedPercent: 20, resetsAt: at(1.2 * HOUR) },
+    { window: "weekly", usedPercent: 20, resetsAt: at(5 * DAY + 22 * HOUR) },
+  ]);
+  const expiring = account("expiring", [
+    { window: "5h", usedPercent: 42, resetsAt: at(1.2 * HOUR) },
+    { window: "weekly", usedPercent: 88, resetsAt: at(3.5 * HOUR) },
+  ]);
+
+  test("tags the account whose allowance expires soon, not the one with the most left", () => {
+    const picks = pickNextAccounts([tool([roomy, expiring])], NOW);
+    expect([...picks.keys()]).toEqual(["claude-code:expiring"]);
+    const pick = picks.get("claude-code:expiring");
+    expect(pick).toEqual({ left: 12, kind: "weekly", resetsAt: at(3.5 * HOUR) });
+    if (!pick) throw new Error("no pick");
+    expect(nextPickHint("claude-code", pick, NOW)).toContain(
+      "12% left on its weekly limit, which resets in 3h 30m",
+    );
+  });
+
+  test("a usage-limit hit moves the tag to the other account", () => {
+    const hit = {
+      tool: "claude-code" as const,
+      accountId: "expiring",
+      pool: "account" as const,
+      hitAt: at(-60_000),
+      resetsAt: at(2 * HOUR),
+      resetEstimated: false,
+      source: "test",
+    };
+    const quotaBefore = [{ ...expiring, asOf: at(-HOUR) }, roomy];
+    const picks = pickNextAccounts([tool(quotaBefore)], NOW, [hit]);
+    expect([...picks.keys()]).toEqual(["claude-code:roomy"]);
+  });
+
+  test("no tag for a single account", () => {
+    expect(pickNextAccounts([tool([expiring])], NOW).size).toBe(0);
+  });
+});
 
 describe("UsageBoard — risk tiers", () => {
   test("colour follows how much of the rest-of-window allowance was spent early", () => {
