@@ -11,6 +11,7 @@ import { type Command, Option } from "commander";
 import type { EmitContext } from "../commander.ts";
 import { readAdmissionConfig, resolveBinName, resolveTimeZone } from "../core/config.ts";
 import {
+  type AdmissionChild,
   type AdmissionEntry,
   type AdmissionStatus,
   AdmissionTimeoutError,
@@ -40,6 +41,7 @@ import {
 } from "../lib/durable-job.ts";
 import { parseDurationMs } from "../lib/duration.ts";
 import { coordEnv } from "../lib/env.ts";
+import { startToken } from "../lib/process-identity.ts";
 import {
   announceJob,
   callerIdentity,
@@ -107,6 +109,7 @@ async function runChild(
   emit: EmitContext,
   commandArgs: string[],
   env: NodeJS.ProcessEnv,
+  onStart?: (command: AdmissionChild) => void,
 ): Promise<AdmissionReleaseResult> {
   const [executable, ...childArgs] = commandArgs;
   try {
@@ -118,8 +121,14 @@ async function runChild(
           shell: false,
           env,
         });
-        child.on("error", rejectPromise);
+        const { pid } = child;
+        child.on("error", (error) => {
+          if (pid === undefined) rejectPromise(error);
+        });
         child.on("exit", (code, signal) => resolvePromise({ code, signal }));
+        if (pid === undefined || !onStart) return;
+        const start = startToken(pid);
+        onStart({ pid, ...(start ? { start } : {}) });
       },
     );
     if (outcome.signal !== null) {
@@ -229,6 +238,11 @@ function describeJobReport(report: DurableJobReport, nowMs: number): string {
       report.signal !== null
         ? `killed by ${report.signal}`
         : `exit ${report.exit_code ?? "unknown"}`,
+    );
+  } else if (report.state === "unsupervised") {
+    bits.push(
+      `supervisor pid ${report.pid ?? "unknown"} is gone`,
+      `command pid ${report.child?.pid ?? "unknown"} still runs and keeps its slot`,
     );
   } else if (report.state === "dead") {
     bits.push(`pid ${report.pid ?? "unknown"} not running`);
@@ -356,7 +370,7 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
       "\nExit codes (foreground): the child's exit code · 4 admission timeout · " +
         "1 usage error, spawn failure, or child killed by a signal." +
         "\nExit codes (--durable): the child's exit code · 128+N killed by signal N · " +
-        "130 cancelled · 4 admission timeout · 6 the job's supervisor died · " +
+        "130 cancelled · 4 admission timeout · 6 the job's supervisor died or never started · " +
         "1 usage error or launch failure." +
         "\nExit codes (--detach): 0 once the job is launched · 1 usage error or " +
         "launch failure. The job's own outcome comes from admission wait.",
@@ -493,7 +507,8 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
       };
       let result: AdmissionReleaseResult = {};
       try {
-        result = await runChild(emit, commandArgs, childEnv);
+        // Should this process be killed, the slot stays taken until the command ends.
+        result = await runChild(emit, commandArgs, childEnv, handle.setChild);
         process.exitCode = result.signal ? 1 : (result.exitCode ?? 1);
       } finally {
         handle.release(result);
@@ -632,13 +647,14 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
     .description(
       "Stop a job you started with --durable or --detach, queued or running, and " +
         "free its slot. Everything it started is asked to stop, then forced after " +
-        "10 seconds. Another agent's job is refused.",
+        "10 seconds. Only the agent session that started a job may cancel it; any other " +
+        "caller, and a job with no recorded agent, needs --force.",
     )
-    .option("--force", "Cancel another agent's job, when a person asked for it.")
+    .option("--force", "Cancel a job that is not provably yours, when a person asked for it.")
     .addHelpText(
       "after",
-      "\nExit codes: 0 stopped, or already ended · 1 unreadable record or not your " +
-        "job · 5 still stopping after 30 seconds.",
+      "\nExit codes: 0 stopped, or already ended · 1 unreadable record, not your " +
+        "job, or a process that cannot be identified · 5 still stopping after 30 seconds.",
     )
     .action(async (jobDir: string, opts: { force?: boolean }) => {
       setExit(emit, await cancelJob(emit, jobDir, { force: opts.force === true }));
@@ -660,8 +676,8 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
     .addHelpText(
       "after",
       "\nExit codes: the job's own exit code once completed · 1 usage error or an " +
-        "unreadable job record · 4 the job is dead (non-terminal state, dead " +
-        "supervisor PID) · 5 the wait timed out while the job was still running.",
+        "unreadable job record · 4 the job is dead (it never recorded an end and " +
+        "nothing of it runs) · 5 the wait timed out while the job was still running.",
     )
     .action(async (jobDir: string, opts: AdmissionWaitOpts) => {
       const timeoutMinutes = parseBoundedInt(opts.timeout, DEFAULT_WAIT_TIMEOUT_MINUTES, 1, 1440);
@@ -714,8 +730,8 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
     .command("jobs")
     .description(
       "List recent detached jobs, newest first: id, resource, state, label, age, " +
-        "and exit code. A job whose supervisor PID is gone before it completed " +
-        "lists as dead.",
+        "and exit code. A job that lost its supervisor lists as unsupervised " +
+        "while its command still runs, and as dead after that.",
     )
     .option("--json", "Emit { dir, jobs: [...] } as JSON.")
     .option("--limit <n>", `Maximum jobs to list (1-500; default ${DEFAULT_JOBS_LIMIT}).`)

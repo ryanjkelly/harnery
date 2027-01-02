@@ -118,6 +118,14 @@ export function processRun(
 }
 
 /**
+ * Proof, read at this moment, that `pid` is still the run that recorded
+ * `start`. Anything short of proof is false. Use it right before a signal.
+ */
+export function provenSameRun(pid: number, start: string | undefined): boolean {
+  return start !== undefined && defaultReader(pid) === start && !processDefunct(pid);
+}
+
+/**
  * A process that has exited but was never collected by its parent. Signal 0
  * still finds it, so a pid check alone would call it running. Linux only.
  */

@@ -25,6 +25,8 @@ import {
   AdmissionTimeoutError,
   acquireAdmission,
   admissionBaseDir,
+  admissionStatus,
+  listAdmissionResources,
 } from "../lib/admission.ts";
 import type { AdmissionReleaseResult } from "../lib/admission-history.ts";
 import { describeHoldLimit, WaitAnnouncer } from "../lib/admission-wait-message.ts";
@@ -33,6 +35,8 @@ import {
   classifyJob,
   createJobDir,
   DURABLE_JOB_HEARTBEAT_MS,
+  DURABLE_JOB_LAUNCH_GRACE_MS,
+  DURABLE_JOB_LAUNCH_LIMIT_MS,
   DURABLE_JOB_LOG_FILENAME,
   DURABLE_JOB_SCHEMA_VERSION,
   DURABLE_JOB_STDERR_FILENAME,
@@ -43,14 +47,15 @@ import {
   jobCancelRequested,
   pruneJobs,
   readJobDocument,
-  recordedProcessAlive,
+  readJobStatus,
   requestJobCancel,
   writeJobDocument,
   writeJobStatus,
 } from "../lib/durable-job.ts";
 import { coordEnv } from "../lib/env.ts";
 import { LOG_FLAGS, launchSurvivor } from "../lib/job-launch.ts";
-import { startToken } from "../lib/process-identity.ts";
+import { processMayBeAlive } from "../lib/process-alive.ts";
+import { processDefunct, provenSameRun, startToken } from "../lib/process-identity.ts";
 
 /**
  * Resources this process tree already holds, set on every child that
@@ -64,6 +69,8 @@ const STOP_GRACE_MS = 10_000;
 const CANCEL_POLL_MS = 250;
 /** How long `cancel` waits for the job to be gone. */
 const CANCEL_WAIT_MS = 30_000;
+/** How long the supervisor keeps trying to write how the job ended. */
+const FINAL_RECORD_MS = 5 * 60_000;
 
 export function heldResources(): string[] {
   return (coordEnv("ADMISSION_HELD") ?? "")
@@ -109,6 +116,25 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+/** Run bookkeeping that must not decide over a job. */
+function quietly(action: () => void): void {
+  try {
+    action();
+  } catch {
+    // the caller carries on; whatever can be repeated is repeated
+  }
+}
+
+/** Job directories that a live queue entry names. */
+function jobsInQueue(): ReadonlySet<string> {
+  const dir = admissionBaseDir();
+  const entries = listAdmissionResources(dir).flatMap((resource) => {
+    const { holders, waiters } = admissionStatus({ dir, resource });
+    return [...holders, ...waiters];
+  });
+  return new Set(entries.flatMap((entry) => entry.job_dir ?? []));
+}
+
 // ---------------------------------------------------------------------------
 // Launch
 // ---------------------------------------------------------------------------
@@ -142,9 +168,10 @@ export async function launchJob(
   const base = jobsBaseDir();
   let jobDir: string;
   try {
-    pruneJobs(base);
+    pruneJobs(base, { inQueue: jobsInQueue });
     jobDir = createJobDir(base, jobId);
-    const owner = callerIdentity(projectRoot);
+    const root = projectRoot ?? findCoordRoot();
+    const owner = root ? callerIdentity(root) : undefined;
     writeJobDocument(jobDir, {
       schema_version: DURABLE_JOB_SCHEMA_VERSION,
       job_id: jobId,
@@ -152,6 +179,7 @@ export async function launchJob(
       cwd: process.cwd(),
       created_at: nowIso(),
       ...(owner ? { owner } : {}),
+      ...(root ? { project_root: resolve(root) } : {}),
       time_zone: resolveTimeZone(projectRoot),
     });
     if (request.output === "split") {
@@ -233,26 +261,36 @@ function gitBashTree(pid: number, bash: string): number[] {
   return [...found].map((row) => row.windows);
 }
 
-/** Stop a command and everything it started: politely, then by force. */
-async function stopTree(pid: number, executable: string): Promise<void> {
+/**
+ * Stop a command and everything it started: politely, then by force. `ours`
+ * must prove at each call that the pid still belongs to that command; false
+ * comes back when it could not, and nothing was signalled.
+ */
+async function stopTree(pid: number, executable: string, ours: () => boolean): Promise<boolean> {
   if (process.platform === "win32") {
     // System32 has a bash.exe too, which starts a Linux guest.
     const bash = /[\\/]bash(\.exe)?$/i.test(executable) && !/system32/i.test(executable);
     const pids = new Set([pid, ...(bash ? gitBashTree(pid, executable) : [])]);
     // Windows has no polite request that a console program would receive.
     const targets = [...pids].flatMap((each) => ["/PID", String(each)]);
+    if (!ours()) return false;
     spawnSync("taskkill", [...targets, "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-    return;
+    return true;
   }
+  if (!ours()) return false;
   const deadline = performance.now() + STOP_GRACE_MS;
   signalGroup(pid, "SIGTERM");
   while (signalGroup(pid, 0)) {
     if (performance.now() >= deadline) {
-      signalGroup(pid, "SIGKILL");
-      return;
+      // The group never emptied since it was proven ours, and a system does not
+      // give out a pid that still names a group. So with the command itself gone
+      // these are its helpers; another process on the pid means they are not.
+      if (ours() || !processMayBeAlive(pid) || processDefunct(pid)) signalGroup(pid, "SIGKILL");
+      return true;
     }
     await sleep(50);
   }
+  return true;
 }
 
 export interface SuperviseOptions {
@@ -262,8 +300,10 @@ export interface SuperviseOptions {
 
 /**
  * Own one job record end to end: queue for the slot, run the command with its
- * output on disk, then write the terminal record. Exported for tests, which
- * drive it in-process against a temporary job directory.
+ * output on disk, then write the terminal record. Once the command runs,
+ * nothing but its end gives the slot back: a record that cannot be written is
+ * tried again and never decides over the job. Exported for tests, which drive
+ * it in-process against a temporary job directory.
  */
 export async function superviseJob(emit: EmitContext, opts: SuperviseOptions): Promise<void> {
   const jobDir = resolve(opts.jobDir);
@@ -296,17 +336,35 @@ export async function superviseJob(emit: EmitContext, opts: SuperviseOptions): P
     status = { ...next, updated_at: nowIso() };
     writeJobStatus(jobDir, status);
   };
+
+  const launched = readJobStatus(jobDir);
+  const launchAge = Date.now() - Date.parse(launched?.updated_at ?? "");
+  if (launched?.state === "launching" && launchAge > DURABLE_JOB_LAUNCH_LIMIT_MS) {
+    save({ ...base, state: "completed", exit_code: 1, signal: null, ended_by: "launch-expired" });
+    setExit(emit, 1);
+    return;
+  }
+  // A job whose record cannot be written at all would run without anybody
+  // being able to follow or cancel it, so this one failure ends it here.
   save(status);
+
+  // Our notes go to a log on the same disk as the record.
+  const onNoteError = (): void => {};
+  const streams = [process.stdout, process.stderr];
+  for (const stream of streams) stream.on("error", onNoteError);
 
   let cancelled = false;
   let stopSignal: NodeJS.Signals | undefined;
   let child: ChildProcess | undefined;
-  let stopping: Promise<void> | undefined;
+  let stopping: Promise<boolean> | undefined;
   const queueAbort = new AbortController();
+  /** Not collected yet, so its pid cannot belong to anything else. */
+  const childRuns = (): boolean =>
+    child?.pid !== undefined && child.exitCode === null && child.signalCode === null;
   const stop = (): void => {
     queueAbort.abort();
-    if (child?.pid && child.exitCode === null && child.signalCode === null) {
-      stopping ??= stopTree(child.pid, job.argv[0] as string);
+    if (childRuns()) {
+      stopping ??= stopTree(child?.pid as number, job.argv[0] as string, childRuns);
     }
   };
   const onSignal = (signal: NodeJS.Signals): void => {
@@ -315,32 +373,48 @@ export async function superviseJob(emit: EmitContext, opts: SuperviseOptions): P
   };
   const signals: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
   for (const signal of signals) process.on(signal, onSignal);
-  const cancelWatch = setInterval(() => {
+  /** Act on a cancel request that is on disk; true when the job must not go on. */
+  const stopRequested = (): boolean => {
     if (!cancelled && jobCancelRequested(jobDir)) {
       cancelled = true;
       stop();
     }
-  }, CANCEL_POLL_MS);
+    return queueAbort.signal.aborted;
+  };
+  const cancelWatch = setInterval(stopRequested, CANCEL_POLL_MS);
   // The heartbeat is what lets a reader tell a wedged supervisor from a busy
-  // one; a dead supervisor stops writing and the record classifies as dead.
-  const heartbeat = setInterval(() => {
-    try {
-      save(status);
-    } catch {
-      // a full disk must not end the job; the next beat tries again
-    }
-  }, DURABLE_JOB_HEARTBEAT_MS);
+  // one; a dead supervisor stops writing and the record classifies as dead. It
+  // also repeats whatever an earlier write could not save.
+  const heartbeat = setInterval(() => quietly(() => save(status)), DURABLE_JOB_HEARTBEAT_MS);
 
-  const finish = (end: Partial<DurableJobStatus>, exitCode: number): void => {
+  const finish = async (end: Partial<DurableJobStatus>, exitCode: number): Promise<void> => {
     clearInterval(heartbeat);
-    save({
+    const last: DurableJobStatus = {
       ...base,
       state: "completed",
       exit_code: null,
       signal: null,
       ...end,
       ...(cancelled ? { ended_by: "cancelled" as const } : {}),
-    });
+    };
+    const deadline = performance.now() + FINAL_RECORD_MS;
+    for (let wait = 50; ; wait = Math.min(5_000, wait * 2)) {
+      try {
+        save(last);
+        break;
+      } catch (error: unknown) {
+        if (performance.now() >= deadline) {
+          quietly(() =>
+            emit.error({
+              code: "admission_job_record_unwritable",
+              message: `the job ended with exit code ${exitCode}, but its record could not be written: ${describeError(error)}`,
+            }),
+          );
+          break;
+        }
+        await sleep(wait);
+      }
+    }
     setExit(emit, exitCode);
   };
 
@@ -349,16 +423,18 @@ export async function superviseJob(emit: EmitContext, opts: SuperviseOptions): P
   let errFd: number | undefined;
   try {
     const say = (message: string): void => {
-      emit.log(message, "info");
+      quietly(() => emit.log(message, "info"));
       const queue = { resource: job.resource, waiting_since: startedAt, message };
-      save({ ...status, queue });
+      quietly(() => save({ ...status, queue }));
     };
     const announcer = new WaitAnnouncer(job.resource, job.time_zone ?? resolveTimeZone(), say);
+    stopRequested();
     try {
       handle = await acquireAdmission(
         { dir: admissionBaseDir(), resource: job.resource, capacity: job.capacity },
         {
           label: job.label,
+          jobDir,
           ...(job.owner ? { owner: job.owner } : {}),
           timeoutMs: (Number.isFinite(minutes) && minutes > 0 ? minutes : 60) * 60_000,
           hold: {
@@ -372,32 +448,38 @@ export async function superviseJob(emit: EmitContext, opts: SuperviseOptions): P
       );
     } catch (err: unknown) {
       if (err instanceof AdmissionAbortedError) {
-        finish({ signal: stopSignal ?? null }, 1);
+        await finish({ signal: stopSignal ?? null }, 1);
         return;
       }
       if (err instanceof AdmissionTimeoutError) {
-        emit.error({ code: "admission_timeout", message: err.message });
-        finish({ exit_code: 4, ended_by: "queue-timeout" }, 4);
+        quietly(() => emit.error({ code: "admission_timeout", message: err.message }));
+        await finish({ exit_code: 4, ended_by: "queue-timeout" }, 4);
         return;
       }
-      finish({ exit_code: 1 }, 1);
+      await finish({ exit_code: 1 }, 1);
       throw err;
     }
-
-    const split = job.output === "split";
-    const open = (name: string): number => openSync(join(jobDir, name), LOG_FLAGS);
-    // On Windows the combined log has one handle, which is already our stdout.
-    const ours = !split && process.platform === "win32";
-    const out = ours ? 1 : open(split ? DURABLE_JOB_STDOUT_FILENAME : DURABLE_JOB_LOG_FILENAME);
-    if (!ours) outFd = out;
-    const err = split ? open(DURABLE_JOB_STDERR_FILENAME) : out;
-    if (split) errFd = err;
+    const slot = handle;
 
     const [executable, ...childArgs] = job.argv;
     const result: AdmissionReleaseResult = {};
     let end: Partial<DurableJobStatus>;
     let exitCode: number;
     try {
+      const split = job.output === "split";
+      const open = (name: string): number => openSync(join(jobDir, name), LOG_FLAGS);
+      // On Windows the combined log has one handle, which is already our stdout.
+      const ours = !split && process.platform === "win32";
+      const out = ours ? 1 : open(split ? DURABLE_JOB_STDOUT_FILENAME : DURABLE_JOB_LOG_FILENAME);
+      if (!ours) outFd = out;
+      const err = split ? open(DURABLE_JOB_STDERR_FILENAME) : out;
+      if (split) errFd = err;
+      // The last moment at which a stop costs nothing.
+      if (stopRequested()) {
+        slot.release();
+        await finish({ signal: stopSignal ?? null }, 1);
+        return;
+      }
       const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
         (resolvePromise, rejectPromise) => {
           const started = spawn(executable as string, childArgs, {
@@ -414,14 +496,18 @@ export async function superviseJob(emit: EmitContext, opts: SuperviseOptions): P
             ...(job.cwd ? { cwd: job.cwd } : {}),
           });
           child = started;
-          started.on("error", rejectPromise);
+          const { pid } = started;
+          // With a pid the command runs, and only its exit ends the job.
+          started.on("error", (error) => {
+            if (pid === undefined) rejectPromise(error);
+          });
           started.on("exit", (code, signal) => resolvePromise({ code, signal }));
-          if (started.pid === undefined) return;
-          const start = startToken(started.pid);
-          save({
-            ...base,
-            state: "running",
-            child: { pid: started.pid, ...(start ? { start } : {}) },
+          if (pid === undefined) return;
+          quietly(() => {
+            const start = startToken(pid);
+            const command = { pid, ...(start ? { start } : {}) };
+            slot.setChild(command);
+            save({ ...base, state: "running", child: command });
           });
           // A stop that arrived while the command was starting.
           if (queueAbort.signal.aborted) stop();
@@ -434,22 +520,27 @@ export async function superviseJob(emit: EmitContext, opts: SuperviseOptions): P
       exitCode = outcome.signal !== null ? 1 : (outcome.code ?? 1);
     } catch (error: unknown) {
       const message = `cannot run ${executable}: ${describeError(error)}`;
-      emit.error({ code: "admission_spawn_error", message });
-      if (errFd !== undefined) writeSync(errFd, `${message}\n`);
+      quietly(() => emit.error({ code: "admission_spawn_error", message }));
+      quietly(() => {
+        if (errFd !== undefined) writeSync(errFd, `${message}\n`);
+      });
       result.exitCode = 1;
       end = { exit_code: 1, ended_by: "spawn-error" };
       exitCode = 1;
     }
     // Free the slot first: whoever reads the record may start the next job at once.
-    handle.release(result);
-    finish(end, exitCode);
+    slot.release(result);
+    await finish(end, exitCode);
   } finally {
     clearInterval(heartbeat);
     clearInterval(cancelWatch);
     for (const signal of signals) process.off(signal, onSignal);
+    for (const stream of streams) stream.off("error", onNoteError);
     if (outFd !== undefined) closeSync(outFd);
     if (errFd !== undefined) closeSync(errFd);
-    handle?.release();
+    // Should anything above fail while the command runs, the slot stays taken
+    // on the strength of the command recorded on it.
+    if (!childRuns()) handle?.release();
   }
 }
 
@@ -509,7 +600,9 @@ class OutputCopy {
 }
 
 function jobCommand(bin: string, action: "attach" | "cancel", jobDir: string): string {
-  return `${bin} admission ${action} ${jobDir}`;
+  // Without a recorded owner nobody can prove the job is theirs.
+  const force = action === "cancel" && !readJobDocument(jobDir)?.owner ? " --force" : "";
+  return `${bin} admission ${action} ${jobDir}${force}`;
 }
 
 const EXIT_ON: Partial<Record<NodeJS.Signals, number>> = { SIGTERM: 143, SIGHUP: 129 };
@@ -558,6 +651,8 @@ export async function followJob(
   const began = performance.now();
   let shown: string | undefined;
   let unreadableSince: number | undefined;
+  let unsupervised = false;
+  let stopped = false;
   try {
     while (true) {
       // The record is read before the files, so once it says the job has
@@ -573,9 +668,46 @@ export async function followJob(
       } else {
         unreadableSince = undefined;
         const report = outcome.report;
+        // The record's own age depends on the clock; this does not.
+        const neverStarted =
+          report.state === "launching" && performance.now() - began > DURABLE_JOB_LAUNCH_GRACE_MS;
+        if (neverStarted || (report.state === "dead" && report.written_state === "launching")) {
+          // Should the supervisor still come up, it must not run what this
+          // client has just reported as failed.
+          if (options.ownsJob) requestJobCancel(dir, "the client, because the launch failed");
+          note(`The job's supervisor never started. Its notes: ${report.log_path}`, "warn");
+          return 6;
+        }
         if (report.terminal || report.state === "dead") {
-          reportEnd(report, bin);
+          if (stopped) {
+            note("The job was cancelled.", "warn");
+            return 130;
+          }
+          if (unsupervised) {
+            note("The command has ended. Nobody was left to record its exit code.", "warn");
+          } else {
+            reportEnd(report, bin);
+          }
           return attachedExitCode(report, constants.signals);
+        }
+        if (report.state === "unsupervised" && report.child) {
+          if (!unsupervised) {
+            unsupervised = true;
+            note(
+              `The job's supervisor died. Its command still runs (pid ${report.child.pid}) and ` +
+                "keeps its slot. Showing its output until it ends; its exit code will be unknown. " +
+                `Stop it with: ${jobCommand(bin, "cancel", dir)}`,
+              "warn",
+            );
+          }
+          // Nobody else is left to act on this client's Ctrl-C.
+          if (interrupted && !stopped) {
+            stopped = await stopUnsupervised(report);
+            if (!stopped) {
+              note(cannotProve(report.child.pid), "warn");
+              return 6;
+            }
+          }
         }
         const message = report.queue?.message;
         if (message !== undefined && message !== shown) {
@@ -624,6 +756,44 @@ export function announceJob(jobDir: string, bin: string): void {
 // Cancel
 // ---------------------------------------------------------------------------
 
+/** Stop a command whose supervisor is gone; false when it is not provably that command. */
+async function stopUnsupervised(report: DurableJobReport): Promise<boolean> {
+  const { child, argv } = report;
+  if (!child) return false;
+  return await stopTree(child.pid, argv?.[0] ?? "", () => provenSameRun(child.pid, child.start));
+}
+
+function cannotProve(pid: number): string {
+  return (
+    `The job's supervisor is gone, and it cannot be proven that pid ${pid} is still the job's ` +
+    "command, so nothing was stopped. Check that process and stop it yourself."
+  );
+}
+
+/** Why this caller may not cancel the job; undefined when it may. */
+function refusal(
+  job: DurableJobDocument,
+  caller: AgentIdentity | undefined,
+): { code: string; message: string; hint: string } | undefined {
+  const { owner } = job;
+  if (owner && caller?.instance_id === owner.instance_id) return undefined;
+  const force = "pass --force when a person asked you to stop it";
+  if (!owner) {
+    return {
+      code: "admission_job_no_owner",
+      message: "no agent is recorded for this job, so it cannot be told whose it is",
+      hint: "if you started it, or a person asked you to stop it, pass --force",
+    };
+  }
+  return {
+    code: "admission_job_not_yours",
+    message:
+      `this job belongs to ${agentLabel(owner)}` +
+      (caller ? "" : ", and it cannot be told which agent is asking"),
+    hint: `ask that agent to cancel it, or ${force}`,
+  };
+}
+
 /** Stop one job on request and report how that went as an exit code. */
 export async function cancelJob(
   emit: EmitContext,
@@ -644,13 +814,10 @@ export async function cancelJob(
     emit.log("the job had already ended", "info");
     return 0;
   }
-  const caller = options.caller ?? callerIdentity();
-  if (job.owner && caller && caller.instance_id !== job.owner.instance_id && !options.force) {
-    emit.error({
-      code: "admission_job_not_yours",
-      message: `this job belongs to ${agentLabel(job.owner)}`,
-      hint: "ask that agent to cancel it, or pass --force when a person asked you to stop it",
-    });
+  const caller = options.caller ?? callerIdentity(job.project_root) ?? callerIdentity();
+  const refused = options.force ? undefined : refusal(job, caller);
+  if (refused) {
+    emit.error(refused);
     return 1;
   }
   requestJobCancel(dir, caller ? agentLabel(caller) : "a person");
@@ -661,15 +828,23 @@ export async function cancelJob(
       emit.log(`cancelled: ${job.label}`, "info");
       return 0;
     }
-    if (outcome.report.state === "dead") {
-      // Nobody is left to read the request. Stop the command itself, but only
-      // when its start time proves the pid is still the same process.
-      const child = outcome.report.child;
-      if (child?.start && recordedProcessAlive(child.pid, child.start)) {
-        await stopTree(child.pid, job.argv[0] as string);
-      }
-      emit.log(`cancelled: ${job.label} (its supervisor had already died)`, "info");
+    const { state, child } = outcome.report;
+    if (state === "dead") {
+      emit.log(`cancelled: ${job.label} (its supervisor had died and nothing of it runs)`, "info");
       return 0;
+    }
+    if (state === "unsupervised" && child) {
+      // Nobody is left to read the request, so stop the command itself.
+      if (await stopUnsupervised(outcome.report)) {
+        emit.log(`cancelled: ${job.label} (its supervisor had already died)`, "info");
+        return 0;
+      }
+      // It may have ended by itself since the look above.
+      const again = classifyJob(dir);
+      if (again.ok && again.report.state === "unsupervised") {
+        emit.error({ code: "admission_job_unproven", message: cannotProve(child.pid) });
+        return 1;
+      }
     }
     await sleep(CANCEL_POLL_MS);
   }

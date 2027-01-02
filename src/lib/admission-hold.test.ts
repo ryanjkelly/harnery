@@ -67,7 +67,7 @@ describe("processor hold", () => {
   });
 
   test("a fully busy machine that is not oversubscribed holds nothing", async () => {
-    for (const load of [1, 1.28, 1.5]) {
+    for (const load of [1, 1.3, 1.5]) {
       const run = await simulate({ cpu: CPU }, { load: () => load }).untilStart();
       expect(run.seconds).toBe(0);
     }
@@ -75,7 +75,7 @@ describe("processor hold", () => {
 
   test("one job on all processors, with spikes from small work, is never announced as a hold", async () => {
     // Every seventh reading lands on a burst, starting with the first.
-    const load = (s: number) => (Math.round(s * 2) % 7 === 0 ? 2.6 : 1.28);
+    const load = (s: number) => (Math.round(s * 2) % 7 === 0 ? 2.6 : 1.3);
     const run = await simulate({ cpu: CPU }, { load }).untilStart();
     expect(run.announced).toEqual([]);
     expect(run.seconds).toBeLessThanOrEqual(1);
@@ -311,7 +311,7 @@ describe("holding at the front of the queue", () => {
     expect(typeof entry.pid).toBe("number");
     expect(typeof entry.created_at).toBe("string");
     expect(typeof entry.acquired_at).toBe("string");
-    expect(handle.entry).toMatch(/^\d{13}-\d+-[0-9a-f]{8}\.json$/);
+    expect(handle.entry).toMatch(/^0{13}-\d{13}-\d+-[0-9a-f]{8}\.json$/);
     handle.release();
   });
 });

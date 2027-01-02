@@ -34,7 +34,7 @@ The resource name is just a string agreed on by the participants: every wrapper 
 | Flag | Description |
 | --- | --- |
 | `--resource <name>` | Required. Admission resource to queue on, e.g. `build`. |
-| `--capacity <n>` | Concurrent holders this machine should allow (1 to 32; default from the project config, else 1). Advisory: the smallest capacity among concurrent waiters effectively governs. |
+| `--capacity <n>` | Concurrent holders this machine should allow (1 to 32; default from the project config, else 1). Advisory: the smallest number among the current holders, the jobs in front and this one applies. |
 | `--timeout <minutes>` | Maximum admission wait before giving up (1 to 1440; default from the project config, else 60, or 720 with `--durable`). It never limits the command itself. |
 | `--label <text>` | Holder description shown in status listings. Default: the command itself. |
 | `--project-root <dir>` | Read per-resource defaults from this project's `.harnery/config.jsonc` instead of the nearest one, for callers inside a nested checkout. |
@@ -89,8 +89,13 @@ Two optional limits make the job at the front of the queue look at the whole mac
 | `release_per_cpu` | Once waiting, start at or below this. Default: two thirds of the way from 1 to the limit, so 1.5 for a limit of 1.75. |
 | `sustained_seconds` | How long readings must stay high before the job waits, and the window that decides when it stops waiting. Default 10. |
 | `settle_seconds` | How long a job that has just started, on any resource, counts as load that readings may not show yet. Default 10. |
+| `rest_seconds` | After a job waited the full maximum, later jobs on this resource start without this check for this long. Default: three times `max_wait_seconds`. 0 turns that off. |
 
-A calm first reading starts the job at once, with no sampling delay. Time spent behind another waiting job counts toward `max_wait_seconds`, and time lost to load never counts toward `--timeout`. The history records the waits as `pressure_wait_ms` and `cpu_wait_ms`, both part of `wait_ms`.
+A calm first reading starts the job at once, with no sampling delay. On Windows the reading itself takes about a tenth of a second, and a few seconds more when the machine is nearly full, because the queue length then comes from PowerShell.
+
+Load that outlasts one wait would otherwise cost a loop of jobs the full maximum every time, so it costs one wait and then the resource rests. Memory pressure is still checked during the rest.
+
+Time spent behind another waiting job counts toward `max_wait_seconds`, and time lost to load never counts toward `--timeout`. The history records the waits as `pressure_wait_ms` and `cpu_wait_ms`, both part of `wait_ms`.
 
 Keep the maximum short, or leave `defer_on_cpu` out, for a resource whose jobs take seconds. Waiting minutes to start a ten-second check costs more than it saves.
 
@@ -115,7 +120,7 @@ An agent's shell command usually has a time limit, and time spent in a queue cou
 To the caller it looks like running the command directly:
 
 - **Output.** Stdout carries exactly the command's bytes and nothing else, so a caller can parse it. Stderr carries the command's stderr and Harnery's own notes. The order between the two streams is not kept. The command writes to files, not to a terminal, and has no stdin.
-- **Exit code.** The command's own. 128 plus the signal number if a signal killed it, 130 if it was cancelled, 4 if no slot became free in time, 6 if the job's supervisor died, 1 on a usage error or a failed launch.
+- **Exit code.** The command's own. 128 plus the signal number if a signal killed it, 130 if it was cancelled, 4 if no slot became free in time, 6 if the job's supervisor died or never started, 1 on a usage error or a failed launch.
 - **Ctrl-C.** Cancels the job: the command and everything it started are asked to stop, then forced after ten seconds, and the slot is freed.
 
 The first lines on stderr say how to get back to the job and how to cancel it:
@@ -125,11 +130,15 @@ harn admission attach <job-dir>   # replay the output from the start, follow it,
 harn admission cancel <job-dir>   # stop it, queued or running
 ```
 
-Ctrl-C during `attach` only ends the view. `cancel` refuses a job that another agent started; `--force` overrides that when a person asked for it. It exits 0 once the job has stopped or had already ended, 1 when the record is unreadable or belongs to another agent, and 5 when the job is still stopping after 30 seconds.
+Ctrl-C during `attach` only ends the view. `cancel` stops a job only for the agent session that started it. It refuses another agent's job, a job with no recorded agent, and a caller that cannot be identified; `--force` overrides that when a person asked for it. A job started outside an agent session has no recorded agent, so the command it prints for cancelling already includes `--force`. `cancel` exits 0 once the job has stopped or had already ended, 1 when the record is unreadable, the job is not yours or its process cannot be identified, and 5 when the job is still stopping after 30 seconds.
 
-The command finds its job directory in `HARNERY_JOB_DIR`. The record keeps the command line and its output, readable only by the user, and never the environment. Records of ended durable jobs are removed after seven days, the next time a job starts.
+The command finds its job directory in `HARNERY_JOB_DIR`. The record keeps the command line and its output, readable only by the user, and never the environment. Records of ended durable jobs are removed after seven days, the next time a job starts. So are records of jobs that died, and incomplete or corrupt ones, once nothing of them is alive.
 
-**What the job survives.** A signal to the client or its process group, a tool that stops every descendant of the client, and a closed terminal, on every system. On Linux it also survives the end of the agent session's control group, where the user's systemd manager is available: the job moves to a scope of its own in the same slice, so limits set on the slice still cover it. `HARNERY_JOB_SCOPE=off` turns that off. Without such a manager, stopping the control group stops the job. On Windows, a host that puts its shells in a job object and forbids leaving it can also still stop the job.
+**What the job survives.** A signal to the client or its process group, a tool that stops every descendant of the client, and a closed terminal, on every system. On Linux it also survives the end of the agent session's control group, where the user's systemd manager is available: the job moves to a scope of its own in the same slice, so limits set on the slice still cover it. `HARNERY_JOB_SCOPE=off` turns that off.
+
+**If the supervisor itself is killed,** the command keeps running and keeps its slot. The attached client says so, goes on showing the output until the command ends, and then exits 6, because nobody was left to record the exit code. Ctrl-C and `admission cancel` still stop the command, after checking that the process is still the same one. On Windows the system ends the command together with its supervisor. A program that was started through Git Bash can outlive both there, without its slot.
+
+**What it does not survive.** Without such a manager, stopping the control group stops the job. On Windows, a host that puts its shells in a job object and forbids leaving it can also still stop the job.
 
 ## Detached jobs: run --detach
 
@@ -174,7 +183,7 @@ Polls the job record every 2 seconds until it settles, printing a line on each s
 
 `--timeout <minutes>` bounds the wait (1 to 1440, default 120). `--json` prints the full job report.
 
-Exit codes: the job's own exit code once it completes; 1 on a usage error or an unreadable job record; 4 when the job is dead; 5 when the wait timed out while the job was still running.
+Exit codes: the job's own exit code once it completes; 1 on a usage error or an unreadable job record; 4 when the job is dead (a job that lost its supervisor counts as running until its command ends); 5 when the wait timed out while the job was still running.
 
 ## admission jobs
 
@@ -273,24 +282,27 @@ On Windows nothing is queued when the command-line program itself cannot be foun
 
 ## Reading a job record
 
-Classification is fail-closed, the same rule [`harn qa-status`](/cli/qa-status/) applies to a detached QA run. Liveness is proven by the supervisor's PID, never assumed from the status document:
+Classification is fail-closed, the same rule [`harn qa-status`](/cli/qa-status/) applies to a detached QA run. Liveness is proven by PID and start time, never assumed from the status document:
 
-- **`launching`**: the record exists and the supervisor is starting.
+- **`launching`**: the record exists and the supervisor is starting. After a minute without an answer the job counts as `dead`, and a supervisor that turns up that late does not run the command.
 - **`queued`**: the supervisor is waiting for a slot on its resource.
 - **`running`**: the command is executing. A heartbeat older than 120 seconds earns a staleness warning but stays `running` while the PID is alive.
 - **`completed`**: terminal. `exit_code` and `signal` are final.
-- **`dead`**: derived, never written. The state is non-terminal, the supervisor PID is gone, and no terminal record was written. Something killed the supervisor.
+- **`unsupervised`**: derived, never written. Something killed the supervisor, and the command still runs and keeps its slot. Its exit code will not be recorded.
+- **`dead`**: derived, never written. No terminal record was written, and neither the supervisor nor the command is alive.
 
-**Never relaunch a job because a client lost sight of it.** A disconnect says nothing about the job, and the whole point of the record is that it outlives the connection. Ask `admission wait` or `admission jobs` first: relaunch only after one of them reports `dead`, and read `job.log` before you do, because the wrapped command may have finished its side effects before the supervisor died. Note that killing a supervisor does not kill the command it launched, so a `dead` record can coexist with a command still running; `admission cancel` stops that command.
+**Never relaunch a job because a client lost sight of it.** A disconnect says nothing about the job, and the whole point of the record is that it outlives the connection. Ask `admission wait` or `admission jobs` first: relaunch only after one of them reports `dead`, and read `job.log` before you do, because the wrapped command may have finished its side effects before the supervisor died.
 
 ## The protocol
 
 The queue is plain files on one machine, designed so that no crash can wedge it:
 
-- **FIFO tickets.** Joining the queue writes a ticket file whose name starts with a millisecond timestamp; lexical filename order is enqueue order. Admission is an atomic rename from the `tickets/` directory to `held/`.
-- **Self-correcting races.** When two waiters admit themselves against the same freed slot, whoever sorts later re-lists the held directory, sees the over-admission, renames itself back, and rejoins the queue with its original position (the filename keeps its enqueue timestamp).
-- **Pruning dead entries.** Every participant prunes entries whose process is gone whenever it looks at the queue. Entries record when their process started, so a PID that was reused counts as gone, and a job whose process is verified keeps its slot however long it queued and runs. Where the start time cannot be read, entries expire after 6 hours. A crashed holder's slot frees as soon as anyone else looks; no daemon, no manual cleanup.
+- **FIFO tickets.** Joining the queue writes a ticket file whose name starts with a millisecond timestamp; lexical filename order is enqueue order. A new ticket always sorts behind the waiting ones, also when the clock was set back.
+- **One lock for taking a slot.** The last look at the queue and the entry in the `held/` directory happen under a lock that lasts milliseconds, so two waiters cannot take the same slot. A process that dies with the lock blocks nobody. A job that has started never loses its slot to a ticket that sorts earlier.
+- **Older copies.** A Harnery from before this lock can share the queue. When it reaches for the same slot at the same moment, it yields; if its job already runs, the newer copy waits.
+- **Pruning dead entries.** Every participant prunes entries whose process is gone whenever it looks at the queue. Entries record when their process started, so a PID that was reused counts as gone, and a job whose process is verified keeps its slot however long it queued and runs. Where the start time cannot be read, entries expire after 6 hours. An entry also records the command that runs in the slot, and stays while either process lives: a wrapper or supervisor killed by force does not free the slot under a running command. Older copies look only at the wrapper's PID. When both are gone, the slot frees as soon as anyone else looks; no daemon, no manual cleanup.
 - **Advisory, single-machine scope.** Only processes that opt in by wrapping themselves participate, and the state is local files, so the protocol coordinates one machine only. It is a cooperation mechanism, not a lock a hostile process cannot bypass.
+- **Lost directories.** A holder puts its entry back within seconds if something removes it, and a waiter that finds the directories gone recreates them and gives holders that time. Every wait ends at its limit.
 - **State location.** Queue state lives under `/tmp/harnery-admission` on Linux and macOS (the system temp directory on Windows), or the directory named by the `HARNERY_ADMISSION_DIR` environment variable. The default is the literal `/tmp` rather than `$TMPDIR` because agent sandboxes often give each session a private `TMPDIR`, and a queue there would admit every session on its own. Because it sits in the temp directory, it is cleared on reboot, which is correct: stale queue state must not outlive the boot.
 
 ## Examples

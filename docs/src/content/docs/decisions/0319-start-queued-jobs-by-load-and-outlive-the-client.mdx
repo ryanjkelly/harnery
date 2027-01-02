@@ -32,19 +32,22 @@ The signal has to tell a busy machine from an oversubscribed one.
 ## Decision
 
 1. **Measure runnable tasks per processor.** 1.0 is fully used with nobody waiting. Utilization
-   stops at 100% and cannot show more. Linux pressure stall figures count any wait: on a
-   16-processor machine, one job on all processors plus ordinary small work read 24 to 39,
-   which looks like trouble and is not. The same job read 1.28 tasks per processor at the
-   median and 1.52 at the 90th percentile. Two such jobs read 2.3 to 2.6.
+   stops at 100% and cannot show more. Linux pressure stall figures count any wait: one healthy
+   job on all processors plus ordinary small work already reads as trouble there. In runnable
+   tasks the same job stays well below two per processor, and two such jobs stay well above.
    Linux reads `procs_running`, Windows the busy share plus the processor queue length, macOS
    the load average, corrected down while processors stand idle. No reading means no wait.
 2. **Check at the front of the queue, in place.** Only the first ticket looks, and it keeps its
    place. Jobs therefore start one at a time, and the memory check moves to the same point.
-3. **Lean toward starting.** A calm first reading starts the job at once. A high one is
+3. **Lean toward starting.** A calm first reading starts the job at once (Windows needs about a
+   tenth of a second to take it, and longer when the machine is nearly full). A high one is
    confirmed over ten seconds by the median of the readings. A hold ends at a lower limit than
    it began, and always ends at `max_wait_seconds`. Time spent behind another held job counts
    toward a job's own maximum, so holds do not add up along the queue. A hold never becomes a
-   queue timeout.
+   queue timeout. Once a processor hold has run to its maximum, the resource skips processor
+   holds for three times that long (`rest_seconds`). Jobs that a loop starts one after another
+   are never in the queue together, so without this rest steady outside load would cost each of
+   them the full maximum.
 4. **Count a job that has just started.** Readings lag, so each slot taken in the last few
    seconds, on any resource, counts as one full machine, fading to nothing over the settle time.
    A second job on an idle machine still starts at once. A third waits for a real reading.
@@ -62,6 +65,23 @@ The signal has to tell a busy machine from an oversubscribed one.
    and on macOS. A reused process id frees the slot at once. A verified live process is never
    expired by age.
 
+9. **Take a slot under a lock, and never take it back.** Two waiters could rename their tickets
+   within the same moment, and file name order then decided who stayed. After a clock step, or
+   within one millisecond, that order could favour the newcomer over a job that had already
+   started. The last look at the queue and the write into `held/` now share a lock that lasts
+   milliseconds. Nothing is deleted to take it: each turn is a new numbered file, so breaking a
+   dead owner's lock cannot remove a live one's. The smallest capacity among the holders, the
+   tickets in front and the caller applies.
+10. **A slot belongs to the command, not only to its supervisor.** The held entry records the
+   command's process id and start time, and stays while either process lives. After a successful
+   start, only the command's end gives the slot back; a record that cannot be written, on a full
+   disk for example, is tried again. `attach` and the client then report that the command still
+   runs, show its output to the end and exit 6.
+11. **Every wait ends.** Each retry checks the time limit, missing directories are made again, and
+   a supervisor that does not answer within a minute counts as failed and may not start later.
+12. **Cancel needs proof.** Only the session that started a job may cancel it without `--force`. A
+   process is signalled only if its start time, read at that moment, matches the record.
+
 The ticket files keep every field an older Harnery reads. New fields are optional, so copies of
 different ages can share a queue directory.
 
@@ -78,8 +98,16 @@ different ages can share a queue directory.
 - On macOS the source lags by about a minute, so a hold can start and end late.
 - Without a user systemd manager, stopping the caller's control group still stops a durable job.
   On Windows, a host that puts its shells in a job object and forbids leaving it does the same.
-- If the supervisor is killed by force, its command keeps running without a slot, and
-  the client exits 6. `admission cancel` can still stop the command.
+- If the supervisor is killed by force, its command keeps running and keeps its slot, but its
+  exit code is lost. In the moment between starting a command and recording it, a few
+  milliseconds, a forced kill still frees the slot too early. An older copy on the same queue
+  looks only at the supervisor and frees the slot as well.
+- Processes that the command leaves behind after it ends do not keep the slot. On Windows a
+  forced kill of the supervisor ends the recorded command too, so the slot frees at once, and a
+  program that Git Bash started for the command can outlive both.
+- During the rest after a full hold, a job can start into load that a hold would have waited out.
+- Where the start time cannot be read (Node on Windows), a command whose supervisor died cannot
+  be cancelled through the queue, and the person is told which process to look at.
 
 ## Alternatives rejected
 

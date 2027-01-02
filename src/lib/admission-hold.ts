@@ -6,10 +6,13 @@
  * is over its limit.
  *
  * It is built to start work, not to stop it:
- * - A calm first reading starts the job at once, with no sampling delay.
+ * - A calm first reading starts the job at once, with no sampling delay. On
+ *   Windows the reading itself takes about 0.1 s, longer when nearly full.
  * - A high first reading is checked again over a few seconds, because one
  *   sample can land on a spike.
- * - After the configured maximum the job starts anyway.
+ * - After the configured maximum the job starts anyway, and the next ones on
+ *   that resource skip the processor check for a while: load that outlasted
+ *   one hold would otherwise cost every job in a loop the full maximum.
  * - A reading that is not available never holds anything.
  *
  * Toolkit tier: this module must not import src/core (layering check).
@@ -35,6 +38,11 @@ export interface CpuHoldConfig {
   sustained_seconds?: number;
   /** How long a started job counts as load that readings may not show yet. */
   settle_seconds?: number;
+  /**
+   * After a hold reached its maximum, jobs on this resource start without one
+   * for this long. Default: three times the maximum. 0 turns that off.
+   */
+  rest_seconds?: number;
 }
 
 export interface AdmissionHoldSettings {
@@ -44,6 +52,12 @@ export interface AdmissionHoldSettings {
 
 const DEFAULT_SUSTAINED_SECONDS = 10;
 const DEFAULT_SETTLE_SECONDS = 10;
+const DEFAULT_REST_MAXIMUMS = 3;
+
+/** How long a resource goes without processor holds once one reached its maximum. */
+export function cpuRestMs(cpu: CpuHoldConfig): number {
+  return 1_000 * (cpu.rest_seconds ?? DEFAULT_REST_MAXIMUMS * cpu.max_wait_seconds);
+}
 
 export type HoldReason = "memory" | "cpu";
 
@@ -61,6 +75,8 @@ export interface HoldCheck {
   hold?: HoldState;
   /** The job starts although the machine is still over a limit. */
   gaveUp?: HoldState;
+  /** A processor hold was among the limits that ran out. */
+  cpuGaveUp?: boolean;
   /** When to look again. */
   pollMs: number;
 }
@@ -155,8 +171,9 @@ export class AdmissionHold {
   /**
    * Look at the machine from the front of the queue.
    * `startedAgesMs` lists how long ago each other job on this machine started.
+   * `cpuResting` skips the processor limit.
    */
-  async check(startedAgesMs: () => number[]): Promise<HoldCheck> {
+  async check(startedAgesMs: () => number[], cpuResting = false): Promise<HoldCheck> {
     this.settle(true);
     const over: HoldState[] = [];
     let confirming = false;
@@ -176,7 +193,7 @@ export class AdmissionHold {
     }
 
     const cpu = this.settings.cpu;
-    if (cpu) {
+    if (cpu && !cpuResting) {
       const reading = await this.seam.cpu();
       if (reading) {
         pollMs = reading.intervalMs;
@@ -207,7 +224,12 @@ export class AdmissionHold {
     this.pausedFor = holding.map((state) => state.reason);
     if (holding.length === 0) {
       this.settle(false);
-      return { start: true, pollMs, ...(over[0] ? { gaveUp: over[0] } : {}) };
+      return {
+        start: true,
+        pollMs,
+        ...(over[0] ? { gaveUp: over[0] } : {}),
+        ...(over.some((state) => state.reason === "cpu") ? { cpuGaveUp: true } : {}),
+      };
     }
     const shown = holding.find((state) => state.reason === "memory" || !confirming);
     return {

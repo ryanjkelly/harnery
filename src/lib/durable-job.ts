@@ -14,8 +14,9 @@
 //   <base>/jobs/<job_id>/cancel.json   written by a client to ask for a stop
 //
 // Classification is fail-closed, mirroring qa-status: liveness is proven by the
-// PID, never assumed from the status document. A non-terminal state whose PID
-// is dead classifies as "dead", never as "running".
+// PID, never assumed from the status document. A non-terminal state whose
+// supervisor is gone classifies as "unsupervised" while the command it started
+// still runs, and as "dead" after that, never as "running".
 //
 // Toolkit tier: this module must not import src/core (layering check).
 
@@ -27,13 +28,14 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import type { CpuHoldConfig, MemoryHoldConfig } from "./admission-hold.ts";
 import { processMayBeAlive } from "./process-alive.ts";
 import { processDefunct, processRun } from "./process-identity.ts";
-import { replaceFile } from "./replace-file.ts";
+import { removeTempFile, replaceFile } from "./replace-file.ts";
 
 export const DURABLE_JOB_SCHEMA_VERSION = 1;
 
@@ -52,19 +54,32 @@ export const DURABLE_JOB_STDERR_FILENAME = "stderr.log";
 const DURABLE_JOB_CANCEL_FILENAME = "cancel.json";
 
 /** A supervisor takes about a second to write its first status. Until then the
- * record names a launcher that may already be gone. */
-export const DURABLE_JOB_LAUNCH_GRACE_MS = 30_000;
+ * record names the client that launched it, which proves nothing about the
+ * supervisor. After this long the launch has failed, whoever is alive. */
+export const DURABLE_JOB_LAUNCH_GRACE_MS = 60_000;
 
-/** Split-output records older than this are removed once their job has ended. */
+/** A supervisor this late does not start, because readers are about to report
+ * the launch as failed and somebody may start the work again. */
+export const DURABLE_JOB_LAUNCH_LIMIT_MS = 50_000;
+
+/** Records older than this are removed once nothing of their job is left. */
 const DURABLE_JOB_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** A command whose start time cannot be checked counts as running for this long
+ * after the last heartbeat, as in the queue. */
+const UNVERIFIED_CHILD_MS = 6 * 60 * 60 * 1000;
 
 const JOBS_DIRNAME = "jobs";
 
 /** States a supervisor writes. "completed" is the only terminal one. */
 export type DurableJobState = "launching" | "queued" | "running" | "completed";
 
-/** States a reader can observe. "dead" is derived, never written. */
-export type DurableJobObservedState = DurableJobState | "dead";
+/**
+ * States a reader can observe. Two are derived, never written. Both mean the
+ * supervisor is gone: with "unsupervised" the command still runs and keeps its
+ * slot, but nobody will record how it ends; with "dead" nothing runs.
+ */
+export type DurableJobObservedState = DurableJobState | "unsupervised" | "dead";
 
 const WRITTEN_STATES = new Set<string>(["launching", "queued", "running", "completed"]);
 
@@ -92,6 +107,8 @@ export interface DurableJobDocument {
   defer_on_cpu?: CpuHoldConfig;
   /** `split` keeps stdout and stderr in separate files that an attached client replays. */
   output?: "split";
+  /** Project the job was started for, where a later cancel resolves its caller. */
+  project_root?: string;
   /** Zone for the times in waiting messages, from the client's project. */
   time_zone?: string;
 }
@@ -106,7 +123,7 @@ export interface DurableJobStatus {
   updated_at: string;
   /** Start token of that PID, so a reused PID cannot keep a dead job alive. */
   pid_start?: string;
-  /** The wrapped command while it runs, for a cancel after the supervisor died. */
+  /** The wrapped command while it runs, for readers once the supervisor is gone. */
   child?: { pid: number; start?: string };
   /** Present while the supervisor waits for an admission slot. */
   queue?: DurableJobQueue;
@@ -127,11 +144,14 @@ export interface DurableJobQueue {
  * - `cancelled`: a client asked for it, or Ctrl-C.
  * - `queue-timeout`: no slot freed in time; the command never ran.
  * - `spawn-error`: the command could not be started.
+ * - `launch-expired`: the supervisor came up too late; the command never ran.
  */
-export type DurableJobEnd = "cancelled" | "queue-timeout" | "spawn-error";
+export type DurableJobEnd = "cancelled" | "queue-timeout" | "spawn-error" | "launch-expired";
 
 export interface DurableJobReport {
   state: DurableJobObservedState;
+  /** The last state the supervisor or client wrote. */
+  written_state: DurableJobState;
   /** The job reached "completed"; exit_code and signal are final. */
   terminal: boolean;
   job_id: string | null;
@@ -210,17 +230,40 @@ export function jobCancelRequested(jobDir: string): boolean {
   return existsSync(join(resolve(jobDir), DURABLE_JOB_CANCEL_FILENAME));
 }
 
+/** Newest change anywhere in a job directory; a live supervisor makes one every few seconds. */
+function lastChange(jobDir: string): number {
+  const paths = [jobDir, ...readdirSync(jobDir).map((name) => join(jobDir, name))];
+  return Math.max(...paths.map((path) => statSync(path).mtimeMs));
+}
+
 /**
- * Remove ended split-output records past their keep time. Their output already
- * went to the client, and nothing else clears them on a machine that rarely
- * reboots. Merged-log jobs are kept: the record may be the only copy.
+ * Remove records nothing is left of, past their keep time. Nothing else clears
+ * them on a machine that rarely reboots.
+ *
+ * - Ended split-output jobs: their output already went to the client.
+ * - Dead, incomplete and corrupt records: only when nothing changed in the
+ *   directory for the whole time and no live queue entry names it. A corrupt
+ *   record cannot say which processes it had; the queue entry still can.
+ *
+ * Ended merged-log jobs are kept: the record may be the only copy.
  */
-export function pruneJobs(base: string, now: number = Date.now()): void {
+export function pruneJobs(
+  base: string,
+  options: { now?: number; inQueue?: () => ReadonlySet<string> } = {},
+): void {
+  const now = options.now ?? Date.now();
+  const old = (at: number): boolean => now - at > DURABLE_JOB_KEEP_MS;
+  let queued: ReadonlySet<string> | undefined;
   for (const { job_dir, document, report } of listJobs(base)) {
-    const ended = Date.parse(report?.updated_at ?? "");
-    if (document?.output !== "split" || !report?.terminal) continue;
-    if (!(now - ended > DURABLE_JOB_KEEP_MS)) continue;
     try {
+      if (report?.terminal) {
+        if (document?.output !== "split" || !old(Date.parse(report.updated_at ?? ""))) continue;
+      } else {
+        if (report && report.state !== "dead") continue;
+        if (!old(lastChange(job_dir))) continue;
+        queued ??= options.inQueue?.() ?? new Set();
+        if (queued.has(job_dir)) continue;
+      }
       rmSync(job_dir, { recursive: true, force: true });
     } catch {
       // in use or already gone; the next launch tries again
@@ -234,7 +277,13 @@ export function jobLogPath(jobDir: string): string {
 
 function writeAtomic(path: string, body: string): void {
   const tmp = `${path}.${randomUUID().slice(0, 8)}.tmp`;
-  writeFileSync(tmp, body);
+  try {
+    writeFileSync(tmp, body);
+  } catch (error) {
+    // A full disk leaves a part of the file behind.
+    removeTempFile(tmp);
+    throw error;
+  }
   replaceFile(tmp, path);
 }
 
@@ -287,6 +336,7 @@ export function readJobDocument(jobDir: string): DurableJobDocument | null {
     ...readDeferOnCpu(parsed.defer_on_cpu),
     ...(parsed.output === "split" ? { output: "split" as const } : {}),
     ...(typeof parsed.time_zone === "string" ? { time_zone: parsed.time_zone } : {}),
+    ...(typeof parsed.project_root === "string" ? { project_root: parsed.project_root } : {}),
     ...readOwner(parsed.owner),
   };
 }
@@ -314,8 +364,9 @@ function readDeferOnCpu(value: unknown): Pick<DurableJobDocument, "defer_on_cpu"
   if (!isRecord(value)) return {};
   const { runnable_per_cpu, max_wait_seconds } = value;
   if (typeof runnable_per_cpu !== "number" || typeof max_wait_seconds !== "number") return {};
-  const optional = (key: "release_per_cpu" | "sustained_seconds" | "settle_seconds") =>
-    typeof value[key] === "number" ? { [key]: value[key] } : {};
+  const optional = (
+    key: "release_per_cpu" | "sustained_seconds" | "settle_seconds" | "rest_seconds",
+  ) => (typeof value[key] === "number" ? { [key]: value[key] } : {});
   return {
     defer_on_cpu: {
       runnable_per_cpu,
@@ -323,6 +374,7 @@ function readDeferOnCpu(value: unknown): Pick<DurableJobDocument, "defer_on_cpu"
       ...optional("release_per_cpu"),
       ...optional("sustained_seconds"),
       ...optional("settle_seconds"),
+      ...optional("rest_seconds"),
     },
   };
 }
@@ -338,7 +390,10 @@ function readChild(value: unknown): Pick<DurableJobStatus, "child"> {
 }
 
 function readEnd(value: unknown): Pick<DurableJobStatus, "ended_by"> {
-  return value === "cancelled" || value === "queue-timeout" || value === "spawn-error"
+  return value === "cancelled" ||
+    value === "queue-timeout" ||
+    value === "spawn-error" ||
+    value === "launch-expired"
     ? { ended_by: value }
     : {};
 }
@@ -397,14 +452,16 @@ export function recordedProcessAlive(pid: number, start?: string): boolean {
 /**
  * Classify one job directory, fail-closed. "completed" is terminal and carries
  * the wrapped command's exit code. Any other written state is trusted only
- * while the supervisor PID is alive; otherwise the job is "dead" — the record
- * outlived the process that owned it.
+ * while the supervisor PID is alive. Otherwise the record outlived its owner:
+ * the job is "unsupervised" while its command still runs, and "dead" after.
  */
 export function classifyJob(jobDir: string, deps: DurableJobDeps = {}): DurableJobClassification {
   const first = classifyOnce(jobDir, deps);
   // A supervisor can write its last record and exit between the read and the
   // liveness check, which looks like a death. The record then has the answer.
-  return first.ok && first.report.state === "dead" ? classifyOnce(jobDir, deps) : first;
+  return first.ok && (first.report.state === "dead" || first.report.state === "unsupervised")
+    ? classifyOnce(jobDir, deps)
+    : first;
 }
 
 function classifyOnce(jobDir: string, deps: DurableJobDeps): DurableJobClassification {
@@ -431,6 +488,7 @@ function classifyOnce(jobDir: string, deps: DurableJobDeps): DurableJobClassific
   if (!Number.isNaN(updatedMs)) heartbeatAgeMs = Math.max(0, nowMs - updatedMs);
 
   const base = {
+    written_state: status.state,
     job_id: status.job_id,
     pid: status.pid > 0 ? status.pid : null,
     resource: document?.resource ?? null,
@@ -460,16 +518,21 @@ function classifyOnce(jobDir: string, deps: DurableJobDeps): DurableJobClassific
     };
   }
 
-  const starting =
-    status.state === "launching" &&
-    heartbeatAgeMs !== null &&
-    heartbeatAgeMs < DURABLE_JOB_LAUNCH_GRACE_MS;
-  if (!starting && !(status.pid > 0 && isAlive(status.pid, status.pid_start))) {
+  const supervised =
+    status.state === "launching"
+      ? heartbeatAgeMs !== null && heartbeatAgeMs < DURABLE_JOB_LAUNCH_GRACE_MS
+      : status.pid > 0 && isAlive(status.pid, status.pid_start);
+  if (!supervised) {
+    const child = status.child;
+    const commandRuns =
+      child !== undefined &&
+      isAlive(child.pid, child.start) &&
+      (child.start !== undefined || (heartbeatAgeMs ?? Infinity) < UNVERIFIED_CHILD_MS);
     return {
       ok: true,
       report: {
         ...base,
-        state: "dead",
+        state: commandRuns ? "unsupervised" : "dead",
         terminal: false,
         exit_code: null,
         signal: null,

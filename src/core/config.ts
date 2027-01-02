@@ -1166,6 +1166,7 @@ export interface AdmissionCpuConfig {
   release_per_cpu?: number;
   sustained_seconds?: number;
   settle_seconds?: number;
+  rest_seconds?: number;
 }
 
 /** Per-resource defaults for `admission run`; command-line flags win. */
@@ -1254,6 +1255,7 @@ function readCpuHold(value: unknown): Pick<AdmissionResourceConfig, "defer_on_cp
   const release = positiveNumber(raw.release_per_cpu, limit);
   const sustained = boundedSeconds(raw.sustained_seconds, 600);
   const settle = boundedSeconds(raw.settle_seconds, 600);
+  const rest = boundedSeconds(raw.rest_seconds, 86_400);
   return {
     defer_on_cpu: {
       runnable_per_cpu: limit,
@@ -1261,6 +1263,7 @@ function readCpuHold(value: unknown): Pick<AdmissionResourceConfig, "defer_on_cp
       ...(release !== undefined ? { release_per_cpu: release } : {}),
       ...(sustained !== undefined ? { sustained_seconds: sustained } : {}),
       ...(settle !== undefined ? { settle_seconds: settle } : {}),
+      ...(rest !== undefined ? { rest_seconds: rest } : {}),
     },
   };
 }
