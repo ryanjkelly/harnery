@@ -200,7 +200,6 @@ describe("programs queued by name", () => {
       "Q-media-job: nohup ionice -c 3 encoder -b a > log 2>&1 &",
     ],
     ["cd x && encoder -b a | tail -2", "cd x && Q-media-job: encoder -b a | tail -2"],
-    ["bash -c 'cd x; encoder -b a'", "Q-media-job: bash -c 'cd x; encoder -b a'"],
     ["time A=1 encoder -b a", "time A=1 Q-media-job: encoder -b a"],
     [
       "systemd-run --user --scope -q -p MemoryMax=3G encoder -b a",
@@ -213,15 +212,31 @@ describe("programs queued by name", () => {
       'E=/opt/e/encoder; time timeout 9 "$E" -b a > log 2>&1',
       'E=/opt/e/encoder; time Q-media-job: timeout 9 "$E" -b a > log 2>&1',
     ],
-    ['export E="nice /opt/encoder"\n$E -b a', 'export E="nice /opt/encoder"\nQ-media-job: $E -b a'],
+    ["E=/e/encoder F=1 && $E -b a", "E=/e/encoder F=1 && Q-media-job: $E -b a"],
     // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
-    ['"${ENC:-encoder}" -b a', 'Q-media-job: "${ENC:-encoder}" -b a'],
+    ["E=/e/encoder\n${E} -b a", "E=/e/encoder\nQ-media-job: ${E} -b a"],
     ['"$HOME/bin/encoder" -b a', 'Q-media-job: "$HOME/bin/encoder" -b a'],
     [
       "E=/e/encoder; for p in a b; do (nice -n 5 $E -b $p | tail -2) & done; wait",
       "E=/e/encoder; for p in a b; do (Q-media-job: nice -n 5 $E -b $p | tail -2) & done; wait",
     ],
-    ["one(){ p=$1; encoder -b $p; }; one a", "one(){ p=$1; Q-media-job: encoder -b $p; }; one a"],
+    [
+      "(encoder -b a & encoder -b b & wait)",
+      "(Q-media-job: encoder -b a & Q-media-job: encoder -b b & wait)",
+    ],
+    [
+      "if true; then encoder -b a; fi < /dev/null",
+      "if true; then Q-media-job: encoder -b a; fi < /dev/null",
+    ],
+    [
+      "case $1 in a) encoder -b a;; esac; encoder -b b",
+      "case $1 in a) Q-media-job: encoder -b a;; esac; Q-media-job: encoder -b b",
+    ],
+    ["(ls) | cat; encoder -b a", "(ls) | cat; Q-media-job: encoder -b a"],
+    [
+      "done=1; while read x; do echo $x; done < list; encoder -b a",
+      "done=1; while read x; do echo $x; done < list; Q-media-job: encoder -b a",
+    ],
     // After `--` the arguments belong to the program's own script.
     ["encoder -b a -- --help", "Q-media-job: encoder -b a -- --help"],
     // The shell's input is needed, and a job of its own would not have it.
@@ -257,6 +272,47 @@ describe("programs queued by name", () => {
     "E=/opt/other; $E -b a",
     "encoder(){ echo hi; }; encoder -b a",
     "encoder -b --script <(make-script)",
+    // A whole script in one slot would give the slot back too early, and share it.
+    "bash -c 'cd x; encoder -b a'",
+    "bash -c 'encoder -b a & encoder -b b & wait'",
+    "bash -c 'encoder -b a &'",
+    // The variable may hold something else.
+    "E=other; (E=encoder); $E -b a",
+    "E=other; false && E=encoder; $E -b a",
+    "false && E=encoder; $E -b a",
+    "if false; then E=encoder; fi; $E -b a",
+    "E=encoder | cat; $E -b a",
+    "E=encoder & $E -b a",
+    "E=encoder; E=other; $E -b a",
+    "E=encoder; read E; $E -b a",
+    "E=encoder; for E in a b; do $E -b a; done",
+    "E=encoder; . ./settings; $E -b a",
+    "E=encoder $E -b a",
+    "$E -b a; E=encoder",
+    "E=$(which encoder); $E -b a",
+    'export E="nice /opt/encoder"\n$E -b a',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
+    '"${ENC:-encoder}" -b a',
+    // Elements of a list, not commands.
+    "argv=(encoder -b a); declare -p argv",
+    "argv=(\n  encoder -b a\n)",
+    // What it reads is decided somewhere else, or cannot be told.
+    "encoder -b - <&3 3< list",
+    "(encoder -b -) <<<text",
+    "cat list | (cat; encoder -b -)",
+    "cat list |\n{ encoder -b -; }",
+    "while read x; do encoder -b $x; done < list",
+    "cat list | while read x; do encoder -b $x; done",
+    "exec < list; encoder -b -",
+    "tee >(encoder -b -) < list",
+    "encoder -b - $(ls) < list",
+    "one(){ encoder -b -; }; one < list",
+    "function one { encoder -b -; }; one < list",
+    // The rest of a word or of an argument list, not a command.
+    "$(dirname x)/encoder -b a",
+    "echo $(ls) encoder -b a",
+    // Not valid as far as can be told.
+    "encoder -b a; done",
     "systemd-run --user encoder -b a",
     "HARNERY_ADMISSION_SKIP=1 encoder -b a",
     "harn admission run --resource media -- encoder -b a",
@@ -293,6 +349,17 @@ describe("programs queued by name", () => {
         "Q-media-job --label 'agent: encoder -b a' -- encoder -b a",
     );
   });
+});
+
+test("a check keeps its slot in a script, but is no command in a list or after a substitution", () => {
+  const checks = (command: string) => rewriteForAdmission(command, CHECKS)?.command;
+  expect(checks("bash -c 'echo hi; encoder -b a; npx tsc'")).toStartWith("HS ");
+  const both = { ...PROGRAMS, resource: "build" };
+  expect(rewriteForAdmission("bash -c 'encoder -b a; npx tsc'", both)?.queued).toEqual([
+    { resource: "build", durable: false },
+  ]);
+  expect(checks("argv=(npx tsc); declare -p argv")).toBeUndefined();
+  expect(checks("$(npm bin)/tsc --noEmit")).toBeUndefined();
 });
 
 describe("tool input shapes", () => {

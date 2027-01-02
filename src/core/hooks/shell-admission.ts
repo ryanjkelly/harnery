@@ -23,11 +23,14 @@
  *   - bash/sh -c '<script>' whose script contains one of the above
  * Watch modes, --help/--version, and named-file test runs are left alone.
  *
- * A configured program is matched by the file name of the executable, also
- * through a variable set earlier in the same command (`B=/opt/x/tool; "$B" -b`).
- * It runs as a durable job (`admission run --durable`), because such a program
- * runs for minutes and a shell time limit would otherwise stop it. A program
- * that reads the shell's own input keeps the plain form: a durable job has none.
+ * A configured program is matched by the file name of the executable, written
+ * out or held by a variable that the command sets once, plainly, beforehand
+ * (`B=/opt/x/tool; "$B" -b`). It runs as a durable job (`admission run
+ * --durable`), because such a program runs for minutes and a shell time limit
+ * would otherwise stop it. A program with a pipe or file of its own as input
+ * keeps the plain form: a durable job has no input. When the line leaves any
+ * doubt about what runs or what it reads (inside `bash -c`, a function, or a
+ * loop or subshell that is fed input; `<&3`), the launch is left as written.
  *
  * Passes through untouched: non-shell tools; a command that already runs
  * `admission run` or `heavy-slot`; HARNERY_ADMISSION_SKIP=1 in the command or
@@ -54,6 +57,17 @@ const RESERVED = new Set([
   "done",
   "esac",
 ]);
+/** Words that open a compound command, and the word that closes each. */
+const COMPOUNDS: Record<string, string> = {
+  if: "fi",
+  for: "done",
+  select: "done",
+  while: "done",
+  until: "done",
+  case: "esac",
+  "{": "}",
+};
+const CLOSERS = new Set(Object.values(COMPOUNDS));
 const SEPARATORS = new Set([";", "&&", "||", "|", "|&", "&", "(", ")", ";;", ";&", ";;&"]);
 const REDIRECTS = ["<<<", "<<-", "&>>", "<<", ">>", ">&", "<&", "&>", "<>", ">|", ">", "<"];
 const OPERATORS = [...REDIRECTS, ";;&", ";;", ";&", "&&", "||", "|&"];
@@ -78,7 +92,8 @@ const WRAPPERS: Record<string, { valueFlags: string[]; operands?: number; needs?
     needs: "--scope",
   },
 };
-const DECLARE = new Set(["export", "local", "readonly", "declare", "typeset"]);
+/** Builtins that can set any variable out of sight. */
+const EVALUATES = new Set(["eval", "source", "."]);
 const SHELL_C_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
 const WATCH_FLAGS = new Set(["-w", "--watch", "--watchAll"]);
 const TSC_INFO_FLAGS = new Set([
@@ -170,6 +185,8 @@ interface Word {
   quoted: boolean;
   /** `NAME=...` with the name and the equals sign outside quotes. */
   assignment: boolean;
+  /** Contains a command substitution, so its text is not its value. */
+  computed: boolean;
 }
 
 type Lexeme = { kind: "word"; word: Word } | { kind: "op"; op: string; start: number };
@@ -180,10 +197,16 @@ interface SimpleCommand {
   words: Word[];
   /** Leading `NAME=value` words. */
   assignments: Word[];
-  /** A pipe or a redirect feeds its standard input. */
+  /** A pipe or a redirect of its own feeds its standard input. */
   stdin: boolean;
   /** An argument is a process substitution, which only this shell's own child can open. */
   substitution: boolean;
+  /** These words follow a `)`, so they are the rest of an argument and not a command. */
+  remainder: boolean;
+  /** Runs every time, in this shell, before whatever comes after it. */
+  straight: boolean;
+  /** Something around it decides what it reads, and that cannot be told from here. */
+  unsure: boolean;
 }
 
 export interface GuardRules {
@@ -300,6 +323,7 @@ function lex(src: string): Lexeme[] {
       end: Math.min(i, n),
       quoted,
       assignment: ASSIGNMENT.test(src.slice(start, i)),
+      computed: /`|\$\(/.test(src.slice(start, i)),
     };
     if (pendingHeredoc) {
       heredocs.push({ end: word.value, tabs: pendingHeredoc === "<<-" });
@@ -318,20 +342,62 @@ function simpleCommands(tokens: Lexeme[]): SimpleCommand[] {
     assignments: [],
     stdin,
     substitution: false,
+    remainder: false,
+    straight: false,
+    unsure: false,
   });
   let current = empty(false);
   let skipNext = false;
-  const finish = (piped: boolean): void => {
+  /** What closes each compound command that is open here; a function body has a mark of its own. */
+  const open: { close: string; body: boolean }[] = [];
+  const nested = new Set<SimpleCommand>();
+  let before = ";";
+  let redirected = false;
+  /** The next compound command is a function's body. */
+  let body = false;
+  /** Some compound command reads a pipe or a file, and so does everything in it. */
+  let fed = false;
+  /** The structure was not understood. */
+  let lost = false;
+  const finish = (op: string): void => {
+    const piped = op === "|" || op === "|&";
     if (current.words.length || current.assignments.length) {
+      current.straight =
+        !open.length && /^[;&]$/.test(before) && (op === ";" || op === "&&" || op === "||");
+      if (open.length) nested.add(current);
+      if (open.some((each) => each.body)) current.unsure = true;
+      // `exec < file` changes the input of everything after it.
+      if (current.words.length === 1 && current.words[0]?.value === "exec" && redirected) {
+        lost = true;
+      }
       commands.push(current);
       current = empty(piped);
-    } else if (piped) {
-      current.stdin = true;
+    } else {
+      if (redirected) {
+        fed = true; // `done < file`, `( ... ) <<< text`
+        current = empty(false);
+      }
+      current.remainder = false;
+      if (piped) current.stdin = true;
     }
+    // A line break after `&&` or `|` does not end anything.
+    if (op !== ";" || /^[;&()]$/.test(before) || commands.at(-1) !== last) before = op;
+    last = commands.at(-1);
+    redirected = false;
     skipNext = false;
+  };
+  let last: SimpleCommand | undefined;
+  const enter = (close: string): void => {
+    if (current.stdin) fed = true;
+    open.push({ close, body });
+    body = false;
+  };
+  const leave = (close: string): void => {
+    if (open.pop()?.close !== close) lost = true;
   };
   for (let k = 0; k < tokens.length; k++) {
     const token = tokens[k] as Lexeme;
+    const previous = tokens[k - 1];
     const next = tokens[k + 1];
     if (
       token.kind === "word" &&
@@ -344,8 +410,34 @@ function simpleCommands(tokens: Lexeme[]): SimpleCommand[] {
       continue; // the 2 in 2>&1 is a file descriptor, not an argument
     }
     if (token.kind === "op") {
+      if (token.op === "(" && previous?.kind === "word") {
+        const { assignment, value, end } = previous.word;
+        if (assignment && value.endsWith("=") && end === token.start) {
+          k = closingParenthesis(tokens, k); // the elements of an array are not commands
+          continue;
+        }
+      }
+      if (token.op === "(") {
+        // `>( ... )` and `<( ... )` are wired to the command they belong to.
+        if (previous?.kind === "op" && REDIRECTS.includes(previous.op)) fed = true;
+        const definition =
+          previous?.kind === "word" && next?.kind === "op" && next.op === ")" && !skipNext;
+        // A substitution in the middle of a command: what follows it is out of sight.
+        if (!definition && current.words.length) current.unsure = true;
+        enter(")");
+        finish(token.op);
+        if (definition) body = true;
+        continue;
+      }
+      if (token.op === ")") {
+        finish(token.op);
+        if (open.at(-1)?.close === "esac") continue; // the end of a case pattern
+        leave(")");
+        current.remainder = true;
+        continue;
+      }
       if (SEPARATORS.has(token.op)) {
-        finish(token.op === "|" || token.op === "|&");
+        finish(token.op);
         continue;
       }
       const substitution =
@@ -355,15 +447,19 @@ function simpleCommands(tokens: Lexeme[]): SimpleCommand[] {
         next.start === token.start + 1;
       if (substitution && !skipNext) {
         current.substitution = true;
-      } else if (token.op.startsWith("<") && token.op !== "<&") {
+      } else if (token.op.startsWith("<")) {
         const empties =
           token.op === "<" && next?.kind === "word" && next.word.value === "/dev/null";
-        const before = tokens[k - 1];
         const other =
-          before?.kind === "word" &&
-          before.word.end === token.start &&
-          /^[1-9]\d*$/.test(before.word.value);
-        if (!empties && !other) current.stdin = true;
+          previous?.kind === "word" &&
+          previous.word.end === token.start &&
+          /^[1-9]\d*$/.test(previous.word.value);
+        if (!empties && !other) {
+          redirected = true;
+          // A copied descriptor says nothing about what it holds.
+          if (token.op === "<&") current.unsure = true;
+          else current.stdin = true;
+        }
       }
       skipNext = true;
       continue;
@@ -374,7 +470,16 @@ function simpleCommands(tokens: Lexeme[]): SimpleCommand[] {
       continue;
     }
     if (!current.words.length) {
-      if (!word.quoted && !current.assignments.length && RESERVED.has(word.value)) continue;
+      const reserved = !word.quoted && !current.assignments.length;
+      if (reserved && Object.hasOwn(COMPOUNDS, word.value)) {
+        enter(COMPOUNDS[word.value] as string);
+      } else if (reserved && CLOSERS.has(word.value)) {
+        leave(word.value);
+      }
+      if (reserved && RESERVED.has(word.value)) {
+        current.remainder = false;
+        continue;
+      }
       if (word.assignment) {
         current.assignments.push(word);
         continue;
@@ -382,8 +487,24 @@ function simpleCommands(tokens: Lexeme[]): SimpleCommand[] {
     }
     current.words.push(word);
   }
-  finish(false);
+  finish(";");
+  if (open.length) lost = true;
+  for (const command of commands) {
+    if (lost || (fed && nested.has(command))) command.unsure = true;
+  }
   return commands;
+}
+
+/** Index of the `)` that closes the `(` at `from`. */
+function closingParenthesis(tokens: Lexeme[], from: number): number {
+  let depth = 0;
+  for (let k = from; k < tokens.length; k++) {
+    const token = tokens[k] as Lexeme;
+    if (token.kind !== "op") continue;
+    if (token.op === "(") depth += 1;
+    else if (token.op === ")" && --depth === 0) return k;
+  }
+  return tokens.length;
 }
 
 /** Arguments that are not flags or flag values. */
@@ -478,35 +599,31 @@ function shellScript(args: string[]): string | undefined {
   return flag === -1 ? undefined : args[flag + 1];
 }
 
-/** Variables set to plain text earlier in the same command line. */
+/**
+ * Variables whose value is certain: set once in the whole command line, to
+ * plain text, by a statement that always runs, before the command at hand.
+ */
 type Variables = Map<string, string>;
 
-function expand(value: string, variables: Variables): string {
-  return value.replace(
-    /\$(?:\{(\w+)(?::?-([^}]*))?\}|(\w+))/g,
-    (whole, braced: string | undefined, fallback: string | undefined, bare: string | undefined) =>
-      variables.get((braced ?? bare) as string) ?? fallback ?? whole,
-  );
-}
-
-function remember(command: SimpleCommand, variables: Variables): void {
-  const set = DECLARE.has(command.words[0]?.value ?? "")
-    ? command.words.filter((word) => word.assignment)
-    : command.words.length
-      ? [] // NAME=value in front of a command does not reach that command's own words
-      : command.assignments;
-  for (const { value } of set) {
-    const at = value.indexOf("=");
-    variables.set(value.slice(0, at), expand(value.slice(at + 1), variables));
+/** How often the command line names each variable somewhere it could be set. */
+function timesNamed(commands: SimpleCommand[]): Map<string, number> {
+  const times = new Map<string, number>();
+  for (const { words, assignments } of commands) {
+    for (const { value } of [...assignments, ...words]) {
+      const name = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?(?:\+?=|$)/.exec(value)?.[1];
+      if (name) times.set(name, (times.get(name) ?? 0) + 1);
+    }
   }
+  return times;
 }
 
-/** The command's arguments with variables filled in; an unquoted one splits into words. */
-function expandedArgs(words: Word[], variables: Variables): string[] {
-  return words.flatMap((word) => {
-    const value = expand(word.value, variables);
-    return word.quoted || value === word.value ? [value] : value.split(/\s+/).filter(Boolean);
-  });
+function remember(command: SimpleCommand, times: Map<string, number>, known: Variables): void {
+  // NAME=value in front of a command does not reach that command's own words.
+  if (!command.straight || command.words.length) return;
+  for (const { value, computed } of command.assignments) {
+    const [, name, text] = /^(\w+)=(\S+)$/.exec(value) ?? [];
+    if (name && text && !computed && times.get(name) === 1) known.set(name, text);
+  }
 }
 
 /** True when the executable's file name is `program`, with or without a version or `.exe`. */
@@ -548,39 +665,39 @@ function classify(
   rules: GuardRules,
   variables: Variables,
   functions: Set<string>,
-  depth = 0,
 ): Match | undefined {
-  const literal = command.words.map((word) => word.value);
-  const expanded = expandedArgs(command.words, variables);
-  const wrapped = wrapperLength(expanded);
-  if (wrapped === -1) return undefined;
-  const args = expanded.slice(wrapped);
-  const script = shellScript(args);
-  if (script !== undefined) {
-    if (depth >= 2) return undefined;
-    const inner = simpleCommands(lex(script));
-    const known = new Map(variables);
-    const found = inner.flatMap((each) => {
-      const match = classify(each, rules, known, functions, depth + 1);
-      remember(each, known);
-      return match ? [{ ...match, label: undefined }] : [];
-    });
-    return found.find((match) => match.program) ?? found[0];
-  }
-  if (!command.substitution && !functions.has(literal[0] ?? "")) {
-    const program = matchProgram(args, rules.programs ?? []);
+  if (command.remainder) return undefined;
+  const values = command.words.map((word) => word.value);
+  const at = wrapperLength(values);
+  if (at === -1) return undefined;
+  const args = values.slice(at);
+  const executable = command.words[at];
+  if (executable && !executable.computed && !command.substitution && !command.unsure) {
+    const variable = /^\$(?:\{(\w+)\}|(\w+))$/.exec(executable.value);
+    const path = variable
+      ? variables.get((variable[1] ?? variable[2]) as string)
+      : functions.has(executable.value)
+        ? undefined
+        : executable.value;
+    const program = path && matchProgram([path, ...args.slice(1)], rules.programs ?? []);
     if (program) {
-      return {
-        resource: program.resource,
-        program,
-        label: [baseName(args[0] as string), ...args.slice(1)].join(" "),
-      };
+      const label = [baseName(path), ...args.slice(1)].join(" ");
+      return { resource: program.resource, program, label };
     }
   }
-  const plain = wrapperLength(literal);
-  return rules.resource && plain !== -1 && isHeavy(literal.slice(plain))
-    ? { resource: rules.resource }
-    : undefined;
+  return rules.resource && needsBuildSlot(args) ? { resource: rules.resource } : undefined;
+}
+
+/** True for a heavy check, also as part of the script of a `bash -c`. */
+function needsBuildSlot(args: string[], depth = 0): boolean {
+  const script = shellScript(args);
+  if (script === undefined) return isHeavy(args);
+  if (depth >= 2) return false;
+  return simpleCommands(lex(script)).some(({ words, remainder }) => {
+    const values = words.map((word) => word.value);
+    const at = wrapperLength(values);
+    return !remainder && at !== -1 && needsBuildSlot(values.slice(at), depth + 1);
+  });
 }
 
 /** True when these arguments, without wrappers, are a heavy check. */
@@ -703,13 +820,15 @@ export function rewriteForAdmission(command: string, rules: GuardRules): Guarded
   if (commands.some(({ words }) => alreadyAdmitted(words))) return null;
   const functions = definedFunctions(tokens);
   const variables: Variables = new Map();
+  const times = timesNamed(commands);
+  const hidden = commands.some(({ words }) => EVALUATES.has(words[0]?.value ?? ""));
   const queued: GuardedCommand["queued"] = [];
   let out = "";
   let copied = 0;
   for (const simple of commands) {
     const { words } = simple;
     const match = words.length ? classify(simple, rules, variables, functions) : undefined;
-    remember(simple, variables);
+    if (!hidden) remember(simple, times, variables);
     if (!match) continue;
     const at = insertionPoint(words);
     let label = (match.label ?? command.slice((words[0] as Word).start, (words.at(-1) as Word).end))

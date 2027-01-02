@@ -78,9 +78,9 @@ was wrong for Harnery running on Windows itself.
 
 **Programs.** `admission.guard.programs` maps the file name of an executable to a
 resource, with `args_any` and `args_none` to leave light uses alone. Nothing is built
-in. The match covers the same positions as a heavy check, plus a variable set to
-plain text earlier in the command, because that is how scripts usually hold a long
-path. An entry counts only when its resource is declared, so one switch turns off
+in. A launch is queued only when the command line starts the program directly:
+written out, or through a variable it sets once, to plain text, in a statement that
+always runs, because that is how scripts usually hold a long path. An entry counts only when its resource is declared, so one switch turns off
 both the queue and the match.
 
 **Always durable.** A matched program becomes a job of its own ([ADR
@@ -90,6 +90,13 @@ them likelier. The cost is that stopping the shell no longer stops the program;
 `admission cancel` does. Checks keep the plain form: they are short, and an agent
 that stops one wants it gone. A program fed by a pipe or a redirect also keeps the
 plain form, because a durable job has no input.
+
+**When in doubt, as written.** A launch inside `bash -c`, a function or an array is
+left alone, and so is one whose variable or input cannot be told from the command
+line. An earlier draft followed all of these. It put several launches into one slot,
+queued commands that were not the program, and lost input. A missed launch costs
+little, because the load limits measure the whole machine; a command changed wrongly
+costs the agent's work.
 
 **Windows.** Claude Code's Bash tool is Git Bash there, so its commands get the same
 rewrite. Two things differ. A native process cannot start the scripts Git Bash
