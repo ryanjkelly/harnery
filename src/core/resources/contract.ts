@@ -32,6 +32,12 @@ export interface ResourceProcessGroup {
 
 export interface ResourceMachineSample {
   cpu_available_parallelism?: number;
+  /**
+   * Tasks running or waiting to run, per processor, averaged over about twenty
+   * seconds. 1 is a fully used machine with nobody waiting. Null or absent
+   * when this platform or writer could not read it.
+   */
+  cpu_runnable_per_processor?: number | null;
   cpu_percent: number | null;
   cpu_logical_count: number;
   load_average: [number, number, number] | null;
@@ -205,5 +211,7 @@ export interface ResourceProcessOwnerProof {
 
 export interface ResourceSampleResult {
   snapshot: ResourceSnapshot;
+  /** Every process of this sample. The snapshot keeps only the notable ones. */
+  process_table?: readonly ResourceProcessSample[];
   state?: ResourceSamplerState;
 }

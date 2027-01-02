@@ -1,0 +1,255 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { removeDir } from "../../../tests/helpers/remove-dir.ts";
+import type { ResourceProcessSample } from "./contract.ts";
+import {
+  type CollectJobTreesInput,
+  collectJobTrees,
+  type HeldSlot,
+  type JobSession,
+  readHeldSlots,
+  readProcessSessionIds,
+} from "./job-trees.ts";
+
+const NOW = Date.parse("2030-01-02T12:00:00.000Z");
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) removeDir(root);
+});
+
+const session = (id: string, over: Partial<JobSession> = {}): JobSession => ({
+  instance_id: id,
+  lead_id: id,
+  platform: "claude-code",
+  ...over,
+});
+
+/** `anchor` is the pid of the agent process this row descends from. */
+function row(
+  pid: number,
+  ppid: number,
+  name: string,
+  cpu: number,
+  over: Partial<ResourceProcessSample> & { agent?: string; anchor?: number } = {},
+): ResourceProcessSample {
+  const { agent, anchor, ...rest } = over;
+  return {
+    pid,
+    ppid,
+    start_id: `${pid}:1`,
+    state: "R",
+    name,
+    command: name,
+    cpu_percent: cpu,
+    rss_bytes: 1,
+    age_seconds: 60,
+    owner_kind: agent ? "agent" : "unattributed",
+    owner_id: agent ?? null,
+    owner_root_pid: anchor ?? null,
+    ...rest,
+  };
+}
+
+function collect(over: Partial<CollectJobTreesInput>) {
+  return collectJobTrees({
+    processes: [],
+    slots: [],
+    sessions: [session("one")],
+    sessionIdsOf: () => [],
+    now_ms: NOW,
+    ...over,
+  });
+}
+
+const mine = { agent: "one", anchor: 10 };
+
+test("one command is one job, however many processes it starts", () => {
+  const compilers = Array.from({ length: 16 }, (_, i) => row(100 + i, 12, "cc1", 90, mine));
+  const trees = collect({
+    processes: [
+      row(10, 1, "claude", 30, mine),
+      row(11, 10, "bash", 0, mine),
+      row(12, 11, "make", 1, mine),
+      ...compilers,
+    ],
+  });
+  expect(trees).toHaveLength(1);
+  expect(trees[0]).toMatchObject({ owner_id: "one", name: "cc1", cpu_percent: 1441, id: "11:1" });
+});
+
+test("two commands are two jobs, and the agent's own process is none", () => {
+  const trees = collect({
+    processes: [
+      row(10, 1, "claude", 80, mine),
+      row(11, 10, "bash", 0, mine),
+      row(12, 11, "blender", 700, mine),
+      row(21, 10, "bash", 0, mine),
+      row(22, 21, "python3.12", 400, { ...mine, command: "python3 /work/fit_labels.py --fast" }),
+    ],
+  });
+  expect(trees.map((tree) => tree.name)).toEqual(["blender", "python3.12 fit_labels.py"]);
+});
+
+test("a held slot owns its tree even after the client is gone", () => {
+  const slots: HeldSlot[] = [
+    { resource: "render", pid: 30, instance_id: "one", acquired_at_ms: NOW - 50_000 },
+  ];
+  const trees = collect({
+    slots,
+    processes: [row(30, 1, "bun", 1), row(31, 30, "sh", 0), row(32, 31, "blender", 900)],
+  });
+  expect(trees).toHaveLength(1);
+  expect(trees[0]).toMatchObject({
+    source: "admission",
+    resource: "render",
+    owner_id: "one",
+    name: "blender",
+    cpu_percent: 901,
+  });
+});
+
+test("a slot inside an agent's command is counted once", () => {
+  const trees = collect({
+    slots: [{ resource: "media", pid: 12, instance_id: "one", acquired_at_ms: NOW - 50_000 }],
+    processes: [
+      row(10, 1, "claude", 1, mine),
+      row(11, 10, "bash", 0, mine),
+      row(12, 11, "bun", 2, mine),
+      row(13, 12, "ffmpeg", 800, mine),
+    ],
+  });
+  expect(trees.filter((tree) => (tree.cpu_percent ?? 0) > 100)).toHaveLength(1);
+});
+
+test("a slot whose pid now belongs to a younger process is ignored", () => {
+  const trees = collect({
+    slots: [{ resource: "media", pid: 30, instance_id: "one", acquired_at_ms: NOW - 3_600_000 }],
+    processes: [row(30, 1, "ffmpeg", 800, { age_seconds: 10 })],
+  });
+  expect(trees).toEqual([]);
+});
+
+test("without a process table the slots alone name the jobs", () => {
+  const trees = collect({
+    processes: null,
+    slots: [
+      { resource: "render", pid: 30, instance_id: "one", acquired_at_ms: NOW - 50_000 },
+      { resource: "render", pid: 31, instance_id: "someone-elsewhere", acquired_at_ms: NOW },
+      { resource: "build", pid: 32, instance_id: null, acquired_at_ms: NOW },
+    ],
+  });
+  expect(trees).toHaveLength(1);
+  expect(trees[0]).toMatchObject({ name: "render job", owner_id: "one", cpu_percent: null });
+});
+
+test("a subagent's slot counts for the session that runs it", () => {
+  const trees = collect({
+    sessions: [session("one"), session("helper", { lead_id: "one" })],
+    processes: null,
+    slots: [{ resource: "render", pid: 30, instance_id: "helper", acquired_at_ms: NOW }],
+  });
+  expect(trees[0]!.owner_id).toBe("one");
+});
+
+test("sessions that share one server process are told apart by environment only", () => {
+  const shared = { agent: "last-writer", anchor: 50 };
+  const processes = [
+    row(50, 1, "codex", 5, shared),
+    row(51, 50, "bash", 0, shared),
+    row(52, 51, "ffmpeg", 700, shared),
+  ];
+  const sessions = [
+    session("first", { platform: "codex", native_session_id: "thread-1" }),
+    session("last-writer", { platform: "codex" }),
+  ];
+  expect(collect({ processes, sessions })).toEqual([]);
+  const proven = collect({
+    processes,
+    sessions,
+    sessionIdsOf: (pid) => (pid === 52 ? ["thread-1"] : []),
+  });
+  expect(proven).toHaveLength(1);
+  expect(proven[0]).toMatchObject({ owner_id: "first", name: "ffmpeg" });
+});
+
+test("a job left running without its shell is found by its environment", () => {
+  const trees = collect({
+    processes: [
+      row(60, 1, "bash", 0),
+      row(61, 60, "blender", 600),
+      row(70, 1, "blender", 600),
+      row(80, 1, "postgres", 20),
+    ],
+    sessionIdsOf: (pid) => (pid === 60 || pid === 61 ? ["one"] : []),
+  });
+  expect(trees).toHaveLength(1);
+  expect(trees[0]).toMatchObject({ id: "60:1", owner_id: "one", detached: true });
+});
+
+test("an environment that names two sessions proves neither", () => {
+  const trees = collect({
+    sessions: [session("one"), session("two")],
+    processes: [row(61, 1, "blender", 600)],
+    sessionIdsOf: () => ["one", "two"],
+  });
+  expect(trees).toEqual([]);
+});
+
+test("quiet processes are never looked into", () => {
+  const read: number[] = [];
+  collect({
+    processes: Array.from({ length: 50 }, (_, i) => row(200 + i, 1, "node", 5)),
+    sessionIdsOf: (pid) => {
+      read.push(pid);
+      return [];
+    },
+  });
+  expect(read).toEqual([]);
+});
+
+test("held slots are read without touching the queue", () => {
+  const base = mkdtempSync(join(tmpdir(), "harn-slots-"));
+  roots.push(base);
+  mkdirSync(join(base, "render", "held"), { recursive: true });
+  mkdirSync(join(base, "render", "tickets"), { recursive: true });
+  const write = (dir: string, name: string, value: unknown) =>
+    writeFileSync(
+      join(base, "render", dir, name),
+      typeof value === "string" ? value : JSON.stringify(value),
+    );
+  const acquired = "2030-01-02T11:00:00.000Z";
+  write("held", "1.json", {
+    pid: process.pid,
+    label: "x",
+    created_at: acquired,
+    acquired_at: acquired,
+    instance_id: "one",
+  });
+  write("held", "2.json", { pid: 2 ** 30, label: "dead", created_at: acquired });
+  write("held", "3.json", "{ torn");
+  write("tickets", "4.json", { pid: process.pid, label: "waiting", created_at: acquired });
+  expect(readHeldSlots(base)).toEqual([
+    {
+      resource: "render",
+      pid: process.pid,
+      instance_id: "one",
+      acquired_at_ms: Date.parse(acquired),
+    },
+  ]);
+  expect(readdirSync(join(base, "render", "held"))).toHaveLength(3);
+  expect(readHeldSlots(join(base, "missing"))).toEqual([]);
+});
+
+test("only session variables are taken from an environment", () => {
+  const proc = mkdtempSync(join(tmpdir(), "harn-environ-"));
+  roots.push(proc);
+  mkdirSync(join(proc, "7"));
+  writeFileSync(
+    join(proc, "7", "environ"),
+    ["SECRET=hunter2", "CLAUDE_CODE_SESSION_ID=one", "CODEX_THREAD_ID=", ""].join("\0"),
+  );
+  expect(readProcessSessionIds(7, proc)).toEqual(["one"]);
+  expect(readProcessSessionIds(8, proc)).toEqual([]);
+});

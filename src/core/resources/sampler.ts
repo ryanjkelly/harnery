@@ -60,11 +60,27 @@ interface ResourceSamplerOptions {
   maxProcesses?: number;
 }
 
-interface SessionOwner {
+export interface SessionOwner {
   nativeSessionId: string;
   instanceId: string;
   platform: string;
   kind: string;
+}
+
+export function sessionOwnersFromRows(
+  rows: readonly {
+    native_session_id?: string;
+    instance_id: string;
+    platform?: string;
+    kind?: string;
+  }[],
+): SessionOwner[] {
+  return rows.map((row) => ({
+    nativeSessionId: row.native_session_id ?? "",
+    instanceId: row.instance_id,
+    platform: row.platform ?? "",
+    kind: row.kind ?? "",
+  }));
 }
 
 let cachedClockTicks: number | undefined;
@@ -142,13 +158,7 @@ function sampleProcessResources(
   const memory = parseMeminfo(readFileSync(join(procRoot, "meminfo"), "utf8"));
   const readings = readLinuxProcesses(procRoot, clockTicks, pageSize, uptimeSeconds);
   const liveSessionOwners = uniqueLiveCodexSessionOwners(
-    options.sessionOwners ??
-      readLiveCoordinationRows(coordRoot).map((row) => ({
-        nativeSessionId: row.native_session_id ?? "",
-        instanceId: row.instance_id,
-        platform: row.platform ?? "",
-        kind: row.kind ?? "",
-      })),
+    options.sessionOwners ?? sessionOwnersFromRows(readLiveCoordinationRows(coordRoot)),
   );
   const ownership = readOwnershipAnchors(
     coordRoot,
@@ -250,6 +260,7 @@ function sampleProcessResources(
   };
   return {
     snapshot,
+    process_table: processes,
     state: {
       sampled_at_ms: nowMs,
       cpu_total_ticks: cpu.total,
