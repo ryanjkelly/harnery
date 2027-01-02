@@ -253,3 +253,39 @@ test("only session variables are taken from an environment", () => {
   expect(readProcessSessionIds(7, proc)).toEqual(["one"]);
   expect(readProcessSessionIds(8, proc)).toEqual([]);
 });
+
+test("an id that two sessions share names nobody, in either order", () => {
+  const shared = ["a", "b"].map((id) =>
+    session(id, { platform: "codex", native_session_id: "shared" }),
+  );
+  const own = session("c", { platform: "codex", native_session_id: "thread-c" });
+  // `b`'s own id is also the native id of `d`.
+  const crossed = session("d", { platform: "codex", native_session_id: "b" });
+  const slot: HeldSlot = { resource: "build", pid: 999, instance_id: "b", acquired_at_ms: NOW };
+  for (const sessions of [
+    [...shared, own, crossed],
+    [crossed, own, ...[...shared].reverse()],
+  ]) {
+    const found = (ids: string[]) =>
+      collect({
+        processes: [row(60, 1, "ffmpeg", 800)],
+        sessions,
+        sessionIdsOf: () => ids,
+      }).map((tree) => tree.owner_id);
+    expect(found(["shared"])).toEqual([]);
+    expect(found(["shared", "thread-c"])).toEqual([]);
+    expect(found(["thread-c"])).toEqual(["c"]);
+    expect(collect({ processes: null, slots: [slot], sessions })).toEqual([]);
+  }
+  // A subagent that carries its lead's id is no conflict.
+  expect(
+    collect({
+      processes: [row(60, 1, "ffmpeg", 800)],
+      sessions: [
+        session("lead", { native_session_id: "s" }),
+        session("child", { native_session_id: "s", lead_id: "lead" }),
+      ],
+      sessionIdsOf: () => ["s"],
+    })[0]?.owner_id,
+  ).toBe("lead");
+});

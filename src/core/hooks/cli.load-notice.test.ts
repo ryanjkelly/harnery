@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import { initializeEventLedgerV3 } from "../events/v3/bootstrap.ts";
 import { sha256V3 } from "../events/v3/canonical.ts";
+import { AGENT_LOAD_SCHEMA_VERSION } from "../resources/agent-load.ts";
 import { writePrivateJsonAtomic } from "../storage/atomic-json.ts";
 import { agentLoadPath } from "./load-notice.ts";
 
@@ -40,7 +41,7 @@ function project() {
   env.HARNERY_COORD_ROOT_OVERRIDE = root;
   const publish = (id: string) =>
     writePrivateJsonAtomic(agentLoadPath(root), {
-      schema_version: 1,
+      schema_version: AGENT_LOAD_SCHEMA_VERSION,
       published_at: new Date().toISOString(),
       processors: null,
       sessions: [

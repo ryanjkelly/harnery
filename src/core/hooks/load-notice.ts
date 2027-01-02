@@ -9,7 +9,11 @@
 
 import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { AGENT_LOAD_SCHEMA_VERSION, type AgentLoadRecord } from "../resources/agent-load.ts";
+import {
+  AGENT_LOAD_SCHEMA_VERSION,
+  isAgentLoadSession,
+  isObject,
+} from "../resources/agent-load.ts";
 
 /** A record older than this has no observer behind it any more. */
 const STALE_AFTER_MS = 15_000;
@@ -38,21 +42,30 @@ export function loadReceiptsDir(coordRoot: string): string {
 
 /** The text to show now, or "". Taking it records that it was shown. */
 export function takeLoadNotice(input: TakeLoadNoticeInput): string {
-  let record: AgentLoadRecord;
+  let record: unknown;
   try {
-    record = JSON.parse(readFileSync(agentLoadPath(input.coordRoot), "utf8")) as AgentLoadRecord;
+    record = JSON.parse(readFileSync(agentLoadPath(input.coordRoot), "utf8"));
   } catch {
     return "";
   }
-  if (record?.schema_version !== AGENT_LOAD_SCHEMA_VERSION || !Array.isArray(record.sessions))
+  if (
+    !isObject(record) ||
+    record.schema_version !== AGENT_LOAD_SCHEMA_VERSION ||
+    !Array.isArray(record.sessions)
+  )
     return "";
   const nowMs = input.nowMs ?? Date.now();
-  const age = nowMs - Date.parse(record.published_at);
+  const age = nowMs - Date.parse(String(record.published_at));
   if (!(age <= STALE_AFTER_MS && age >= -STALE_AFTER_MS)) return "";
 
-  const own = record.sessions.find((session) => session.instance_id === input.instanceId);
-  const session =
-    own ?? record.sessions.find((candidate) => candidate.instance_id === input.sessionId);
+  const entry = (id: string) => {
+    const found = (record.sessions as unknown[]).find(
+      (session) => isObject(session) && session.instance_id === id,
+    );
+    return isAgentLoadSession(found) ? found : undefined;
+  };
+  const own = entry(input.instanceId);
+  const session = own ?? entry(input.sessionId);
   const notice = session?.notice;
   if (!notice) return "";
   if (!own && nowMs - Date.parse(notice.issued_at) < SUBAGENT_AFTER_MS) return "";

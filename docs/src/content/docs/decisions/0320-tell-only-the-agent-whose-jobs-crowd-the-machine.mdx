@@ -40,29 +40,36 @@ processors, and only the agent that started them can change that.
 
 ## Decision
 
-1. **Load means runnable tasks per processor**, the reading ADR 0319 introduced, averaged
-   over about 20 seconds. 1.0 is fully used with nothing waiting. Oversubscribed is 1.75 or
-   more for another 20 seconds. Calm is 1.25 or less.
+1. **Load means runnable tasks per processor**, the reading ADR 0319 introduced: the middle
+   one of the last 20 seconds, which a short burst does not move. 1.0 is fully used with
+   nothing waiting. An episode opens when every view for another 20 seconds is at 2.0 or
+   more. A missing reading starts the count again. Once open, it lasts until the load is
+   below 1.25, but a notice is written only while the load is at 2.0 or more.
+   On 16 processors, one render on every processor beside small work stayed at 2.0 for at
+   most 4 seconds, and two such renders for more than a minute at 2.3. The queue may wait at
+   a lower value, because a short wait costs less than a warning that is wrong.
 2. **The supervisor works out which agent runs which heavy job** and publishes
    `.harnery/supervisor/agent-load.json`. A held admission slot is a job of the session that
    holds it, on every platform. On Linux a process tree that uses about two processors for 15
    seconds is a job too, when its session can be proven: by process ancestry where one process
    serves one session, otherwise by the session id in the process environment. A tree counts
    once, however many processes it has. A waiting ticket is not a job. Without proof of the
-   owner, nobody is told.
+   owner, or when two sessions share the id that would prove it, nobody is told.
 3. **A session is told when it runs at least two heavy jobs, those jobs take at least a
    quarter of the processors, and the machine is oversubscribed.** One heavy job never
    triggers a notice. The notice names the jobs and asks the session to let one finish before
    it starts another. It never asks anyone to stop a job.
 4. **One notice per episode.** It repeats only after ten minutes and only when the session
    added heavy work. An all-clear goes only to a session that was told, after three minutes
-   of unbroken calm, and never while that session still has a heavy job.
+   of calm that was observed without a gap, and never while that session holds a slot or uses
+   a heavy job's worth of processors.
 5. **Delivery is a small file read.** A hook reads the published file with each finished tool
    call and with each prompt, and creates a receipt so that the notice is shown once. A
    subagent's jobs count for its session. The subagent shows the notice itself only when its
    lead has not picked it up within 30 seconds.
 6. **The shared assessment still reports busy processors as `elevated`, but recommends
-   `proceed`**, and the notice every agent reads leaves it out. Processor stall time stays in
+   `proceed`**, and the notice every agent reads leaves it out. Status
+   output states it in one sentence without advice. Processor stall time stays in
    the evidence and sets no state. Any other shortage is reported ahead of processor load.
 7. **Agents are named, not numbered.** Text that agents read shows names instead of session
    ids, and the guidance names renders and video work beside builds and tests.

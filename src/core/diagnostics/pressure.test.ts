@@ -370,8 +370,10 @@ describe("pressure assessment: contention decision table", () => {
       "proceed",
       "proceed",
     ]);
-    expect(assessment.summary).toContain("carry on as usual");
-    expect(assessment.summary).not.toMatch(/limit heavy work|do not start/i);
+    // Every agent sees this in its status block: one fact, and no advice.
+    expect(assessment.summary).toBe(
+      "The processors are crowded: about 40 tasks are ready for each one, so work runs slower.",
+    );
   });
 
   test("processor stall time alone never raises the state", () => {
@@ -401,6 +403,7 @@ describe("pressure assessment: contention decision table", () => {
     expect(leaving.state).toBe("elevated");
     expect(leaving.limiting_resource).toBe("cpu");
     expect(leaving.recommended_action).toBe("proceed");
+    expect(leaving.summary).toBe("The processors were crowded until a few seconds ago.");
   });
 
   test("a memory shortage is reported ahead of crowded processors", () => {

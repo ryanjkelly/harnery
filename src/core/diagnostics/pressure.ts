@@ -579,6 +579,7 @@ export const assessPressure: AssessPressure = (input) => {
       unattributed,
       residualSwapPercent: readings.memory_available?.swap_used_percent ?? null,
       swapOutBytesPerSecond: readings.swap_out_bytes_per_second,
+      runnablePerProcessor: readings.cpu_runnable,
     }),
     guidance: buildGuidance(transition.state, limiting),
     hysteresis: {
@@ -1360,7 +1361,14 @@ function buildSummary(view: {
   unattributed: number | null;
   residualSwapPercent: number | null;
   swapOutBytesPerSecond: number | null;
+  runnablePerProcessor: number | null;
 }): string {
+  // Every agent reads this, and nobody has to act on it. One plain fact.
+  if (view.limiting === "cpu") {
+    return view.dwell || view.runnablePerProcessor === null
+      ? "The processors were crowded until a few seconds ago."
+      : `The processors are crowded: about ${trim(view.runnablePerProcessor)} tasks are ready for each one, so work runs slower.`;
+  }
   const subject =
     view.scope === "guest"
       ? "The Linux guest"
@@ -1370,13 +1378,11 @@ function buildSummary(view: {
   const resource =
     view.limiting === "memory"
       ? "memory"
-      : view.limiting === "cpu"
-        ? "processor"
-        : view.limiting === "io"
-          ? "input and output"
-          : view.limiting === "storage"
-            ? "storage"
-            : "resource";
+      : view.limiting === "io"
+        ? "input and output"
+        : view.limiting === "storage"
+          ? "storage"
+          : "resource";
   // A dwell-held state must say so. Reporting it as live contention sends
   // every reader looking for a cause that the evidence no longer shows.
   const stateClause =
@@ -1386,17 +1392,15 @@ function buildSummary(view: {
         ? `${subject} reads clear of contention and is leaving the ${view.state} state once ${view.dwell.required} clear samples in a row are seen, ${view.dwell.clear} so far.`
         : `${subject} is under ${view.state} ${resource} contention.`;
   const actionClause =
-    view.limiting === "cpu"
-      ? "Running work takes longer and nothing is at risk, so carry on as usual. Only an agent with several heavy jobs running should let one finish before it starts another."
-      : view.action === "proceed"
-        ? "Ordinary work can proceed."
-        : view.dwell
-          ? view.action === "limit-heavy-work"
-            ? "Let running heavy work finish and start new heavy work once the state clears."
-            : "Do not start new heavy work until the state clears."
-          : view.action === "limit-heavy-work"
-            ? "Limit heavy work until the evidence clears."
-            : "Do not start new heavy work until the evidence clears.";
+    view.action === "proceed"
+      ? "Ordinary work can proceed."
+      : view.dwell
+        ? view.action === "limit-heavy-work"
+          ? "Let running heavy work finish and start new heavy work once the state clears."
+          : "Do not start new heavy work until the state clears."
+        : view.action === "limit-heavy-work"
+          ? "Limit heavy work until the evidence clears."
+          : "Do not start new heavy work until the evidence clears.";
   const parts = view.cause ? [stateClause, view.cause, actionClause] : [stateClause, actionClause];
   parts.push(...view.capacityContext);
   if (view.evidenceState === "partial")

@@ -344,7 +344,7 @@ export function formatResourceStatus(status: ResourceStatus, bin: string): strin
     );
   if (typeof status.machine?.cpu_runnable_per_processor === "number")
     lines.push(
-      `Processor load: about ${Math.round(status.machine.cpu_runnable_per_processor * 10) / 10} tasks ready to run for each processor, averaged over about 20 seconds (1.0 is a fully used machine with nothing waiting).`,
+      `Processor load: about ${Math.round(status.machine.cpu_runnable_per_processor * 10) / 10} tasks ready to run for each processor, the middle reading of the last 20 seconds (1.0 is a fully used machine with nothing waiting).`,
     );
   for (const disk of status.disks)
     lines.push(

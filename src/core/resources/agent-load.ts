@@ -15,7 +15,7 @@
 import { createHash } from "node:crypto";
 import type { JobTree } from "./job-trees.ts";
 
-export const AGENT_LOAD_SCHEMA_VERSION = 1 as const;
+export const AGENT_LOAD_SCHEMA_VERSION = 2 as const;
 
 export const AGENT_LOAD_POLICY = {
   /** A job is heavy at two processors, or half of a machine with fewer than four. */
@@ -30,7 +30,7 @@ export const AGENT_LOAD_POLICY = {
   heavy_after_ms: 15_000,
   /** Credit a job can build up, which bridges the pause between two encodes in a loop. */
   heavy_credit_ms: 45_000,
-  /** A reading gap longer than this adds no more than this. */
+  /** Cycles further apart than this missed samples, so every clock starts over. */
   max_step_ms: 10_000,
   /**
    * A detached process that became busy long after it started is a service
@@ -38,13 +38,14 @@ export const AGENT_LOAD_POLICY = {
    */
   detached_start_grace_ms: 120_000,
   /**
-   * Average runnable tasks per processor that counts as oversubscribed, and as
-   * calm. One render that uses the whole machine beside ordinary small work
-   * was measured at about 1.3 and up to 1.5, and two at 2.3 and more.
+   * Runnable tasks per processor that count as oversubscribed, and as calm.
+   * Measured on 16 processors with this 20-second view: one render that takes
+   * every processor, beside ordinary small work, never stayed at 2.0 for more
+   * than 4 seconds. Two such renders read 2.3 and stayed there for over a minute.
    */
-  oversubscribed_per_processor: 1.75,
+  oversubscribed_per_processor: 2,
   calm_per_processor: 1.25,
-  /** How long the average must stay oversubscribed before anyone is told. */
+  /** Every view for this long must be oversubscribed before anyone is told. */
   sustained_ms: 20_000,
   /** The session's own jobs must use at least this share of the processors. */
   min_own_share: 0.25,
@@ -55,13 +56,15 @@ export const AGENT_LOAD_POLICY = {
   all_clear_after_ms: 3 * 60_000,
   /** An all-clear nobody picked up in this time is no longer news. */
   all_clear_expires_ms: 10 * 60_000,
+  /** What a session was told is forgotten after nobody observed it for this long. */
+  forget_after_ms: 10 * 60_000,
   max_sessions: 64,
 } as const;
 
-/** One smoothed reading. Null upstream means the platform could not be read. */
+/** One view of the load. Null upstream means the machine could not be read. */
 export interface ProcessorLoad {
-  /** Average runnable tasks per processor over about the last half minute. */
-  average_per_processor: number;
+  /** Runnable tasks per processor, the middle reading of the last 20 seconds. */
+  runnable_per_processor: number;
   processors: number;
   source: string;
 }
@@ -98,16 +101,56 @@ interface JobCredit {
   heavy: boolean;
 }
 
+interface LoadClocks {
+  /** Every view since then was oversubscribed. */
+  oversubscribed_since: string | null;
+  /** That lasted long enough, and the load has not fallen to calm since. */
+  oversubscribed: boolean;
+  calm_since: string | null;
+}
+
 /** The published file. It also carries the state the next cycle needs. */
 export interface AgentLoadRecord {
   schema_version: typeof AGENT_LOAD_SCHEMA_VERSION;
   published_at: string;
-  processors:
-    | (ProcessorLoad & { oversubscribed_since: string | null; calm_since: string | null })
-    | null;
+  processors: (ProcessorLoad & LoadClocks) | null;
   sessions: AgentLoadSession[];
   /** Receipts already counted, so each delivery is counted once. */
   seen_receipts: string[];
+}
+
+/**
+ * Whether one session entry of the published file has the shape its readers
+ * use. Each entry is judged alone, so a damaged one silences only itself.
+ */
+export function isAgentLoadSession(value: unknown): value is AgentLoadSession {
+  if (!isObject(value) || typeof value.instance_id !== "string") return false;
+  const { heavy_jobs: jobs, notice, episode } = value;
+  return (
+    (value.name === null || typeof value.name === "string") &&
+    Array.isArray(jobs) &&
+    jobs.every((job) => isObject(job) && typeof job.name === "string") &&
+    (notice === null ||
+      (isObject(notice) &&
+        typeof notice.id === "string" &&
+        (notice.kind === "notice" || notice.kind === "all-clear") &&
+        isTime(notice.issued_at) &&
+        typeof notice.text === "string" &&
+        typeof notice.subagent_text === "string")) &&
+    (episode === null ||
+      (isObject(episode) &&
+        isTime(episode.told_at) &&
+        typeof episode.told_jobs === "number" &&
+        typeof episode.settled === "boolean"))
+  );
+}
+
+export function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isTime(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 
 /** Left behind by the hook that showed a notice. */
@@ -131,6 +174,8 @@ export interface AdvanceAgentLoadInput {
   receipts: readonly LoadReceipt[];
   /** The command that queues a job, when the project has a queue. */
   queue_command: string | null;
+  /** IANA zone for the clock times in a notice. */
+  time_zone: string;
   now_ms: number;
 }
 
@@ -142,14 +187,17 @@ export interface AdvanceAgentLoadResult {
 export function advanceAgentLoad(input: AdvanceAgentLoadInput): AdvanceAgentLoadResult {
   const policy = AGENT_LOAD_POLICY;
   const now = new Date(input.now_ms).toISOString();
-  const elapsedMs =
-    input.prior && input.continuous
-      ? clamp(input.now_ms - Date.parse(input.prior.published_at), 0, policy.max_step_ms)
-      : 0;
-  const clocks = advanceClocks(input, now);
+  const sincePriorMs = input.prior
+    ? input.now_ms - Date.parse(input.prior.published_at)
+    : Number.POSITIVE_INFINITY;
+  const followsOn = input.continuous && sincePriorMs >= 0 && sincePriorMs <= policy.max_step_ms;
+  const elapsedMs = followsOn ? sincePriorMs : 0;
+  const clocks = advanceClocks(input, followsOn ? (input.prior?.processors ?? null) : null, now);
+  // The lower bar only keeps an episode open. A notice always needs the full
+  // load at the moment it is written.
   const sustained =
-    clocks.oversubscribed_since !== null &&
-    input.now_ms - Date.parse(clocks.oversubscribed_since) >= policy.sustained_ms;
+    clocks.oversubscribed &&
+    (input.load?.runnable_per_processor ?? 0) >= policy.oversubscribed_per_processor;
   const calmMs = clocks.calm_since === null ? 0 : input.now_ms - Date.parse(clocks.calm_since);
 
   const { credits, heavy } = advanceCredits(input, elapsedMs);
@@ -160,12 +208,17 @@ export function advanceAgentLoad(input: AdvanceAgentLoadInput): AdvanceAgentLoad
     heavyBySession.set(tree.owner_id, list);
   }
 
-  // After a long gap nobody knows what happened to the load, so what a session
-  // was told before it no longer counts.
-  const remembered =
-    input.prior &&
-    (input.continuous ||
-      input.now_ms - Date.parse(input.prior.published_at) < policy.all_clear_after_ms);
+  // What the sessions run now, whether or not it earned the name heavy yet. A
+  // restart or a gap empties the credits, and the work is still there.
+  const working = new Set<string>();
+  const used = new Map<string, number>();
+  for (const tree of input.trees) {
+    const total = (used.get(tree.owner_id) ?? 0) + (tree.cpu_percent ?? 0);
+    used.set(tree.owner_id, total);
+    if (tree.source === "admission" || total >= heavyBar(input.load)) working.add(tree.owner_id);
+  }
+
+  const remembered = input.prior && sincePriorMs < policy.forget_after_ms;
   const priorSessions = new Map(
     (remembered ? input.prior!.sessions : []).map((session) => [session.instance_id, session]),
   );
@@ -179,12 +232,14 @@ export function advanceAgentLoad(input: AdvanceAgentLoadInput): AdvanceAgentLoad
       id,
       name: input.sessions.get(id) ?? null,
       jobs,
+      working: working.has(id),
       prior: priorSessions.get(id),
       load: input.load,
       sustained,
       calmMs,
       receipt: fresh.filter((receipt) => receipt.notice_id.startsWith(`${sessionKey(id)}-`)).pop(),
       queueCommand: input.queue_command,
+      timeZone: input.time_zone,
       nowMs: input.now_ms,
     });
     if (session.heavy_jobs.length > 0 || session.notice || session.episode) sessions.push(session);
@@ -204,20 +259,21 @@ export function advanceAgentLoad(input: AdvanceAgentLoadInput): AdvanceAgentLoad
 
 function advanceClocks(
   input: AdvanceAgentLoadInput,
+  prior: LoadClocks | null,
   now: string,
-): { oversubscribed_since: string | null; calm_since: string | null } {
-  const prior = input.continuous ? input.prior?.processors : null;
-  const level = input.load?.average_per_processor;
-  if (level === undefined) return { oversubscribed_since: null, calm_since: null };
+): LoadClocks {
+  const policy = AGENT_LOAD_POLICY;
+  const level = input.load?.runnable_per_processor;
+  if (level === undefined)
+    return { oversubscribed_since: null, oversubscribed: false, calm_since: null };
+  const since =
+    level >= policy.oversubscribed_per_processor ? (prior?.oversubscribed_since ?? now) : null;
   return {
-    oversubscribed_since:
-      level >= AGENT_LOAD_POLICY.oversubscribed_per_processor
-        ? (prior?.oversubscribed_since ?? now)
-        : // Between the two bars an episode that began keeps its clock.
-          level >= AGENT_LOAD_POLICY.calm_per_processor
-          ? (prior?.oversubscribed_since ?? null)
-          : null,
-    calm_since: level < AGENT_LOAD_POLICY.calm_per_processor ? (prior?.calm_since ?? now) : null,
+    oversubscribed_since: since,
+    oversubscribed:
+      (since !== null && input.now_ms - Date.parse(since) >= policy.sustained_ms) ||
+      (prior?.oversubscribed === true && level >= policy.calm_per_processor),
+    calm_since: level < policy.calm_per_processor ? (prior?.calm_since ?? now) : null,
   };
 }
 
@@ -251,7 +307,7 @@ function heavyBar(load: ProcessorLoad | null): number {
   const policy = AGENT_LOAD_POLICY;
   const processors = load?.processors ?? 4;
   const full = Math.min(policy.heavy_cpu_percent, processors * 100 * policy.heavy_machine_share);
-  const crowding = Math.max(1, load?.average_per_processor ?? 1);
+  const crowding = Math.max(1, load?.runnable_per_processor ?? 1);
   return Math.min(full, Math.max(policy.heavy_min_cpu_percent, full / crowding));
 }
 
@@ -259,12 +315,15 @@ interface AdvanceSessionInput {
   id: string;
   name: string | null;
   jobs: readonly JobTree[];
+  /** It holds a slot or uses a heavy job's worth of processors right now. */
+  working: boolean;
   prior: AgentLoadSession | undefined;
   load: ProcessorLoad | null;
   sustained: boolean;
   calmMs: number;
   receipt: LoadReceipt | undefined;
   queueCommand: string | null;
+  timeZone: string;
   nowMs: number;
 }
 
@@ -316,13 +375,8 @@ function advanceSession(input: AdvanceSessionInput): AgentLoadSession {
           id: noticeId(input.id, "notice", issuedAt),
           kind: "notice",
           issued_at: issuedAt,
-          text: noticeText("You have", input.jobs, input.load!, input.queueCommand),
-          subagent_text: noticeText(
-            "Your session has",
-            input.jobs,
-            input.load!,
-            input.queueCommand,
-          ),
+          text: noticeText("You have", input),
+          subagent_text: noticeText("Your session has", input),
         },
       };
     }
@@ -331,7 +385,12 @@ function advanceSession(input: AdvanceSessionInput): AgentLoadSession {
 
   // Everything below is the way out. A session that was never told hears
   // nothing, and neither does one whose own jobs are still running.
-  if (!episode?.settled || input.jobs.length > 0 || input.calmMs < policy.all_clear_after_ms)
+  if (
+    !episode?.settled ||
+    input.jobs.length > 0 ||
+    input.working ||
+    input.calmMs < policy.all_clear_after_ms
+  )
     return { ...base, episode, notice: null };
   const issuedAt =
     pending?.kind === "all-clear" ? pending.issued_at : new Date(input.nowMs).toISOString();
@@ -365,17 +424,15 @@ const ALL_CLEAR_TEXT =
 
 function noticeText(
   subject: string,
-  jobs: readonly JobTree[],
-  load: ProcessorLoad,
-  queueCommand: string | null,
+  { jobs, load, queueCommand, timeZone }: AdvanceSessionInput,
 ): string {
-  const since = clockTime(Math.min(...jobs.map((job) => job.started_at_ms)));
+  const since = clockTime(Math.min(...jobs.map((job) => job.started_at_ms)), timeZone);
   const queue = queueCommand
     ? ` Jobs started through \`${queueCommand}\` wait for their turn by themselves.`
     : "";
   return (
     `Processor load: ${subject} ${jobs.length} heavy jobs running: ${jobList(jobs)} (the first since ${since}). ` +
-    `Together with everything else there are about ${load.average_per_processor.toFixed(1)} tasks ready to run for each processor, so each job is slowing the others down. ` +
+    `Together with everything else there are about ${load!.runnable_per_processor.toFixed(1)} tasks ready to run for each processor, so each job is slowing the others down. ` +
     `Let one finish before you start another render, video encode, build or test run.${queue} ` +
     "Nothing needs to be stopped, and reads, edits and small scripts are fine."
   );
@@ -390,8 +447,13 @@ function jobList(jobs: readonly JobTree[]): string {
   return rows.length > 5 ? `${shown.join(", ")} and ${rows.length - 5} more` : shown.join(", ");
 }
 
-function clockTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+function clockTime(ms: number, timeZone: string): string {
+  return new Date(ms).toLocaleTimeString("en-US", {
+    timeZone,
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
 }
 
 const KIND_SUFFIX = { notice: "-n", "all-clear": "-c" } as const;

@@ -7,12 +7,14 @@
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { admissionBaseDir } from "../../lib/admission.ts";
-import { readAdmissionConfig, resolveBinName } from "../config.ts";
+import { readAdmissionConfig, resolveBinName, resolveTimeZone } from "../config.ts";
 import { agentLoadPath, loadReceiptsDir } from "../hooks/load-notice.ts";
 import {
   AGENT_LOAD_SCHEMA_VERSION,
   type AgentLoadRecord,
   advanceAgentLoad,
+  isAgentLoadSession,
+  isObject,
   type JobCredits,
   type LoadReceipt,
   type ProcessorLoad,
@@ -63,13 +65,18 @@ export function createAgentLoadCycle(
   let prior = readAgentLoad(coordRoot);
   let credits: JobCredits = new Map();
   let continuous = false;
+  let hadProcesses = false;
   return ({ rows, processes, load, nowMs }) => {
     const sessions = jobSessions(rows);
+    // Where the process table is normally readable, a cycle without it cannot
+    // tell what runs. It counts as a missed sample.
+    const blind = processes === null && hadProcesses;
+    hadProcesses ||= processes !== null;
     const result = advanceAgentLoad({
       prior,
       credits,
       continuous,
-      load,
+      load: blind ? null : load,
       trees: collectJobTrees({
         processes,
         slots: readHeldSlots(slotsDir),
@@ -87,6 +94,7 @@ export function createAgentLoadCycle(
       ),
       receipts: readReceipts(coordRoot, nowMs),
       queue_command: queueCommand(coordRoot),
+      time_zone: resolveTimeZone(coordRoot),
       now_ms: nowMs,
     });
     writePrivateJsonAtomic(agentLoadPath(coordRoot), result.record);
@@ -99,13 +107,20 @@ export function createAgentLoadCycle(
 
 export function readAgentLoad(coordRoot: string): AgentLoadRecord | null {
   try {
-    const record = JSON.parse(readFileSync(agentLoadPath(coordRoot), "utf8")) as AgentLoadRecord;
-    return record?.schema_version === AGENT_LOAD_SCHEMA_VERSION &&
-      Number.isFinite(Date.parse(record.published_at)) &&
-      Array.isArray(record.sessions) &&
-      Array.isArray(record.seen_receipts)
-      ? record
-      : null;
+    const record: unknown = JSON.parse(readFileSync(agentLoadPath(coordRoot), "utf8"));
+    if (
+      !isObject(record) ||
+      record.schema_version !== AGENT_LOAD_SCHEMA_VERSION ||
+      !Number.isFinite(Date.parse(String(record.published_at))) ||
+      !Array.isArray(record.sessions) ||
+      !Array.isArray(record.seen_receipts)
+    )
+      return null;
+    return {
+      ...(record as unknown as AgentLoadRecord),
+      sessions: record.sessions.filter(isAgentLoadSession),
+      seen_receipts: record.seen_receipts.filter((id) => typeof id === "string"),
+    };
   } catch {
     return null;
   }
@@ -114,17 +129,18 @@ export function readAgentLoad(coordRoot: string): AgentLoadRecord | null {
 /** A subagent or workflow child counts for the top-level session above it. */
 function jobSessions(rows: readonly AgentLoadRow[]): JobSession[] {
   const byId = new Map(rows.map((row) => [row.instance_id, row]));
-  const leadOf = (row: AgentLoadRow): string => {
+  const leadOf = (row: AgentLoadRow): string | null => {
     let cursor = row;
     for (let hops = 0; hops < 16 && (cursor.kind ?? "session") !== "session"; hops++) {
-      const above =
-        (cursor.parent_instance_id ? byId.get(cursor.parent_instance_id) : undefined) ??
-        rows.find(
-          (other) =>
-            other.kind === "session" &&
-            !!cursor.session_id &&
-            other.session_id === cursor.session_id,
+      let above = cursor.parent_instance_id ? byId.get(cursor.parent_instance_id) : undefined;
+      if (!above && cursor.session_id) {
+        const { session_id } = cursor;
+        const candidates = rows.filter(
+          (other) => other.kind === "session" && other.session_id === session_id,
         );
+        if (candidates.length > 1) return null;
+        above = candidates[0];
+      }
       if (!above || above === cursor) break;
       cursor = above;
     }

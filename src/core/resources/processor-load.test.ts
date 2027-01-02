@@ -11,21 +11,41 @@ const reading = (runnablePerCpu: number, over: Partial<CpuLoadReading> = {}): Cp
   ...over,
 });
 
-test("one busy instant barely moves the average, and lasting load does", async () => {
-  let level = 0.5;
-  const sample = createProcessorLoadSampler(async () => reading(level));
-  let now = 0;
-  await sample(now);
-  level = 6;
-  now += 2_000;
-  expect((await sample(now))!.average_per_processor).toBeLessThan(1.1);
-  level = 2;
-  let last = null;
-  for (let i = 0; i < 90; i++) {
-    now += 2_000;
-    last = await sample(now);
-  }
-  expect(last).toEqual({ average_per_processor: 2, processors: 8, source: "procs_running" });
+/** The published level every two seconds, for a level that changes over time. */
+async function levels(
+  at: (second: number) => number | undefined,
+  seconds: number,
+): Promise<(number | null)[]> {
+  let second = 0;
+  const sample = createProcessorLoadSampler(async () => {
+    const value = at(second);
+    return value === undefined ? undefined : reading(value);
+  });
+  const seen: (number | null)[] = [];
+  for (; second <= seconds; second += 2)
+    seen.push((await sample(second * 1_000))?.runnable_per_processor ?? null);
+  return seen;
+}
+
+test("bursts of any height do not show, and lasting load does", async () => {
+  const bursts = await levels((second) => (second % 20 < 8 ? 40 : 0.5), 120);
+  expect(Math.max(...bursts.map((value) => value ?? 0))).toBe(0.5);
+  expect((await levels((second) => (second < 60 ? 0.5 : 2.3), 120)).at(-1)).toBe(2.3);
+});
+
+test("there is no view until readings have covered some time, nor after they stop", async () => {
+  expect(await levels((second) => (second === 0 ? 3 : undefined), 40)).toEqual(
+    Array.from({ length: 21 }, () => null),
+  );
+  const stopped = await levels((second) => (second <= 40 ? 3 : undefined), 80);
+  expect(stopped.slice(0, 7)).toEqual(Array.from({ length: 7 }, () => null));
+  expect(stopped[7]).toBe(3);
+  // Six seconds after the last reading it no longer describes the machine.
+  expect(stopped.slice(24)).toEqual(Array.from({ length: 17 }, () => null));
+  // Readings from before a gap do not count toward the next view.
+  const resumed = await levels((second) => (second > 30 && second < 40 ? undefined : 3), 60);
+  expect(resumed[21]).toBeNull();
+  expect(resumed.at(-1)).toBe(3);
 });
 
 test("a source that is already an average is passed through", async () => {
@@ -35,7 +55,8 @@ test("a source that is already an average is passed through", async () => {
   );
   await sample(0);
   level = 1.9;
-  expect((await sample(2_000))!.average_per_processor).toBe(1.9);
+  expect((await sample(2_000))!.runnable_per_processor).toBe(1.9);
+  expect(await sample(2_000 + 60_000)).not.toBeNull();
 });
 
 test("a slow reading never holds the cycle, and is used when it arrives", async () => {
@@ -50,18 +71,12 @@ test("a slow reading never holds the cycle, and is used when it arrives", async 
   const started = performance.now();
   expect(await sample(0)).toBeNull();
   expect(performance.now() - started).toBeLessThan(500);
-  answer(reading(1.7, { source: "processor_queue", intervalMs: 2_000 }));
+  answer(reading(1.7, { source: "load_average", lagMs: 60_000, intervalMs: 2_000 }));
   await Bun.sleep(1);
-  expect((await sample(1_000))!.average_per_processor).toBe(1.7);
+  expect((await sample(1_000))!.runnable_per_processor).toBe(1.7);
 });
 
-test("no reading and a reading that stopped both mean unknown", async () => {
-  let value: CpuLoadReading | undefined = reading(3);
-  const sample = createProcessorLoadSampler(async () => value);
-  expect(await sample(0)).not.toBeNull();
-  value = undefined;
-  expect(await sample(10_000)).not.toBeNull();
-  expect(await sample(40_000)).toBeNull();
+test("a reader that fails means unknown", async () => {
   const broken = createProcessorLoadSampler(async () => {
     throw new Error("unreadable");
   });

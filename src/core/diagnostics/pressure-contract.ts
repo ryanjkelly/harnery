@@ -179,7 +179,7 @@ const GIB = 1_024 * MIB;
  * instead of silently changing its expected result.
  */
 export const PRESSURE_POLICY = {
-  policy_version: 4,
+  policy_version: 5,
   /** A snapshot older than this cannot support any state but `unknown`. */
   sample_staleness_ms: 15_000,
   /**
@@ -201,14 +201,14 @@ export const PRESSURE_POLICY = {
   io_stall: { critical_avg10: 50, elevated_avg10: 30, elevated_samples: 5 },
   /**
    * Tasks that want a processor, for each processor. One heavy job that uses
-   * the whole machine reads about 1.0 and ordinary small work beside it up to
-   * about 1.5, so the bar sits above both. The reading is already an average
-   * over some twenty seconds, and the streak adds as much again.
+   * the whole machine reads about 1.0, and up to about 1.5 with ordinary small
+   * work beside it. Two such jobs read 2.3. The reading is already the middle
+   * one of some twenty seconds, and the streak adds as much again.
    *
    * Kernel processor stall time stays in the evidence and decides nothing: it
    * counts any wait, so one healthy job plus light work can hold it above half.
    */
-  cpu_runnable: { elevated_per_processor: 1.75, elevated_samples: 10 },
+  cpu_runnable: { elevated_per_processor: 2, elevated_samples: 10 },
   oom: { critical_hold_ms: 60_000 },
   swap_activity: {
     critical_out_bytes_per_second: 50 * MIB,

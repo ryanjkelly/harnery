@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
@@ -53,7 +60,7 @@ function drive(seconds: number, from = 0): ReturnType<typeof createAgentLoadCycl
     cycle({
       rows: [LEAD, CHILD, OTHER],
       processes: null,
-      load: { average_per_processor: 2.5, processors: 16, source: "test" },
+      load: { runnable_per_processor: 2.5, processors: 16, source: "test" },
       nowMs: START + at * 1_000,
     });
   }
@@ -106,4 +113,56 @@ test("no reading publishes silence and old receipts are removed", () => {
   expect(existsSync(agentLoadPath(root))).toBe(true);
   expect(readAgentLoad(root)?.sessions.every((session) => session.notice === null)).toBe(true);
   expect(readdirSync(loadReceiptsDir(root))).toEqual([]);
+});
+
+test("a subagent whose session id two sessions share counts for neither", () => {
+  holdSlot("one", "child");
+  holdSlot("two", "child");
+  const twins = [
+    { ...LEAD, session_id: "shared" },
+    { ...OTHER, session_id: "shared" },
+  ];
+  const { parent_instance_id: _, ...orphan } = { ...CHILD, session_id: "shared" };
+  for (const rows of [
+    [...twins, orphan],
+    [orphan, ...twins.reverse()],
+  ]) {
+    const cycle = createAgentLoadCycle(root, { slotsDir: slots, sessionIdsOf: () => [] });
+    for (let at = 0; at <= 60; at += 2)
+      cycle({
+        rows,
+        processes: null,
+        load: { runnable_per_processor: 3, processors: 16, source: "test" },
+        nowMs: START + at * 1_000,
+      });
+    expect(readAgentLoad(root)?.sessions).toEqual([]);
+  }
+});
+
+test("a damaged file from before a restart is read around, not stuck on", () => {
+  holdSlot("one", "lead");
+  holdSlot("two", "lead");
+  drive(4);
+  const record = JSON.parse(readFileSync(agentLoadPath(root), "utf8"));
+  writeFileSync(
+    agentLoadPath(root),
+    JSON.stringify({ ...record, sessions: [null, { instance_id: "lead", episode: 1 }] }),
+  );
+  drive(60, 6);
+  expect(readAgentLoad(root)?.sessions[0]?.notice?.kind).toBe("notice");
+});
+
+test("a cycle that loses the process table is a missed sample", () => {
+  holdSlot("one", "lead");
+  holdSlot("two", "lead");
+  const cycle = createAgentLoadCycle(root, { slotsDir: slots, sessionIdsOf: () => [] });
+  for (let at = 0; at <= 120; at += 2) {
+    const record = cycle({
+      rows: [LEAD],
+      processes: at % 18 === 16 ? null : [],
+      load: { runnable_per_processor: 3, processors: 16, source: "test" },
+      nowMs: START + at * 1_000,
+    });
+    expect(record.sessions[0]?.notice ?? null).toBeNull();
+  }
 });

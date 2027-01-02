@@ -57,7 +57,7 @@ State comes only from evidence that a shared resource is actually contended:
 | Direct reclaim | `/proc/vmstat` `pgscan_direct` as pages per second | Yes, with another memory signal |
 | Memory available with swap exhausted | Machine totals | Yes |
 | Disk space | Workspace and temporary filesystem capacity | Yes |
-| Runnable tasks per processor | Averaged over about 20 seconds; 1.0 is fully used with nothing waiting | To elevated only, at 1.75 |
+| Runnable tasks per processor | Middle reading of the last 20 seconds; 1.0 is fully used with nothing waiting | To elevated only, at 2.0 |
 | CPU stalls | Linux PSI `cpu` some-average | No, evidence only |
 | A large process, group, or hook receipt | Attribution findings | No |
 
@@ -117,22 +117,24 @@ it in `.harnery/supervisor/agent-load.json`. A heavy job is a held
 two processors busy. An agent gets a personal notice only when all of this is
 true:
 
-- at least 1.75 tasks per processor have been ready to run for a sustained time;
+- at least 2 tasks per processor have been ready to run, in every view of the last
+  20 seconds and without a missing reading;
 - the agent, with its subagents, has at least two heavy jobs running;
 - those jobs use at least a quarter of the processors.
 
 The notice names the jobs and asks the agent to let one finish before it starts
 another. It never asks to stop a job. It comes once per episode, and again after
 ten minutes only if the agent added heavy work. When the load has been gone for
-three minutes and the agent's heavy jobs have finished, the same agent is told
-so, once. Agents that do not cause the load hear nothing.
+three observed minutes and the agent has no heavy work left, the same agent is
+told so, once. Time in which nobody measured does not count. Agents that do not cause the load hear nothing.
 
 | Agent | When the notice arrives |
 |---|---|
 | Claude Code, Codex, Cursor, OpenCode | With the next tool result, or the next prompt |
 | Antigravity | Before the next model call, or the next prompt |
 
-If the owner of a job cannot be proven, nobody is told. Without a running
+If the owner of a job cannot be proven, or two sessions share the id that would
+prove it, nobody is told. Without a running
 supervisor or a processor reading there are no notices. macOS and Windows expose
 no process ownership here, so there only held slots count.
 

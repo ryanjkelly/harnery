@@ -33,9 +33,9 @@ export interface ResourceProcessGroup {
 export interface ResourceMachineSample {
   cpu_available_parallelism?: number;
   /**
-   * Tasks running or waiting to run, per processor, averaged over about twenty
-   * seconds. 1 is a fully used machine with nobody waiting. Null or absent
-   * when this platform or writer could not read it.
+   * Tasks running or waiting to run, per processor: the middle reading of about
+   * twenty seconds. 1 is a fully used machine with nobody waiting. Null or
+   * absent when this platform or writer could not read it.
    */
   cpu_runnable_per_processor?: number | null;
   cpu_percent: number | null;

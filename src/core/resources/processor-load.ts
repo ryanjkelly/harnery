@@ -1,7 +1,9 @@
 /**
- * The observer's view of processor oversubscription: the shared single reading
- * (`lib/cpu-load.ts`), smoothed over about twenty seconds. One instant says
- * little, because a burst of short commands can fill a run queue for a moment.
+ * The observer's view of processor oversubscription: the middle value of the
+ * shared single readings (`lib/cpu-load.ts`) over the last twenty seconds. One
+ * instant says little, because a burst of short commands can fill a run queue
+ * for a moment. The middle value ignores such moments however high they are,
+ * and it exists only while readings keep arriving.
  */
 
 import {
@@ -11,9 +13,12 @@ import {
 } from "../../lib/cpu-load.ts";
 import type { ProcessorLoad } from "./agent-load.ts";
 
-const SMOOTHING_MS = 20_000;
-/** A reading older than this no longer describes the machine. */
-const EXPIRES_MS = 30_000;
+const WINDOW_MS = 20_000;
+/** Fewer readings than this, or a shorter span, are not yet a view of the machine. */
+const MIN_READINGS = 5;
+const MIN_SPAN_MS = 14_000;
+/** After a longer silence the earlier readings no longer describe the machine. */
+const MAX_GAP_MS = 6_000;
 /** Windows can take seconds to answer. The observer's cycle does not wait for it. */
 const WAIT_MS = 50;
 
@@ -23,25 +28,14 @@ export function createProcessorLoadSampler(
   reader: CpuLoadReader = createCpuLoadReader(),
   waitMs = WAIT_MS,
 ): ProcessorLoadSampler {
-  let average: { value: number; at: number } | null = null;
-  let latest: { reading: CpuLoadReading; at: number } | null = null;
+  let readings: { reading: CpuLoadReading; at: number }[] = [];
   let pending: Promise<void> | null = null;
   return async (nowMs) => {
-    if (!pending && (!latest || nowMs - latest.at >= latest.reading.intervalMs)) {
+    const before = readings.at(-1);
+    if (!pending && (!before || nowMs - before.at >= before.reading.intervalMs)) {
       pending = reader()
         .then((reading) => {
-          if (!reading) return;
-          latest = { reading, at: nowMs };
-          const previous = average && nowMs - average.at <= EXPIRES_MS ? average : null;
-          // A source that is itself an average is not averaged again.
-          const keep =
-            previous && reading.lagMs === 0
-              ? Math.exp(-Math.max(0, nowMs - previous.at) / SMOOTHING_MS)
-              : 0;
-          average = {
-            value: reading.runnablePerCpu * (1 - keep) + (previous?.value ?? 0) * keep,
-            at: nowMs,
-          };
+          if (reading) readings.push({ reading, at: nowMs });
         })
         .catch(() => undefined)
         .finally(() => {
@@ -49,13 +43,41 @@ export function createProcessorLoadSampler(
         });
     }
     if (pending) await Promise.race([pending, delay(waitMs)]);
-    if (!average || !latest || nowMs - average.at > EXPIRES_MS) return null;
+    readings = unbroken(readings, nowMs);
+    const latest = readings.at(-1);
+    if (!latest) return null;
+    // A source that is itself an average needs no second one.
+    const settled =
+      latest.reading.lagMs > 0 ||
+      (readings.length >= MIN_READINGS && latest.at - readings[0]!.at >= MIN_SPAN_MS);
+    if (!settled) return null;
+    const level =
+      latest.reading.lagMs > 0
+        ? latest.reading.runnablePerCpu
+        : median(readings.map((row) => row.reading.runnablePerCpu));
     return {
-      average_per_processor: Math.round(average.value * 100) / 100,
+      runnable_per_processor: Math.round(level * 100) / 100,
       processors: latest.reading.cpus,
       source: latest.reading.source,
     };
   };
+}
+
+/** The readings of the window that follow one another without a gap up to now. */
+function unbroken<Row extends { at: number }>(rows: readonly Row[], nowMs: number): Row[] {
+  const kept: Row[] = [];
+  let next = nowMs;
+  for (const row of [...rows].reverse()) {
+    if (next - row.at > MAX_GAP_MS || row.at > nowMs || nowMs - row.at > WINDOW_MS) break;
+    kept.unshift(row);
+    next = row.at;
+  }
+  return kept;
+}
+
+/** With an even count the lower of the two, so that half the readings are not enough. */
+function median(values: readonly number[]): number {
+  return [...values].sort((a, b) => a - b)[Math.floor((values.length - 1) / 2)]!;
 }
 
 function delay(ms: number): Promise<void> {

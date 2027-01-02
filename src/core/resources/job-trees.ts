@@ -50,8 +50,8 @@ export interface JobTree {
 export interface JobSession {
   instance_id: string;
   native_session_id?: string;
-  /** The session whose load this one counts toward; itself when top level. */
-  lead_id: string;
+  /** The session whose load this one counts toward; itself when top level. Null if unclear. */
+  lead_id: string | null;
   platform: string;
 }
 
@@ -153,13 +153,10 @@ export function collectJobTrees(input: CollectJobTreesInput): JobTree[] {
     if (known !== undefined) return known;
     if (reads <= 0) return null;
     reads -= 1;
-    const leads = new Set(
-      input.sessionIdsOf(pid).flatMap((id) => {
-        const lead = sessions.lead(id);
-        return lead ? [lead] : [];
-      }),
-    );
-    // Two sessions in one environment means one of them was inherited.
+    // Two sessions in one environment means one of them was inherited, and an
+    // id that two sessions share names neither.
+    const ids = input.sessionIdsOf(pid).filter((id) => sessions.known(id));
+    const leads = new Set(ids.map((id) => sessions.lead(id)));
     const lead = leads.size === 1 ? [...leads][0]! : null;
     proven.set(pid, lead);
     return lead;
@@ -350,23 +347,30 @@ function hottest(members: readonly ResourceProcessSample[]): ResourceProcessSamp
 }
 
 interface SessionIndex {
+  known: (id: string) => boolean;
+  /** The one session an id leads to. Null when it is unknown or could be several. */
   lead: (id: string | null) => string | null;
   dedicatedLead: (id: string | null) => string | null;
 }
 
 function sessionIndex(sessions: readonly JobSession[]): SessionIndex {
-  const byId = new Map<string, JobSession>();
+  const byId = new Map<string, JobSession[]>();
   for (const session of sessions) {
-    byId.set(session.instance_id, session);
-    if (session.native_session_id && !byId.has(session.native_session_id))
-      byId.set(session.native_session_id, session);
+    for (const id of new Set([session.instance_id, session.native_session_id])) {
+      if (id) byId.set(id, [...(byId.get(id) ?? []), session]);
+    }
   }
+  const lead = (id: string | null): string | null => {
+    const leads = new Set((id ? byId.get(id) : undefined)?.map((session) => session.lead_id));
+    return leads.size === 1 ? [...leads][0]! : null;
+  };
   return {
-    lead: (id) => (id ? (byId.get(id)?.lead_id ?? null) : null),
-    dedicatedLead: (id) => {
-      const session = id ? byId.get(id) : undefined;
-      return session && DEDICATED_PROCESS_PLATFORMS.has(session.platform) ? session.lead_id : null;
-    },
+    known: (id) => byId.has(id),
+    lead,
+    dedicatedLead: (id) =>
+      id && byId.get(id)?.every((session) => DEDICATED_PROCESS_PLATFORMS.has(session.platform))
+        ? lead(id)
+        : null,
   };
 }
 

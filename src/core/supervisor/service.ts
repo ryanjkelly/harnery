@@ -492,7 +492,7 @@ export async function runSupervisor(
         });
         previousResource = resource.state;
         resource.snapshot.machine.cpu_runnable_per_processor =
-          processorLoad?.average_per_processor ?? null;
+          processorLoad?.runnable_per_processor ?? null;
         writePrivateJsonAtomic(resourcePaths(coordRoot).snapshot, resource.snapshot);
         const logFeed = await logs.collect(cycleNow);
         writePrivateJsonAtomic(paths.log_feed, logFeed);
@@ -582,7 +582,7 @@ export async function runSupervisor(
               kind: notice.kind,
               agent: session.name ?? "unnamed",
               heavy_jobs: session.heavy_jobs.length,
-              runnable_per_processor: processorLoad?.average_per_processor ?? -1,
+              runnable_per_processor: processorLoad?.runnable_per_processor ?? -1,
             });
           }
         } catch (error) {

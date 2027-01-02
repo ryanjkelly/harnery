@@ -43,6 +43,9 @@ function run(input: {
   sessions?: string[];
   toolEvery?: number;
   restartAt?: number;
+  timeZone?: string;
+  /** Seconds during which the observer does not run at all. */
+  gap?: [from: number, to: number];
 }): { shown: Shown[]; last: AgentLoadRecord } {
   const sessions = input.sessions ?? [...new Set(input.jobs.map((job) => job.owner))];
   let prior: AgentLoadRecord | null = null;
@@ -51,6 +54,7 @@ function run(input: {
   const receipts: LoadReceipt[] = [];
   const shown: Shown[] = [];
   for (let second = 0; second <= input.seconds; second += STEP_MS / 1_000) {
+    if (input.gap && second > input.gap[0] && second < input.gap[1]) continue;
     if (second === input.restartAt) {
       credits = new Map();
       continuous = false;
@@ -77,11 +81,12 @@ function run(input: {
       load:
         level === null
           ? null
-          : { average_per_processor: level, processors: input.processors ?? 16, source: "test" },
+          : { runnable_per_processor: level, processors: input.processors ?? 16, source: "test" },
       trees,
       sessions: new Map(sessions.map((id) => [id, `Name-${id}`])),
       receipts,
       queue_command: "harn admission run",
+      time_zone: input.timeZone ?? "UTC",
       now_ms: now,
     });
     prior = result.record;
@@ -255,7 +260,7 @@ test("slots alone are enough where processes cannot be attributed", () => {
       { owner: "one", name: "media job", from: 0, cpu: null },
       { owner: "two", name: "media job", from: 0, cpu: null },
     ],
-    load: () => 1.8,
+    load: () => 2.2,
     processors: 8,
   });
   expect(shown).toHaveLength(1);
@@ -310,15 +315,85 @@ test("the notice names agents' work and never a session id or a stop order", () 
       { owner: "5f0c2d6e-0000-4000-8000-000000000000", name: "blender", from: 0, cpu: 500 },
       { owner: "5f0c2d6e-0000-4000-8000-000000000000", name: "ffmpeg", from: 0, cpu: 500 },
     ],
-    load: () => 1.9,
+    load: () => 2.1,
   });
   const text = shown[0]!.text;
   expect(text).not.toContain("5f0c2d6e");
   expect(text).toMatch(
     /^Processor load: You have 3 heavy jobs running: blender x2, ffmpeg \(the first since \d{1,2}:\d\d\s[AP]M\)\./,
   );
-  expect(text).toContain("about 1.9 tasks ready to run for each processor");
+  expect(text).toContain("about 2.1 tasks ready to run for each processor");
   expect(text).toContain("another render, video encode, build or test run");
   expect(text).toContain("`harn admission run`");
   expect(text).toContain("Nothing needs to be stopped");
+});
+
+const pair = (to?: number, cpu: number | null = 700): Job[] => [
+  { owner: "one", name: "blender", from: 0, to, cpu },
+  { owner: "one", name: "ffmpeg", from: 0, to, cpu },
+];
+
+test("one high view followed by lower ones or by none never opens an episode", () => {
+  const opening = AGENT_LOAD_POLICY.oversubscribed_per_processor;
+  for (const after of [1.28, opening - 0.01, null]) {
+    const { shown, last } = run({
+      seconds: 5 * MINUTE,
+      jobs: pair(),
+      // The jobs have long counted as heavy when the high view comes.
+      load: (second) => (second < 60 ? 1 : second === 60 ? 3 : after),
+    });
+    expect(shown).toEqual([]);
+    expect(last.sessions[0]?.heavy_jobs).toHaveLength(2);
+  }
+  // A single missing view in the middle starts the count again.
+  const broken = run({
+    seconds: 5 * MINUTE,
+    jobs: pair(),
+    load: (second) => (second % 18 === 0 ? null : 3),
+  });
+  expect(broken.shown).toEqual([]);
+});
+
+test("the lower bar keeps an open episode, but no notice is written below the upper one", () => {
+  const { shown } = run({
+    seconds: 5 * MINUTE,
+    // The second job starts while an episode that others opened is fading.
+    jobs: [pair()[0]!, { ...pair()[1]!, from: 90 }],
+    load: (second) => (second < 90 ? 3 : 1.5),
+  });
+  expect(shown).toEqual([]);
+});
+
+test("a gap in observation is not calm, and running work is not finished work", () => {
+  for (const cpu of [800, null]) {
+    const { shown } = run({
+      seconds: 20 * MINUTE,
+      jobs: [
+        ...pair(3 * MINUTE, cpu),
+        // Started while nobody observed.
+        ...pair(undefined, cpu).map((job) => ({ ...job, from: 5 * MINUTE })),
+      ],
+      load: (second) => (second < 3 * MINUTE ? 2.4 : 1),
+      gap: [3 * MINUTE + 20, 6 * MINUTE + 30],
+    });
+    expect(shown.map((row) => row.kind)).toEqual(["notice"]);
+  }
+});
+
+test("the all-clear after a gap waits for three observed minutes of calm", () => {
+  const { shown } = run({
+    seconds: 20 * MINUTE,
+    jobs: pair(3 * MINUTE),
+    load: (second) => (second < 3 * MINUTE ? 2.4 : 0.5),
+    gap: [3 * MINUTE + 20, 6 * MINUTE + 30],
+  });
+  expect(shown.map((row) => row.kind)).toEqual(["notice", "all-clear"]);
+  expect(shown[1]!.at).toBeGreaterThanOrEqual(9 * MINUTE + 30);
+});
+
+test("clock times use the project's time zone", () => {
+  const text = (timeZone: string) =>
+    run({ seconds: 3 * MINUTE, jobs: pair(), load: () => 3, timeZone }).shown[0]!.text;
+  expect(text("America/Chicago")).toMatch(/the first since 6:00\sAM/);
+  expect(text("Asia/Tokyo")).toMatch(/the first since 9:00\sPM/);
 });
