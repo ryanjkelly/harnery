@@ -1080,6 +1080,9 @@ describe("readAdmissionConfig", () => {
             "defer_on_pressure": { "psi_full_avg10": 40, "max_wait_seconds": 300 }
           },
           "media": { "capacity": 0, "timeout_minutes": 1.5, "defer_on_pressure": { "psi_full_avg10": 40 } },
+          "busy": { "defer_on_cpu": { "runnable_per_cpu": 1.75, "max_wait_seconds": 300, "settle_seconds": 0, "release_per_cpu": 9 } },
+          "merely-full": { "defer_on_cpu": { "runnable_per_cpu": 1, "max_wait_seconds": 300 } },
+          "unbounded": { "defer_on_cpu": { "runnable_per_cpu": 1.75 } },
           "bad": "nope"
         },
         "guard": { "resource": "build" }
@@ -1094,6 +1097,11 @@ describe("readAdmissionConfig", () => {
             defer_on_pressure: { psi_full_avg10: 40, max_wait_seconds: 300 },
           },
           media: {},
+          busy: {
+            defer_on_cpu: { runnable_per_cpu: 1.75, max_wait_seconds: 300, settle_seconds: 0 },
+          },
+          "merely-full": {},
+          unbounded: {},
         },
         guard: { resource: "build" },
       });

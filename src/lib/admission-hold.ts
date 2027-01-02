@@ -1,0 +1,240 @@
+/**
+ * The load check a job makes at the front of its queue. A free slot says the
+ * resource has room; it says nothing about the rest of the machine. When the
+ * project sets a limit, the job at the front also looks at memory pressure and
+ * at how many tasks want each processor, and waits a bounded time while either
+ * is over its limit.
+ *
+ * It is built to start work, not to stop it:
+ * - A calm first reading starts the job at once, with no sampling delay.
+ * - A high first reading is checked again over a few seconds, because one
+ *   sample can land on a spike.
+ * - After the configured maximum the job starts anyway.
+ * - A reading that is not available never holds anything.
+ *
+ * Toolkit tier: this module must not import src/core (layering check).
+ */
+
+import { readFileSync } from "node:fs";
+import { type CpuLoadReader, createCpuLoadReader } from "./cpu-load.ts";
+
+export interface MemoryHoldConfig {
+  /** Hold while Linux `full avg10` memory pressure is above this. */
+  psi_full_avg10: number;
+  max_wait_seconds: number;
+}
+
+export interface CpuHoldConfig {
+  /** Hold at or above this many runnable tasks per processor. Above 1. */
+  runnable_per_cpu: number;
+  /** Start anyway after this long. */
+  max_wait_seconds: number;
+  /** Once held, start at or below this. Default: two thirds of the way from 1 to the limit. */
+  release_per_cpu?: number;
+  /** How long readings stay high before it counts as a hold, and how long a window decides the release. */
+  sustained_seconds?: number;
+  /** How long a started job counts as load that readings may not show yet. */
+  settle_seconds?: number;
+}
+
+export interface AdmissionHoldSettings {
+  memory?: MemoryHoldConfig;
+  cpu?: CpuHoldConfig;
+}
+
+const DEFAULT_SUSTAINED_SECONDS = 10;
+const DEFAULT_SETTLE_SECONDS = 10;
+
+export type HoldReason = "memory" | "cpu";
+
+export interface HoldState {
+  reason: HoldReason;
+  value: number;
+  limit: number;
+  /** Time left before the job starts regardless. */
+  remainingMs: number;
+}
+
+export interface HoldCheck {
+  start: boolean;
+  /** Present once a hold is established; absent while a high reading is being confirmed. */
+  hold?: HoldState;
+  /** The job starts although the machine is still over a limit. */
+  gaveUp?: HoldState;
+  /** When to look again. */
+  pollMs: number;
+}
+
+export interface HoldSeam {
+  memory: () => number | undefined;
+  cpu: CpuLoadReader;
+  now: () => number;
+}
+
+/**
+ * Linux memory pressure: the `full avg10` figure from /proc/pressure/memory,
+ * the share of the last ten seconds in which every runnable task stalled on
+ * memory. Undefined where pressure stall information is unavailable.
+ */
+export function memoryPressureFullAvg10(): number | undefined {
+  try {
+    const line = readFileSync("/proc/pressure/memory", "utf8")
+      .split("\n")
+      .find((candidate) => candidate.startsWith("full"));
+    const match = line ? /avg10=([0-9.]+)/.exec(line) : null;
+    return match?.[1] !== undefined ? Number(match[1]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2
+    ? (sorted[mid] as number)
+    : ((sorted[mid - 1] as number) + (sorted[mid] as number)) / 2;
+}
+
+/** One waiting job's view of the load. Create one per ticket. */
+export class AdmissionHold {
+  /** Time this job could have started but for the load, its own hold or that of the job in front. */
+  blockedMs = 0;
+  /** The part of it spent at the front over each limit, for the history. */
+  readonly heldMs: Record<HoldReason, number> = { memory: 0, cpu: 0 };
+  private readonly seam: HoldSeam;
+  private samples: { at: number; value: number }[] = [];
+  private highSince: number | undefined;
+  private pausedAt: number | undefined;
+  private pausedFor: HoldReason[] = [];
+
+  constructor(
+    private readonly settings: AdmissionHoldSettings,
+    seam: Partial<HoldSeam> = {},
+  ) {
+    this.seam = {
+      memory: memoryPressureFullAvg10,
+      cpu: settings.cpu ? createCpuLoadReader() : async () => undefined,
+      now: () => performance.now(),
+      ...seam,
+    };
+  }
+
+  /** True once every limit's maximum wait is used up; the job no longer checks. */
+  exhausted(): boolean {
+    this.settle(true);
+    const { memory, cpu } = this.settings;
+    return (
+      this.blockedMs >= 1_000 * Math.max(memory?.max_wait_seconds ?? 0, cpu?.max_wait_seconds ?? 0)
+    );
+  }
+
+  /** The job is waiting for a slot: the time that follows is not the load's doing. */
+  notBlocked(): void {
+    this.settle(false);
+  }
+
+  /** A slot is open but the job in front is being held, which delays this one as well. */
+  blockedBehindFront(): void {
+    this.settle(true);
+    this.pausedFor = [];
+  }
+
+  /** Charge the time since the last look, and keep the clock running if still blocked. */
+  private settle(blocked: boolean): void {
+    const now = this.seam.now();
+    if (this.pausedAt !== undefined) {
+      const elapsed = now - this.pausedAt;
+      this.blockedMs += elapsed;
+      for (const reason of this.pausedFor) this.heldMs[reason] += elapsed;
+    }
+    this.pausedAt = blocked ? now : undefined;
+    if (!blocked) this.pausedFor = [];
+  }
+
+  /**
+   * Look at the machine from the front of the queue.
+   * `startedAgesMs` lists how long ago each other job on this machine started.
+   */
+  async check(startedAgesMs: () => number[]): Promise<HoldCheck> {
+    this.settle(true);
+    const over: HoldState[] = [];
+    let confirming = false;
+    let pollMs = 1_000;
+
+    const memory = this.settings.memory;
+    if (memory) {
+      const value = this.seam.memory();
+      if (value !== undefined && value > memory.psi_full_avg10) {
+        over.push({
+          reason: "memory",
+          value,
+          limit: memory.psi_full_avg10,
+          remainingMs: memory.max_wait_seconds * 1_000 - this.blockedMs,
+        });
+      }
+    }
+
+    const cpu = this.settings.cpu;
+    if (cpu) {
+      const reading = await this.seam.cpu();
+      if (reading) {
+        pollMs = reading.intervalMs;
+        const settleMs = Math.max(
+          (cpu.settle_seconds ?? DEFAULT_SETTLE_SECONDS) * 1_000,
+          reading.lagMs,
+        );
+        // A job that started moments ago may not have reached its full size, so
+        // count it as one full machine and let that fade as the reading catches up.
+        let value = reading.runnablePerCpu;
+        for (const age of startedAgesMs()) {
+          if (age >= 0 && age < settleMs) value += 1 - age / settleMs;
+        }
+        const verdict = this.cpuVerdict(cpu, value);
+        if (verdict.over) {
+          over.push({
+            reason: "cpu",
+            value: verdict.value,
+            limit: cpu.runnable_per_cpu,
+            remainingMs: cpu.max_wait_seconds * 1_000 - this.blockedMs,
+          });
+          confirming = verdict.confirming;
+        }
+      }
+    }
+
+    const holding = over.filter((state) => state.remainingMs > 0);
+    this.pausedFor = holding.map((state) => state.reason);
+    if (holding.length === 0) {
+      this.settle(false);
+      return { start: true, pollMs, ...(over[0] ? { gaveUp: over[0] } : {}) };
+    }
+    const shown = holding.find((state) => state.reason === "memory" || !confirming);
+    return {
+      start: false,
+      pollMs: Math.min(pollMs, ...holding.map((state) => Math.max(10, state.remainingMs))),
+      ...(shown ? { hold: shown } : {}),
+    };
+  }
+
+  private cpuVerdict(
+    cpu: CpuHoldConfig,
+    value: number,
+  ): { over: boolean; confirming: boolean; value: number } {
+    const now = this.seam.now();
+    const sustainedMs = (cpu.sustained_seconds ?? DEFAULT_SUSTAINED_SECONDS) * 1_000;
+    if (this.highSince === undefined) {
+      if (value < cpu.runnable_per_cpu) return { over: false, confirming: false, value };
+      this.highSince = now;
+      this.samples = [];
+    }
+    this.samples.push({ at: now, value });
+    this.samples = this.samples.filter((sample) => now - sample.at <= sustainedMs);
+    const typical = median(this.samples.map((sample) => sample.value));
+    const confirming = now - this.highSince < sustainedMs;
+    const release = cpu.release_per_cpu ?? 1 + ((cpu.runnable_per_cpu - 1) * 2) / 3;
+    const calm = confirming ? typical < cpu.runnable_per_cpu : typical <= release;
+    if (calm) this.highSince = undefined;
+    return { over: !calm, confirming, value: typical };
+  }
+}

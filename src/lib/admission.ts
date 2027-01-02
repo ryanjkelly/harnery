@@ -14,19 +14,22 @@
 // live holders exceed capacity and its file is not among the capacity
 // lexically-oldest, it renames itself back and rejoins the queue — the
 // transient over-admission race self-corrects. Any participant prunes entries
-// whose PID is dead or whose age exceeds the TTL. Release unlinks the held
-// file; process death leaves a dead-PID file for the next participant to
+// whose process is gone (dead PID, or a PID now used by another process). The
+// TTL covers only entries whose process cannot be verified, so a job that
+// queued for hours still keeps its slot for its whole run. Release unlinks the
+// held file; process death leaves a dead-PID file for the next participant to
 // prune.
+//
+// A caller may also ask for a load check (admission-hold.ts). Only the ticket
+// at the front of the queue makes it, and it keeps its place while it waits.
 //
 // Every ticket that ends (released, timed out, or pruned after its process
 // died) appends one record to the admission history (admission-history.ts).
 //
 // Toolkit tier: this module must not import src/core (layering check).
 
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -39,14 +42,31 @@ import { join } from "node:path";
 import {
   ADMISSION_HISTORY_SCHEMA_VERSION,
   type AdmissionHistoryOutcome,
+  type AdmissionHistoryRecord,
   type AdmissionReleaseResult,
   appendAdmissionHistory,
   resolveAdmissionHistoryDir,
 } from "./admission-history.ts";
+import {
+  AdmissionHold,
+  type AdmissionHoldSettings,
+  type HoldReason,
+  type HoldSeam,
+  type HoldState,
+} from "./admission-hold.ts";
 import { coordEnv } from "./env.ts";
 import { processMayBeAlive } from "./process-alive.ts";
+import { processDefunct, processRun, startToken } from "./process-identity.ts";
+import { replaceFile } from "./replace-file.ts";
 
 export type { AdmissionReleaseResult } from "./admission-history.ts";
+export {
+  type AdmissionHoldSettings,
+  type CpuHoldConfig,
+  type HoldState,
+  type MemoryHoldConfig,
+  memoryPressureFullAvg10,
+} from "./admission-hold.ts";
 
 export interface AdmissionConfig {
   /** Base directory holding one subdirectory per resource. */
@@ -57,7 +77,7 @@ export interface AdmissionConfig {
   capacity: number;
   /** Poll interval while waiting (default 500ms). */
   pollMs?: number;
-  /** Entries older than this are pruned regardless of PID (default 6h). */
+  /** Entries older than this are pruned when their process cannot be verified (default 6h). */
   ttlMs?: number;
   /**
    * Directory for the slot-use history. Omitted: resolved from the queue
@@ -83,28 +103,43 @@ export interface AdmissionEntry {
   /** Display name of that session, when the caller knows it. */
   agent?: string;
   /**
-   * Start time of the queueing process, recorded only where /proc is absent
-   * (macOS). There a dead holder's pid can be reused by an unrelated process,
-   * which would otherwise keep its ticket alive until the TTL.
+   * Start token of the queueing process (process-identity.ts). A dead
+   * process's pid can be reused by an unrelated one, which would otherwise
+   * keep its ticket alive.
    */
   start?: string;
+  /** Set on a waiting ticket at the front of the queue while load holds it back. */
+  hold?: { reason: HoldReason; since: string };
 }
 
 export interface AdmissionWaitInfo {
   /** 1-based position in the ticket queue. */
   position: number;
   holders: AdmissionEntry[];
+  /** Tickets queued in front of this one, oldest first. */
+  ahead: AdmissionEntry[];
+  /** Set while this ticket is at the front and the machine's load holds it back. */
+  hold?: HoldState;
 }
 
 export interface AdmissionAcquireOptions {
   /** Human-readable holder description shown in status listings. */
   label: string;
-  /** Maximum wait before AdmissionTimeoutError (default 20 minutes). */
+  /**
+   * Maximum wait for a slot before AdmissionTimeoutError (default 20 minutes).
+   * Time lost to a load hold is not counted, so a hold never ends in a timeout.
+   */
   timeoutMs?: number;
   /** Progress callback, invoked at most once per poll while waiting. */
   onWait?: (info: AdmissionWaitInfo) => void;
-  /** Time the caller already spent deferring for memory pressure, for the history. */
-  pressureWaitMs?: number;
+  /** Load limits to check at the front of the queue. Omitted: a free slot is enough. */
+  hold?: AdmissionHoldSettings;
+  /** Called when the job starts although the load is still over a limit. */
+  onHoldLimit?: (state: HoldState) => void;
+  /** Leaves the queue and throws AdmissionAbortedError. */
+  signal?: AbortSignal;
+  /** Load readings and clock; tests inject them. */
+  holdSeam?: Partial<HoldSeam>;
   /**
    * The agent session queueing, resolved by the caller (this module has no
    * view of coordination state). Recorded on the ticket so status listings
@@ -140,6 +175,14 @@ export class AdmissionTimeoutError extends Error {
   }
 }
 
+/** The caller's abort signal ended the wait; no slot was taken. */
+export class AdmissionAbortedError extends Error {
+  constructor(resource: string) {
+    super(`stopped waiting for a ${resource} slot`);
+    this.name = "AdmissionAbortedError";
+  }
+}
+
 /** `label (agent-Name, pid N)`, naming the agent when the ticket records one. */
 export function describeAdmissionHolder(holder: AdmissionEntry): string {
   const who = holder.agent ? `agent-${holder.agent}, ` : "";
@@ -152,6 +195,23 @@ const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 /** An unparseable entry younger than this is left alone (it may be mid-write
  * by a non-atomic writer); older, it is torn garbage and gets pruned. */
 const UNPARSEABLE_GRACE_MS = 60 * 1000;
+/** How long to keep trying to hand back a slot taken in a race. */
+const RETURN_WAIT_MS = 2_000;
+
+/** Delete a queue entry. Windows can refuse for a moment while a peer reads it. */
+function removeEntry(path: string): void {
+  const deadline = performance.now() + RETURN_WAIT_MS;
+  while (true) {
+    try {
+      unlinkSync(path);
+      return;
+    } catch (error) {
+      // Anything but a busy file means a peer already pruned it.
+      if (!isBusyFileError(error) || performance.now() >= deadline) return;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+}
 
 function ticketsDir(config: AdmissionConfig): string {
   return join(config.dir, config.resource, "tickets");
@@ -169,7 +229,24 @@ function ensureDirs(config: AdmissionConfig): void {
 function writeEntry(dir: string, name: string, entry: AdmissionEntry): void {
   const tmp = join(dir, `.${name}.${randomUUID().slice(0, 8)}.tmp`);
   writeFileSync(tmp, `${JSON.stringify(entry, null, 2)}\n`);
-  renameSync(tmp, join(dir, name));
+  replaceFile(tmp, join(dir, name));
+}
+
+/** Windows refuses these for a moment while another process has the file open. */
+function isBusyFileError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "EPERM" || code === "EACCES" || code === "EBUSY";
+}
+
+/** Move a ticket between directories. False when it is busy or gone; the caller looks again. */
+function moveEntry(from: string, to: string): boolean {
+  try {
+    renameSync(from, to);
+    return true;
+  } catch (error) {
+    if (isBusyFileError(error) || (error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 interface LiveEntry {
@@ -215,6 +292,7 @@ function listLive(
             ...(typeof record.start === "string" ? { start: record.start } : {}),
             ...(typeof record.instance_id === "string" ? { instance_id: record.instance_id } : {}),
             ...(typeof record.agent === "string" ? { agent: record.agent } : {}),
+            ...readHold(record.hold),
             ...(Array.isArray(record.waited_behind)
               ? {
                   waited_behind: record.waited_behind.filter(
@@ -225,8 +303,10 @@ function listLive(
           };
         }
       }
-    } catch {
-      // fall through: unparseable
+    } catch (error) {
+      // Only content that cannot be parsed is garbage. A file that cannot be
+      // read right now is being moved or replaced by its owner.
+      if (!(error instanceof SyntaxError)) continue;
     }
     if (!entry) {
       // Torn or foreign file: prune once it is clearly not mid-write. The
@@ -243,8 +323,9 @@ function listLive(
       continue;
     }
     const age = now - Date.parse(entry.created_at);
-    const dead = !processMayBeAlive(entry.pid) || holderPidReused(entry);
-    if (dead || Number.isNaN(age) || age > ttlMs) {
+    const run = processMayBeAlive(entry.pid) ? processRun(entry.pid, entry.start) : "different";
+    const dead = run === "different" || processDefunct(entry.pid);
+    if (dead || (run !== "same" && (Number.isNaN(age) || age > ttlMs))) {
       let pruned = false;
       try {
         unlinkSync(path);
@@ -258,6 +339,21 @@ function listLive(
     live.push({ name, entry });
   }
   return live;
+}
+
+/** True only when the live process on the entry's pid is provably another one. */
+export function holderPidReused(
+  entry: Pick<AdmissionEntry, "pid"> & Partial<AdmissionEntry>,
+): boolean {
+  return processRun(entry.pid, entry.start) === "different";
+}
+
+function readHold(value: unknown): Pick<AdmissionEntry, "hold"> {
+  if (!value || typeof value !== "object") return {};
+  const { reason, since } = value as Record<string, unknown>;
+  return (reason === "memory" || reason === "cpu") && typeof since === "string"
+    ? { hold: { reason, since } }
+    : {};
 }
 
 function historyDirFor(config: Pick<AdmissionConfig, "dir" | "historyDir">): string | null {
@@ -296,8 +392,28 @@ function recordPruned(
   });
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+/** Wait, returning early when the signal aborts. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolvePromise) => {
+    if (signal?.aborted) return resolvePromise();
+    const done = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolvePromise();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+  });
+}
+
+/** How long ago every job holding a slot on this machine started, in milliseconds. */
+function startedAges(dir: string, ttlMs: number): number[] {
+  const now = Date.now();
+  return listAdmissionResources(dir).flatMap((resource) =>
+    listLive(join(dir, resource, "held"), ttlMs)
+      .map(({ entry }) => now - Date.parse(entry.acquired_at ?? entry.created_at))
+      .filter((age) => !Number.isNaN(age)),
+  );
 }
 
 /**
@@ -331,17 +447,48 @@ export async function acquireAdmission(
     ...(options.owner ? { instance_id: options.owner.instance_id } : {}),
     ...(options.owner?.agent ? { agent: options.owner.agent } : {}),
   };
-  const start = holderStartToken(process.pid);
+  const start = startToken(process.pid);
   if (start) myEntry.start = start;
   let waitedBehind: string[] | undefined;
-  const pressureWait = options.pressureWaitMs ? { pressure_wait_ms: options.pressureWaitMs } : {};
+  const settings = options.hold;
+  const gate =
+    settings?.memory || settings?.cpu ? new AdmissionHold(settings, options.holdSeam) : undefined;
+  const heldBack = (): Partial<AdmissionHistoryRecord> => ({
+    ...(gate && gate.heldMs.memory >= 1
+      ? { pressure_wait_ms: Math.round(gate.heldMs.memory) }
+      : {}),
+    ...(gate && gate.heldMs.cpu >= 1 ? { cpu_wait_ms: Math.round(gate.heldMs.cpu) } : {}),
+  });
   const myName = `${String(Date.now()).padStart(13, "0")}-${process.pid}-${randomUUID().slice(0, 8)}.json`;
   writeEntry(tickets, myName, myEntry);
 
   const startedWaiting = Date.now();
-  const deadline = startedWaiting + timeoutMs;
+  // Not Date.now(): a host that resets its clock mid-wait would end it early.
+  const waitClock = performance.now();
+  /** Record a ticket that left the queue without a slot. */
+  const recordUnadmitted = (outcome: "timeout" | "cancelled"): void => {
+    const endedAt = new Date();
+    appendAdmissionHistory(historyDir, {
+      v: ADMISSION_HISTORY_SCHEMA_VERSION,
+      resource: config.resource,
+      label: myEntry.label,
+      pid: myEntry.pid,
+      ...(myEntry.cwd ? { cwd: myEntry.cwd } : {}),
+      capacity: config.capacity,
+      outcome,
+      enqueued_at: myEntry.created_at,
+      ended_at: endedAt.toISOString(),
+      wait_ms: endedAt.getTime() - startedWaiting,
+      ...(waitedBehind?.length ? { waited_behind: waitedBehind } : {}),
+      ...heldBack(),
+    });
+  };
   try {
     while (true) {
+      if (options.signal?.aborted) {
+        recordUnadmitted("cancelled");
+        throw new AdmissionAbortedError(config.resource);
+      }
       const liveHeld = listLive(held, ttlMs, onPrune);
       const liveTickets = listLive(tickets, ttlMs, onPrune);
       const myIndex = liveTickets.findIndex((ticket) => ticket.name === myName);
@@ -349,12 +496,35 @@ export async function acquireAdmission(
         // Pruned by a peer (should not happen while we are alive) or lost to
         // a race; re-enqueue at the back rather than failing the caller.
         writeEntry(tickets, myName, myEntry);
-        await sleep(pollMs);
+        await sleep(pollMs, options.signal);
         continue;
       }
       const free = config.capacity - liveHeld.length;
-      if (free > 0 && myIndex < free) {
-        renameSync(join(tickets, myName), join(held, myName));
+      let admit = free > 0 && myIndex < free;
+      let hold: HoldState | undefined;
+      let nextLookMs = pollMs;
+      if (gate) {
+        if (free <= 0) {
+          gate.notBlocked();
+        } else if (myIndex === 0) {
+          // One job at a time leaves the front, so the next one's reading can
+          // take this one into account.
+          const check = await gate.check(() => startedAges(config.dir, ttlMs));
+          if (options.signal?.aborted) continue;
+          admit = check.start;
+          hold = check.hold;
+          if (!check.start) nextLookMs = Math.min(check.pollMs, config.pollMs ?? check.pollMs);
+          if (check.gaveUp) options.onHoldLimit?.(check.gaveUp);
+        } else if (!gate.exhausted()) {
+          gate.blockedBehindFront();
+          admit = false;
+        }
+      }
+      if (admit) {
+        if (!moveEntry(join(tickets, myName), join(held, myName))) {
+          await sleep(pollMs, options.signal);
+          continue;
+        }
         // Verify: the rename can transiently over-admit when a slot freed
         // between two waiters' listings. Lexical order (= enqueue order)
         // decides who stays; the loser rejoins the queue with its original
@@ -365,12 +535,17 @@ export async function acquireAdmission(
             heldNow.slice(0, config.capacity).map((holderEntry) => holderEntry.name),
           );
           if (!keepers.has(myName)) {
-            renameSync(join(held, myName), join(tickets, myName));
-            await sleep(pollMs);
+            const back = performance.now() + RETURN_WAIT_MS;
+            while (!moveEntry(join(held, myName), join(tickets, myName))) {
+              if (performance.now() > back) break;
+              await sleep(20);
+            }
+            await sleep(pollMs, options.signal);
             continue;
           }
         }
         const acquiredAt = new Date();
+        delete myEntry.hold;
         writeEntry(held, myName, { ...myEntry, acquired_at: acquiredAt.toISOString() });
         const waitedMs = acquiredAt.getTime() - startedWaiting;
         let released = false;
@@ -380,11 +555,7 @@ export async function acquireAdmission(
           release: (result?: AdmissionReleaseResult) => {
             if (released) return;
             released = true;
-            try {
-              unlinkSync(join(held, myName));
-            } catch {
-              // already pruned
-            }
+            removeEntry(join(held, myName));
             const endedAt = new Date();
             appendAdmissionHistory(historyDir, {
               v: ADMISSION_HISTORY_SCHEMA_VERSION,
@@ -400,56 +571,47 @@ export async function acquireAdmission(
               wait_ms: waitedMs,
               hold_ms: endedAt.getTime() - acquiredAt.getTime(),
               ...(waitedBehind?.length ? { waited_behind: waitedBehind } : {}),
-              ...pressureWait,
+              ...heldBack(),
               ...(result?.exitCode !== undefined ? { exit_code: result.exitCode } : {}),
               ...(result?.signal !== undefined ? { signal: result.signal } : {}),
             });
           },
         };
       }
-      if (waitedBehind === undefined) {
+      const holders = liveHeld.map((holderEntry) => holderEntry.entry);
+      const queued = myIndex > 0 || free <= 0;
+      if ((queued && waitedBehind === undefined) || hold?.reason !== myEntry.hold?.reason) {
         // Persist who this ticket waits behind, so the record survives even
         // if this process dies in the queue and a peer prunes the ticket.
-        waitedBehind = liveHeld.map((holderEntry) => holderEntry.entry.label);
-        myEntry.waited_behind = waitedBehind;
+        if (queued) waitedBehind ??= holders.map((holder) => holder.label);
+        if (waitedBehind) myEntry.waited_behind = waitedBehind;
+        if (hold) myEntry.hold = { reason: hold.reason, since: new Date().toISOString() };
+        else delete myEntry.hold;
         writeEntry(tickets, myName, myEntry);
       }
-      options.onWait?.({
-        position: myIndex + 1,
-        holders: liveHeld.map((holderEntry) => holderEntry.entry),
-      });
-      if (Date.now() >= deadline) {
-        const endedAt = new Date();
-        appendAdmissionHistory(historyDir, {
-          v: ADMISSION_HISTORY_SCHEMA_VERSION,
-          resource: config.resource,
-          label: myEntry.label,
-          pid: myEntry.pid,
-          ...(myEntry.cwd ? { cwd: myEntry.cwd } : {}),
-          capacity: config.capacity,
-          outcome: "timeout",
-          enqueued_at: myEntry.created_at,
-          ended_at: endedAt.toISOString(),
-          wait_ms: endedAt.getTime() - startedWaiting,
-          ...(waitedBehind?.length ? { waited_behind: waitedBehind } : {}),
-          ...pressureWait,
+      // A high reading still being confirmed is not worth a message: it lasts
+      // a few seconds and often ends in a start.
+      if (queued || hold) {
+        options.onWait?.({
+          position: myIndex + 1,
+          holders,
+          ahead: liveTickets.slice(0, myIndex).map((ticket) => ticket.entry),
+          ...(hold ? { hold } : {}),
         });
-        throw new AdmissionTimeoutError(
-          config.resource,
-          timeoutMs,
-          liveHeld.map((holderEntry) => holderEntry.entry),
-        );
       }
-      await sleep(pollMs);
+      if (
+        !(free > 0 && myIndex === 0) &&
+        performance.now() - waitClock >= timeoutMs + (gate?.blockedMs ?? 0)
+      ) {
+        recordUnadmitted("timeout");
+        throw new AdmissionTimeoutError(config.resource, timeoutMs, holders);
+      }
+      await sleep(nextLookMs, options.signal);
     }
   } finally {
     // On any non-admitted exit (timeout, caller abort via throw), leave no
     // ticket behind. A successful acquire has already moved the file out.
-    try {
-      unlinkSync(join(tickets, myName));
-    } catch {
-      // admitted (file moved) or already pruned
-    }
+    removeEntry(join(tickets, myName));
   }
 }
 
@@ -493,63 +655,6 @@ export function admissionBaseDir(): string {
   );
 }
 
-/**
- * Linux memory pressure: the `full avg10` figure from /proc/pressure/memory,
- * the share of the last ten seconds in which every runnable task stalled on
- * memory. Undefined where pressure stall information is unavailable.
- */
-export function memoryPressureFullAvg10(): number | undefined {
-  try {
-    const line = readFileSync("/proc/pressure/memory", "utf8")
-      .split("\n")
-      .find((candidate) => candidate.startsWith("full"));
-    const match = line ? /avg10=([0-9.]+)/.exec(line) : null;
-    return match?.[1] !== undefined ? Number(match[1]) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export interface PressureWaitOptions {
-  /** Defer while `full avg10` is above this value. */
-  threshold: number;
-  /** Give up deferring after this long and let the caller start anyway. */
-  maxWaitMs: number;
-  pollMs?: number;
-  /** Pressure reader; tests inject one. */
-  read?: () => number | undefined;
-  /** Called once when deferral starts and once if it gives up. */
-  onWait?: (event: { pressure: number; waitedMs: number; gaveUp: boolean }) => void;
-}
-
-/**
- * Wait, holding no slot, while the machine is already stalling on memory, so
- * a heavy job does not start into a storm. Never blocks forever: after
- * maxWaitMs it returns and the caller starts anyway. Returns the time waited.
- */
-export async function waitForMemoryPressure(options: PressureWaitOptions): Promise<number> {
-  const read = options.read ?? memoryPressureFullAvg10;
-  const pollMs = options.pollMs ?? 5_000;
-  // Not Date.now(): a host that resets its clock mid-wait would end it early.
-  const started = performance.now();
-  const elapsedMs = () => Math.round(performance.now() - started);
-  let announced = false;
-  while (true) {
-    const pressure = read();
-    if (pressure === undefined || pressure <= options.threshold) return elapsedMs();
-    const waitedMs = elapsedMs();
-    if (waitedMs + pollMs > options.maxWaitMs) {
-      options.onWait?.({ pressure, waitedMs, gaveUp: true });
-      return waitedMs;
-    }
-    if (!announced) {
-      announced = true;
-      options.onWait?.({ pressure, waitedMs, gaveUp: false });
-    }
-    await sleep(pollMs);
-  }
-}
-
 /** Resources present under an admission base directory. */
 export function listAdmissionResources(dir: string): string[] {
   try {
@@ -560,73 +665,4 @@ export function listAdmissionResources(dir: string): string[] {
   } catch {
     return [];
   }
-}
-
-/** Read a process start time; null when it cannot be read. */
-export type AdmissionStartReader = (pid: number) => string | null;
-
-/**
- * Whether ticket holders are identified by start time as well as pid. Only
- * where Linux /proc is absent; Linux keeps the plain pid check.
- */
-export function admissionStartIdentityApplies(): boolean {
-  return process.platform !== "win32" && !existsSync("/proc/self/stat");
-}
-
-/**
- * `ps -o lstart=` with the timezone and locale pinned, so every reader
- * renders the same instant the same way.
- */
-const psStartReader: AdmissionStartReader = (pid) => {
-  try {
-    const out = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
-      encoding: "utf8",
-      timeout: 2_000,
-      windowsHide: true,
-      env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
-    });
-    const value = out.status === 0 ? out.stdout.split("\n")[0]?.trim().replace(/\s+/g, " ") : "";
-    return value ? value : null;
-  } catch {
-    return null;
-  }
-};
-
-/** The start token to record for `pid`, or undefined where none applies. */
-export function holderStartToken(
-  pid: number,
-  applies: boolean = admissionStartIdentityApplies(),
-  read: AdmissionStartReader = psStartReader,
-): string | undefined {
-  return applies ? (read(pid) ?? undefined) : undefined;
-}
-
-/** Live holders already confirmed, so a waiter does not spawn ps on every poll. */
-const confirmedHolders = new Map<string, number>();
-const CONFIRM_TTL_MS = 30_000;
-
-/**
- * True only when the entry recorded a start time and the live process now
- * on that pid started at a different time: the holder died and its pid was
- * reused. An unreadable start time counts as the same process.
- */
-export function holderPidReused(
-  entry: Pick<AdmissionEntry, "pid" | "start">,
-  applies: boolean = admissionStartIdentityApplies(),
-  read: AdmissionStartReader = psStartReader,
-  now: number = Date.now(),
-): boolean {
-  if (!applies || !entry.start) return false;
-  const key = `${entry.pid}:${entry.start}`;
-  const confirmed = confirmedHolders.get(key);
-  if (confirmed !== undefined && now - confirmed < CONFIRM_TTL_MS) return false;
-  const current = read(entry.pid);
-  if (current === null) return false;
-  if (current !== entry.start) {
-    confirmedHolders.delete(key);
-    return true;
-  }
-  if (confirmedHolders.size > 1_000) confirmedHolders.clear();
-  confirmedHolders.set(key, now);
-  return false;
 }

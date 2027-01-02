@@ -1,23 +1,15 @@
 // `admission`: inspect the machine-wide admission queues, or run an arbitrary
 // command while holding a slot on a named resource. The queue mechanics live
-// in src/lib/admission.ts and the durable job record in src/lib/durable-job.ts;
-// this command owns flag parsing, human/JSON rendering, and exit-code
-// propagation for the wrapped child process.
-//
-// `run --detach` splits the work in two: the client mints a job record and
-// launches a detached supervisor, then returns. The supervisor holds the
-// admission slot, runs the command, and writes the terminal record. Losing the
-// client after that point interrupts nothing.
+// in src/lib/admission.ts; this command owns flag parsing, human/JSON
+// rendering, and exit-code propagation for the wrapped child process. Jobs
+// that outlive their client (`--durable`, `--detach`) are in admission-jobs.ts.
 
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { closeSync, openSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type Command, Option } from "commander";
 import type { EmitContext } from "../commander.ts";
-import { type AgentIdentity, resolveAgentIdentity } from "../core/agents/git-activity.ts";
-import { readAdmissionConfig, resolveBinName } from "../core/config.ts";
-import { findCoordRoot } from "../core/hooks/resolve/coord-root.ts";
+import { readAdmissionConfig, resolveBinName, resolveTimeZone } from "../core/config.ts";
 import {
   type AdmissionEntry,
   type AdmissionStatus,
@@ -27,7 +19,6 @@ import {
   admissionStatus,
   describeAdmissionHolder,
   listAdmissionResources,
-  waitForMemoryPressure,
 } from "../lib/admission.ts";
 import {
   type AdmissionHistoryGroup,
@@ -37,24 +28,31 @@ import {
   resolveAdmissionHistoryDir,
   summarizeAdmissionHistory,
 } from "../lib/admission-history.ts";
+import { describeHoldLimit, WaitAnnouncer } from "../lib/admission-wait-message.ts";
 import {
   classifyJob,
-  createJobDir,
-  DURABLE_JOB_HEARTBEAT_MS,
   DURABLE_JOB_LOG_FILENAME,
-  DURABLE_JOB_SCHEMA_VERSION,
-  type DurableJobDocument,
+  DURABLE_JOB_STDOUT_FILENAME,
   type DurableJobReport,
-  type DurableJobStatus,
   formatJobAge,
   jobExitCode,
   listJobs,
-  readJobDocument,
-  writeJobDocument,
-  writeJobStatus,
 } from "../lib/durable-job.ts";
 import { parseDurationMs } from "../lib/duration.ts";
 import { coordEnv } from "../lib/env.ts";
+import {
+  announceJob,
+  callerIdentity,
+  cancelJob,
+  describeError,
+  followJob,
+  HELD_ENV,
+  heldResources,
+  jobsBaseDir,
+  launchJob,
+  setExit,
+  superviseJob,
+} from "./admission-jobs.ts";
 
 interface AdmissionStatusOpts {
   resource?: string;
@@ -68,6 +66,7 @@ interface AdmissionRunOpts {
   label?: string;
   projectRoot?: string;
   detach?: boolean;
+  durable?: boolean;
   json?: boolean;
 }
 
@@ -99,28 +98,9 @@ const LABEL_MAX_CHARS = 80;
 const WAIT_POLL_MS = 2_000;
 const DEFAULT_WAIT_TIMEOUT_MINUTES = 120;
 const DEFAULT_JOBS_LIMIT = 20;
-
-/**
- * Root for durable detached job records. A sibling of the admission queue root
- * rather than a child of it, so job directories are never mistaken for
- * admission resources by anything listing that directory.
- */
-export function jobsBaseDir(): string {
-  return coordEnv("JOBS_DIR") ?? `${admissionBaseDir()}-jobs`;
-}
-
-/**
- * Resources this process tree already holds, set on every child that
- * `admission run` starts. A nested run on one of them runs directly.
- */
-const HELD_ENV = "HARNERY_ADMISSION_HELD";
-
-function heldResources(): string[] {
-  return (coordEnv("ADMISSION_HELD") ?? "")
-    .split(",")
-    .map((name) => name.trim())
-    .filter(Boolean);
-}
+const DEFAULT_WAIT_MINUTES = 60;
+/** A durable job costs nobody anything while it queues, so it can wait half a day. */
+const DURABLE_WAIT_MINUTES = 720;
 
 /** Run a command with inherited stdio and report how it ended. Never throws. */
 async function runChild(
@@ -224,29 +204,19 @@ function logResourceStatus(emit: EmitContext, status: AdmissionStatus): void {
     "info",
   );
   for (const holder of status.holders) emit.log(`  holding: ${describeEntry(holder)}`, "info");
-  for (const waiter of status.waiters) emit.log(`  waiting: ${describeEntry(waiter)}`, "info");
-}
-
-/** The agent session running this command, when coordination can tell. */
-function callerIdentity(): AgentIdentity | undefined {
-  try {
-    const root = findCoordRoot();
-    return (root ? resolveAgentIdentity(root) : null) ?? undefined;
-  } catch {
-    return undefined;
+  for (const waiter of status.waiters) {
+    const held =
+      waiter.hold?.reason === "cpu"
+        ? ", next in line, held back by processor load"
+        : waiter.hold
+          ? ", next in line, held back by memory pressure"
+          : "";
+    emit.log(`  waiting: ${describeEntry(waiter)}${held}`, "info");
   }
-}
-
-function describeError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
-}
-
-function nowIso(): string {
-  return new Date().toISOString();
 }
 
 /** One-line job summary shared by `jobs`, `wait`, and `status`. */
@@ -278,8 +248,8 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
     .command("admission")
     .description(
       "Machine-wide admission control for heavy jobs: inspect the per-resource " +
-        "slot queues, run a command while holding a slot, or launch it as a " +
-        "durable detached job that survives losing its client.",
+        "slot queues, run a command while holding a slot, or run it as a " +
+        "durable job that survives losing its client.",
     )
     .enablePositionalOptions();
 
@@ -344,13 +314,17 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
       "Acquire one slot on an admission resource, run <command...> with inherited " +
         "stdio (no shell — the first token is the executable), then release the " +
         "slot and propagate the child's exit code. Everything after -- reaches " +
-        "the child untouched. With --detach the command instead becomes a durable " +
-        "job supervised by a detached process.",
+        "the child untouched. With --durable or --detach the command instead becomes " +
+        "a job that carries on when this client is stopped.",
     )
     .passThroughOptions()
     .requiredOption("--resource <name>", 'Admission resource to queue on, e.g. "browser-qa".')
     .option("--capacity <n>", "Concurrent holders this machine should allow (1-32; default 1).")
-    .option("--timeout <minutes>", "Maximum admission wait before giving up (1-1440; default 60).")
+    .option(
+      "--timeout <minutes>",
+      "Maximum admission wait before giving up (1-1440; default 60, or 720 with " +
+        "--durable). Never limits the command itself.",
+    )
     .option(
       "--label <text>",
       "Holder description shown in status listings (default: the command itself).",
@@ -359,6 +333,12 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
       "--project-root <dir>",
       "Read admission settings from this project's .harnery/config.jsonc instead of " +
         "the nearest one (for callers inside a nested checkout).",
+    )
+    .option(
+      "--durable",
+      "Stay attached to a job that does not depend on this client: its output and " +
+        "exit code arrive here, but a shell time limit or a closed terminal stops " +
+        "only the client. Reconnect with admission attach <job-dir>. Ctrl-C cancels.",
     )
     .option(
       "--detach",
@@ -373,6 +353,9 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
       "after",
       "\nExit codes (foreground): the child's exit code · 4 admission timeout · " +
         "1 usage error, spawn failure, or child killed by a signal." +
+        "\nExit codes (--durable): the child's exit code · 128+N killed by signal N · " +
+        "130 cancelled · 4 admission timeout · 6 the job's supervisor died · " +
+        "1 usage error or launch failure." +
         "\nExit codes (--detach): 0 once the job is launched · 1 usage error or " +
         "launch failure. The job's own outcome comes from admission wait.",
     )
@@ -387,9 +370,18 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
         process.exitCode = 1;
         return;
       }
+      if (opts.durable && opts.detach) {
+        emit.error({
+          code: "admission_usage",
+          message: "--durable stays attached and --detach does not; pass only one of them",
+        });
+        setExit(emit, 1);
+        return;
+      }
       const timeoutMinutes = parseBoundedInt(
         opts.timeout,
-        resourceConfig?.timeout_minutes ?? 60,
+        resourceConfig?.timeout_minutes ??
+          (opts.durable ? DURABLE_WAIT_MINUTES : DEFAULT_WAIT_MINUTES),
         1,
         1440,
       );
@@ -419,40 +411,48 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
         return;
       }
 
-      if (opts.detach) {
-        launchDetachedJob(emit, {
-          commandArgs,
+      if (opts.detach || opts.durable) {
+        const launched = await launchJob(emit, {
+          argv: commandArgs,
           resource: opts.resource,
           capacity,
           label,
           timeoutMinutes,
-          json: opts.json === true,
           ...(resourceConfig?.defer_on_pressure
-            ? { deferOnPressure: resourceConfig.defer_on_pressure }
+            ? { defer_on_pressure: resourceConfig.defer_on_pressure }
             : {}),
+          ...(resourceConfig?.defer_on_cpu ? { defer_on_cpu: resourceConfig.defer_on_cpu } : {}),
+          ...(opts.durable ? { output: "split" as const } : {}),
         });
+        if (!launched) return;
+        const { jobId, jobDir, pid } = launched;
+        if (opts.durable) {
+          announceJob(jobDir);
+          setExit(emit, await followJob(jobDir, { ownsJob: true }));
+          return;
+        }
+        const logPath = join(jobDir, DURABLE_JOB_LOG_FILENAME);
+        emit.log(`detached job ${jobId} (supervisor pid ${pid})`, "info");
+        emit.log(`job dir: ${jobDir}`, "info");
+        emit.log(`log: ${logPath}`, "info");
+        emit.log(`reconnect: ${resolveBinName()} admission wait ${jobDir}`, "info");
+        if (opts.json) {
+          emit.data({
+            detached: true,
+            job_id: jobId,
+            pid,
+            job_dir: jobDir,
+            log: logPath,
+            resource: opts.resource,
+          });
+        }
         return;
-      }
-
-      let pressureWaitMs = 0;
-      const pressure = resourceConfig?.defer_on_pressure;
-      if (pressure) {
-        pressureWaitMs = await waitForMemoryPressure({
-          threshold: pressure.psi_full_avg10,
-          maxWaitMs: pressure.max_wait_seconds * 1000,
-          onWait: (event) =>
-            emit.log(
-              event.gaveUp
-                ? `memory pressure still ${event.pressure} after ${formatJobAge(event.waitedMs)}; starting anyway: ${label}`
-                : `memory pressure ${event.pressure} > ${pressure.psi_full_avg10}; waiting before: ${label}`,
-              "info",
-            ),
-        });
       }
 
       const dir = admissionBaseDir();
       const owner = callerIdentity();
-      let lastWaitMessage = "";
+      const say = (message: string): void => emit.log(message, "info");
+      const announcer = new WaitAnnouncer(opts.resource, resolveTimeZone(opts.projectRoot), say);
       let handle: Awaited<ReturnType<typeof acquireAdmission>>;
       try {
         handle = await acquireAdmission(
@@ -461,18 +461,14 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
             label,
             ...(owner ? { owner } : {}),
             timeoutMs: timeoutMinutes * 60_000,
-            ...(pressureWaitMs > 0 ? { pressureWaitMs } : {}),
-            onWait: (info) => {
-              const holders =
-                info.holders.map((holder) => describeAdmissionHolder(holder)).join(", ") || "none";
-              const message =
-                `queued for a ${opts.resource} slot: position ${info.position}, ` +
-                `capacity ${capacity}, holder(s): ${holders}`;
-              if (message !== lastWaitMessage) {
-                lastWaitMessage = message;
-                emit.log(message, "info");
-              }
+            hold: {
+              ...(resourceConfig?.defer_on_pressure
+                ? { memory: resourceConfig.defer_on_pressure }
+                : {}),
+              ...(resourceConfig?.defer_on_cpu ? { cpu: resourceConfig.defer_on_cpu } : {}),
             },
+            onWait: (info) => announcer.update(info),
+            onHoldLimit: (hold) => say(describeHoldLimit(hold)),
           },
         );
       } catch (err: unknown) {
@@ -482,7 +478,7 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
             message: err.message,
             hint: `${resolveBinName()} admission status --resource ${opts.resource} lists current holders`,
           });
-          process.exitCode = 4;
+          setExit(emit, 4);
           return;
         }
         throw err;
@@ -600,6 +596,51 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
       await superviseJob(emit, opts);
     });
 
+  // ------------------------------------------------------------------ attach
+  admission
+    .command("attach <job-dir>")
+    .description(
+      "Reconnect to a job started with --durable: replay its output from the " +
+        "beginning, follow it to the end, and exit as the job does. Ctrl-C leaves " +
+        "the job running.",
+    )
+    .addHelpText(
+      "after",
+      "\nExit codes: the same as admission run --durable · 1 not a durable job record.",
+    )
+    .action(async (jobDir: string) => {
+      const outcome = classifyJob(jobDir);
+      if (!outcome.ok || !existsSync(join(jobDir, DURABLE_JOB_STDOUT_FILENAME))) {
+        emit.error({
+          code: "admission_job_unreadable",
+          message: outcome.ok
+            ? `${jobDir} was not started with --durable; use admission wait`
+            : outcome.error,
+        });
+        setExit(emit, 1);
+        return;
+      }
+      setExit(emit, await followJob(jobDir, { ownsJob: false }));
+    });
+
+  // ------------------------------------------------------------------ cancel
+  admission
+    .command("cancel <job-dir>")
+    .description(
+      "Stop a job you started with --durable or --detach, queued or running, and " +
+        "free its slot. Everything it started is asked to stop, then forced after " +
+        "10 seconds. Another agent's job is refused.",
+    )
+    .option("--force", "Cancel another agent's job, when a person asked for it.")
+    .addHelpText(
+      "after",
+      "\nExit codes: 0 stopped, or already ended · 1 unreadable record or not your " +
+        "job · 5 still stopping after 30 seconds.",
+    )
+    .action(async (jobDir: string, opts: { force?: boolean }) => {
+      setExit(emit, await cancelJob(emit, jobDir, { force: opts.force === true }));
+    });
+
   // -------------------------------------------------------------------- wait
   admission
     .command("wait <job-dir>")
@@ -705,264 +746,4 @@ export function registerAdmissionCommand(program: Command, emit: EmitContext): v
         emit.log(describeJobReport(entry.report, nowMs), entry.report.terminal ? "info" : "warn");
       }
     });
-}
-
-// ---------------------------------------------------------------------------
-// Detach: client half
-// ---------------------------------------------------------------------------
-
-interface LaunchOptions {
-  commandArgs: string[];
-  resource: string;
-  capacity: number;
-  label: string;
-  timeoutMinutes: number;
-  json: boolean;
-  deferOnPressure?: { psi_full_avg10: number; max_wait_seconds: number };
-}
-
-function launchDetachedJob(emit: EmitContext, options: LaunchOptions): void {
-  const cliScript = process.argv[1];
-  if (!cliScript) {
-    emit.error({
-      code: "admission_no_cli_script",
-      message: "cannot resolve the host CLI script path to launch a detached supervisor",
-    });
-    process.exitCode = 1;
-    return;
-  }
-  const jobId = randomUUID();
-  const base = jobsBaseDir();
-  let jobDir: string;
-  let logFd: number;
-  try {
-    jobDir = createJobDir(base, jobId);
-    const document: DurableJobDocument = {
-      schema_version: DURABLE_JOB_SCHEMA_VERSION,
-      job_id: jobId,
-      resource: options.resource,
-      capacity: options.capacity,
-      label: options.label,
-      argv: options.commandArgs,
-      cwd: process.cwd(),
-      created_at: nowIso(),
-      ...(options.deferOnPressure ? { defer_on_pressure: options.deferOnPressure } : {}),
-    };
-    const owner = callerIdentity();
-    if (owner) document.owner = owner;
-    writeJobDocument(jobDir, document);
-    logFd = openSync(join(jobDir, DURABLE_JOB_LOG_FILENAME), "a");
-  } catch (err: unknown) {
-    emit.error({
-      code: "admission_job_setup_failed",
-      message: `cannot create a job record under ${base}: ${describeError(err)}`,
-    });
-    process.exitCode = 1;
-    return;
-  }
-
-  // The supervisor is this same CLI, detached from the terminal with its
-  // output on disk: the client may die at any moment after this point.
-  let child: ReturnType<typeof spawn>;
-  try {
-    child = spawn(
-      process.execPath,
-      [
-        cliScript,
-        "admission",
-        "supervise",
-        "--job-dir",
-        jobDir,
-        "--timeout",
-        String(options.timeoutMinutes),
-      ],
-      { windowsHide: true, detached: true, stdio: ["ignore", logFd, logFd] },
-    );
-    child.unref();
-  } catch (err: unknown) {
-    closeSync(logFd);
-    emit.error({
-      code: "admission_supervisor_spawn_failed",
-      message: `cannot launch the job supervisor: ${describeError(err)}`,
-    });
-    process.exitCode = 1;
-    return;
-  }
-  closeSync(logFd);
-
-  const startedAt = nowIso();
-  const launching: DurableJobStatus = {
-    schema_version: DURABLE_JOB_SCHEMA_VERSION,
-    job_id: jobId,
-    pid: child.pid ?? 0,
-    state: "launching",
-    started_at: startedAt,
-    updated_at: startedAt,
-  };
-  writeJobStatus(jobDir, launching);
-
-  const logPath = join(jobDir, DURABLE_JOB_LOG_FILENAME);
-  const binName = resolveBinName();
-  emit.log(`detached job ${jobId} (supervisor pid ${child.pid ?? "unknown"})`, "info");
-  emit.log(`job dir: ${jobDir}`, "info");
-  emit.log(`log: ${logPath}`, "info");
-  emit.log(`reconnect: ${binName} admission wait ${jobDir}`, "info");
-  if (options.json) {
-    emit.data({
-      detached: true,
-      job_id: jobId,
-      pid: child.pid ?? null,
-      job_dir: jobDir,
-      log: logPath,
-      resource: options.resource,
-    });
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Detach: supervisor half
-// ---------------------------------------------------------------------------
-
-/**
- * Own one job record end to end: queue for the slot, run the command with its
- * output on disk, then write the terminal record. Exported for tests, which
- * drive it in-process against a temporary job directory.
- */
-export async function superviseJob(emit: EmitContext, opts: AdmissionSuperviseOpts): Promise<void> {
-  const jobDir = opts.jobDir;
-  const document = readJobDocument(jobDir);
-  if (!document || document.argv.length === 0) {
-    emit.error({
-      code: "admission_job_document_unreadable",
-      message: `${jobDir} carries no usable job document`,
-    });
-    process.exitCode = 1;
-    return;
-  }
-  const timeoutMinutes = parseBoundedInt(opts.timeout, 60, 1, 1440) ?? 60;
-  const startedAt = nowIso();
-  const status: DurableJobStatus = {
-    schema_version: DURABLE_JOB_SCHEMA_VERSION,
-    job_id: document.job_id,
-    pid: process.pid,
-    state: "queued",
-    started_at: startedAt,
-    updated_at: startedAt,
-    queue: { resource: document.resource, waiting_since: startedAt },
-  };
-  writeJobStatus(jobDir, status);
-
-  const finish = (state: { exitCode: number | null; signal: string | null }): void => {
-    writeJobStatus(jobDir, {
-      schema_version: DURABLE_JOB_SCHEMA_VERSION,
-      job_id: document.job_id,
-      pid: process.pid,
-      state: "completed",
-      started_at: startedAt,
-      updated_at: nowIso(),
-      exit_code: state.exitCode,
-      signal: state.signal,
-    });
-  };
-
-  // Defer before queueing, holding no slot, exactly as a foreground run does.
-  let pressureWaitMs = 0;
-  const pressure = document.defer_on_pressure;
-  if (pressure) {
-    pressureWaitMs = await waitForMemoryPressure({
-      threshold: pressure.psi_full_avg10,
-      maxWaitMs: pressure.max_wait_seconds * 1000,
-      onWait: (event) => {
-        writeJobStatus(jobDir, { ...status, updated_at: nowIso() });
-        emit.log(
-          event.gaveUp
-            ? `memory pressure still ${event.pressure} after ${formatJobAge(event.waitedMs)}; queueing anyway`
-            : `memory pressure ${event.pressure} > ${pressure.psi_full_avg10}; waiting before queueing`,
-          "info",
-        );
-      },
-    });
-  }
-
-  let handle: Awaited<ReturnType<typeof acquireAdmission>>;
-  try {
-    handle = await acquireAdmission(
-      {
-        dir: admissionBaseDir(),
-        resource: document.resource,
-        capacity: document.capacity,
-      },
-      {
-        label: document.label,
-        ...(document.owner ? { owner: document.owner } : {}),
-        timeoutMs: timeoutMinutes * 60_000,
-        ...(pressureWaitMs > 0 ? { pressureWaitMs } : {}),
-        onWait: () => {
-          writeJobStatus(jobDir, { ...status, updated_at: nowIso() });
-        },
-      },
-    );
-  } catch (err: unknown) {
-    if (err instanceof AdmissionTimeoutError) {
-      emit.error({ code: "admission_timeout", message: err.message });
-      finish({ exitCode: 4, signal: null });
-      process.exitCode = 4;
-      return;
-    }
-    finish({ exitCode: 1, signal: null });
-    throw err;
-  }
-
-  const runningAt = nowIso();
-  const running: DurableJobStatus = {
-    schema_version: DURABLE_JOB_SCHEMA_VERSION,
-    job_id: document.job_id,
-    pid: process.pid,
-    state: "running",
-    started_at: startedAt,
-    updated_at: runningAt,
-  };
-  writeJobStatus(jobDir, running);
-  // The heartbeat is what lets a reader tell a wedged supervisor from a busy
-  // one; a dead supervisor stops writing and the record classifies as dead.
-  const heartbeat = setInterval(() => {
-    writeJobStatus(jobDir, { ...running, updated_at: nowIso() });
-  }, DURABLE_JOB_HEARTBEAT_MS);
-  heartbeat.unref?.();
-
-  const [executable, ...childArgs] = document.argv;
-  const result: AdmissionReleaseResult = {};
-  let logFd: number | undefined;
-  try {
-    logFd = openSync(join(jobDir, DURABLE_JOB_LOG_FILENAME), "a");
-    const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-      (resolvePromise, rejectPromise) => {
-        const child = spawn(executable as string, childArgs, {
-          windowsHide: true,
-          stdio: ["ignore", logFd as number, logFd as number],
-          shell: false,
-          env: { ...process.env, [HELD_ENV]: [...heldResources(), document.resource].join(",") },
-          ...(document.cwd ? { cwd: document.cwd } : {}),
-        });
-        child.on("error", rejectPromise);
-        child.on("exit", (code, signal) => resolvePromise({ code, signal }));
-      },
-    );
-    result.exitCode = outcome.code;
-    result.signal = outcome.signal;
-    finish({ exitCode: outcome.code, signal: outcome.signal });
-    process.exitCode = outcome.signal !== null ? 1 : (outcome.code ?? 1);
-  } catch (err: unknown) {
-    emit.error({
-      code: "admission_spawn_error",
-      message: `cannot run ${executable}: ${describeError(err)}`,
-    });
-    finish({ exitCode: 1, signal: null });
-    result.exitCode = 1;
-    process.exitCode = 1;
-  } finally {
-    clearInterval(heartbeat);
-    if (logFd !== undefined) closeSync(logFd);
-    handle.release(result);
-  }
 }

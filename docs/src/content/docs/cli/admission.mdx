@@ -7,6 +7,9 @@ sidebar:
 
 ```
 harn admission run --resource <name> [options] -- <command...>
+harn admission run --durable --resource <name> -- <command...>
+harn admission attach <job-dir>
+harn admission cancel <job-dir>
 harn admission run --detach --resource <name> -- <command...>
 harn admission wait <job-dir> [options]
 harn admission jobs [options]
@@ -32,13 +35,20 @@ The resource name is just a string agreed on by the participants: every wrapper 
 | --- | --- |
 | `--resource <name>` | Required. Admission resource to queue on, e.g. `build`. |
 | `--capacity <n>` | Concurrent holders this machine should allow (1 to 32; default from the project config, else 1). Advisory: the smallest capacity among concurrent waiters effectively governs. |
-| `--timeout <minutes>` | Maximum admission wait before giving up (1 to 1440; default from the project config, else 60). |
+| `--timeout <minutes>` | Maximum admission wait before giving up (1 to 1440; default from the project config, else 60, or 720 with `--durable`). It never limits the command itself. |
 | `--label <text>` | Holder description shown in status listings. Default: the command itself. |
 | `--project-root <dir>` | Read per-resource defaults from this project's `.harnery/config.jsonc` instead of the nearest one, for callers inside a nested checkout. |
+| `--durable` | Stay attached to a job that carries on if this command is stopped. See below. |
 | `--detach` | Run the command as a durable job instead of in the foreground. See below. |
 | `--json` | With `--detach`, print the job envelope as JSON. |
 
 Exit codes: the child's exit code on a completed run; 4 when the admission wait timed out (the command never ran); 1 on a usage error, a spawn failure, or a child killed by a signal.
+
+While it waits, the command says once who it waits for, and again only when that changes:
+
+```
+Waiting for a build slot behind agent-Nova (npm run build, started 10:45 PM). Starts automatically.
+```
 
 ### Per-resource defaults
 
@@ -56,13 +66,72 @@ A project can set each resource's defaults once in `.harnery/config.jsonc`, so e
 }
 ```
 
-Flags still win over the config. `defer_on_pressure` makes the run wait, holding no slot, while Linux memory pressure (`full avg10` from `/proc/pressure/memory`) is above the threshold, so a heavy job does not start on a machine that is already stalling. After `max_wait_seconds` it joins the queue anyway. On systems without pressure stall information it never waits. The time spent waiting is recorded in the history as `pressure_wait_ms`.
+Flags still win over the config.
+
+### Waiting for load to ease
+
+Two optional limits make the job at the front of the queue look at the whole machine before it starts. It keeps its place while it waits, so jobs start one at a time and in order. Neither limit applies unless the project sets it, and a limit that cannot be measured on the current system never holds a job.
+
+`defer_on_pressure` waits while Linux memory pressure (`full avg10` from `/proc/pressure/memory`) is above `psi_full_avg10`.
+
+`defer_on_cpu` waits while the processors are oversubscribed: far more tasks want to run than there are processors. A machine that is only 100% busy is not held back.
+
+```jsonc
+"media": {
+  "defer_on_cpu": { "runnable_per_cpu": 1.75, "max_wait_seconds": 300 }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `runnable_per_cpu` | Required, above 1. Wait at or above this many runnable tasks per processor. 1.0 is a fully used machine with nothing waiting. |
+| `max_wait_seconds` | Required. Start anyway after this long, and say so. |
+| `release_per_cpu` | Once waiting, start at or below this. Default: two thirds of the way from 1 to the limit, so 1.5 for a limit of 1.75. |
+| `sustained_seconds` | How long readings must stay high before the job waits, and the window that decides when it stops waiting. Default 10. |
+| `settle_seconds` | How long a job that has just started, on any resource, counts as load that readings may not show yet. Default 10. |
+
+A calm first reading starts the job at once, with no sampling delay. Time spent behind another waiting job counts toward `max_wait_seconds`, and time lost to load never counts toward `--timeout`. The history records the waits as `pressure_wait_ms` and `cpu_wait_ms`, both part of `wait_ms`.
+
+Keep the maximum short, or leave `defer_on_cpu` out, for a resource whose jobs take seconds. Waiting minutes to start a ten-second check costs more than it saves.
+
+| System | Reading |
+| --- | --- |
+| Linux | Running and waiting tasks (`procs_running` in `/proc/stat`) over the host's processors. Under WSL this covers Linux work only. |
+| Windows | Busy share, plus the processor queue length once the machine is nearly full. |
+| macOS | One-minute load average over the processors, corrected down while processors are idle. It lags by about a minute. |
 
 ### Nested runs and opting out
 
 Every child `admission run` starts carries `HARNERY_ADMISSION_HELD`, a comma-separated list of the resources its process tree holds. A nested `admission run` on one of those resources runs its command directly instead of queueing behind its own parent, which would otherwise deadlock (a build slot held around a commit whose hook also asks for one, for example). `HARNERY_ADMISSION_SKIP=1` runs a command directly on purpose. Neither case queues or records history.
 
-## Durable jobs: run --detach
+## Outliving the client: run --durable
+
+```bash
+harn admission run --durable --resource media -- ./encode-all.sh
+```
+
+An agent's shell command usually has a time limit, and time spent in a queue counts against it. With `--durable` the limit can stop only this client. The job keeps its place in the queue, runs to the end, and keeps its output.
+
+To the caller it looks like running the command directly:
+
+- **Output.** Stdout carries exactly the command's bytes and nothing else, so a caller can parse it. Stderr carries the command's stderr and Harnery's own notes. The order between the two streams is not kept. The command writes to files, not to a terminal, and has no stdin.
+- **Exit code.** The command's own. 128 plus the signal number if a signal killed it, 130 if it was cancelled, 4 if no slot became free in time, 6 if the job's supervisor died, 1 on a usage error or a failed launch.
+- **Ctrl-C.** Cancels the job: the command and everything it started are asked to stop, then forced after ten seconds, and the slot is freed.
+
+The first lines on stderr say how to get back to the job and how to cancel it:
+
+```bash
+harn admission attach <job-dir>   # replay the output from the start, follow it, exit as the job does
+harn admission cancel <job-dir>   # stop it, queued or running
+```
+
+Ctrl-C during `attach` only ends the view. `cancel` refuses a job that another agent started; `--force` overrides that when a person asked for it. It exits 0 once the job has stopped or had already ended, 1 when the record is unreadable or belongs to another agent, and 5 when the job is still stopping after 30 seconds.
+
+The command finds its job directory in `HARNERY_JOB_DIR`. The record keeps the command line and its output, readable only by the user, and never the environment. Records of ended durable jobs are removed after seven days, the next time a job starts.
+
+**What the job survives.** A signal to the client or its process group, a tool that stops every descendant of the client, and a closed terminal, on every system. On Linux it also survives the end of the agent session's control group, where the user's systemd manager is available: the job moves to a scope of its own in the same slice, so limits set on the slice still cover it. `HARNERY_JOB_SCOPE=off` turns that off. Without such a manager, stopping the control group stops the job. On Windows, a host that puts its shells in a job object and forbids leaving it can also still stop the job.
+
+## Detached jobs: run --detach
 
 ```bash
 harn admission run --detach --resource build -- npm run build
@@ -89,7 +158,7 @@ Each job directory holds three files:
 | `status.json` | The mutable state, rewritten atomically: `launching`, `queued`, `running`, or `completed`, plus the supervisor PID, the heartbeat, and the final `exit_code` and `signal`. |
 | `job.log` | The command's merged stdout and stderr. |
 
-A detached job follows the same per-resource config as a foreground run: the client resolves capacity, timeout, and `defer_on_pressure` when it launches the job and stores them in the job record, so the supervisor waits out memory pressure before it queues and its command sees `HARNERY_ADMISSION_HELD`.
+A detached job follows the same per-resource config as a foreground run: the client resolves capacity, timeout, and both load limits when it launches the job and stores them in the job record. Its command sees `HARNERY_ADMISSION_HELD`.
 
 Job records live beside the queue state, under `/tmp/harnery-admission-jobs` by default, or the directory named by `HARNERY_JOBS_DIR`.
 
@@ -141,7 +210,7 @@ Lists each resource present in the admission state directory with its current sl
 | `--limit <n>` | With `--list`, how many records to show (1–500, default 20). |
 | `--json` | Emit `{ history_dir, since, groups, records }`. |
 
-The summary groups records by resource and label, most total queue wait first, so the work that spends longest waiting leads. Each record carries `outcome` (`released`, `timeout`, `abandoned`, or `expired`), `enqueued_at`, `acquired_at`, `ended_at`, `wait_ms`, `hold_ms`, `waited_behind`, the queueing process's `cwd`, and, for `admission run`, the command's `exit_code` or `signal`. For an entry a peer pruned after its process died, `ended_at` is the prune time, so its wait or hold is an upper bound.
+The summary groups records by resource and label, most total queue wait first, so the work that spends longest waiting leads. Each record carries `outcome` (`released`, `timeout`, `cancelled`, `abandoned`, or `expired`), `enqueued_at`, `acquired_at`, `ended_at`, `wait_ms`, `hold_ms`, `waited_behind`, the queueing process's `cwd`, and, for `admission run`, the command's `exit_code` or `signal`. For an entry a peer pruned after its process died, `ended_at` is the prune time, so its wait or hold is an upper bound.
 
 Records live in `$XDG_STATE_HOME/harnery/admission-history/<resource>.jsonl` (default `~/.local/state/harnery/admission-history/`), outside the temp directory, so they survive the reboot that correctly clears the queues. A file past 8 MiB rotates to `<resource>.1.jsonl`, and one rotated file is kept. A queue root not named `harnery-admission`, such as an isolated test queue, records beside itself as `<root>-history` instead. `HARNERY_ADMISSION_HISTORY_DIR` moves the history and `HARNERY_ADMISSION_HISTORY=off` stops recording. Embedding hosts get the same records through `acquireAdmission`; pass a result to `release({ exitCode })` to record the outcome, or `historyDir: null` to opt one queue out.
 
@@ -159,7 +228,7 @@ Classification is fail-closed, the same rule [`harn qa-status`](/cli/qa-status/)
 - **`completed`**: terminal. `exit_code` and `signal` are final.
 - **`dead`**: derived, never written. The state is non-terminal, the supervisor PID is gone, and no terminal record was written. Something killed the supervisor.
 
-**Never relaunch a job because a client lost sight of it.** A disconnect says nothing about the job, and the whole point of the record is that it outlives the connection. Ask `admission wait` or `admission jobs` first: relaunch only after one of them reports `dead`, and read `job.log` before you do, because the wrapped command may have finished its side effects before the supervisor died. Note that killing a supervisor does not kill the command it launched, so a `dead` record can coexist with a command still running.
+**Never relaunch a job because a client lost sight of it.** A disconnect says nothing about the job, and the whole point of the record is that it outlives the connection. Ask `admission wait` or `admission jobs` first: relaunch only after one of them reports `dead`, and read `job.log` before you do, because the wrapped command may have finished its side effects before the supervisor died. Note that killing a supervisor does not kill the command it launched, so a `dead` record can coexist with a command still running; `admission cancel` stops that command.
 
 ## The protocol
 
@@ -167,7 +236,7 @@ The queue is plain files on one machine, designed so that no crash can wedge it:
 
 - **FIFO tickets.** Joining the queue writes a ticket file whose name starts with a millisecond timestamp; lexical filename order is enqueue order. Admission is an atomic rename from the `tickets/` directory to `held/`.
 - **Self-correcting races.** When two waiters admit themselves against the same freed slot, whoever sorts later re-lists the held directory, sees the over-admission, renames itself back, and rejoins the queue with its original position (the filename keeps its enqueue timestamp).
-- **Dead-PID and TTL pruning.** Every participant prunes entries whose PID is no longer alive or whose age exceeds the TTL (default 6 hours) whenever it looks at the queue. A crashed holder's slot frees as soon as anyone else looks; no daemon, no manual cleanup.
+- **Pruning dead entries.** Every participant prunes entries whose process is gone whenever it looks at the queue. Entries record when their process started, so a PID that was reused counts as gone, and a job whose process is verified keeps its slot however long it queued and runs. Where the start time cannot be read, entries expire after 6 hours. A crashed holder's slot frees as soon as anyone else looks; no daemon, no manual cleanup.
 - **Advisory, single-machine scope.** Only processes that opt in by wrapping themselves participate, and the state is local files, so the protocol coordinates one machine only. It is a cooperation mechanism, not a lock a hostile process cannot bypass.
 - **State location.** Queue state lives under `/tmp/harnery-admission` on Linux and macOS (the system temp directory on Windows), or the directory named by the `HARNERY_ADMISSION_DIR` environment variable. The default is the literal `/tmp` rather than `$TMPDIR` because agent sandboxes often give each session a private `TMPDIR`, and a queue there would admit every session on its own. Because it sits in the temp directory, it is cleared on reboot, which is correct: stale queue state must not outlive the boot.
 

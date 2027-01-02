@@ -12,7 +12,6 @@ import {
   admissionStatus,
   describeAdmissionHolder,
   listAdmissionResources,
-  waitForMemoryPressure,
 } from "./admission.ts";
 import {
   readAdmissionHistory,
@@ -402,67 +401,5 @@ describe("admissionBaseDir", () => {
       if (prev === undefined) delete process.env.HARNERY_ADMISSION_DIR;
       else process.env.HARNERY_ADMISSION_DIR = prev;
     }
-  });
-});
-
-describe("waitForMemoryPressure", () => {
-  test("returns at once when pressure is low or unavailable", async () => {
-    // A poll would sleep a full minute, so anything under a second proves no
-    // poll ran. Exact 0 failed whenever the clock ticked during the call.
-    const once = { threshold: 40, pollMs: 60_000, maxWaitMs: 120_000 };
-    expect(await waitForMemoryPressure({ ...once, read: () => 3 })).toBeLessThan(1_000);
-    expect(await waitForMemoryPressure({ ...once, read: () => undefined })).toBeLessThan(1_000);
-  });
-
-  test("waits while pressure is high and returns once it drops", async () => {
-    const readings = [90, 90, 10];
-    const events: boolean[] = [];
-    const waited = await waitForMemoryPressure({
-      threshold: 40,
-      maxWaitMs: 5_000,
-      pollMs: 20,
-      read: () => readings.shift(),
-      onWait: (event) => events.push(event.gaveUp),
-    });
-    expect(waited).toBeGreaterThanOrEqual(30);
-    expect(events).toEqual([false]);
-  });
-
-  test("keeps waiting when the system clock jumps forward", async () => {
-    const readings = [90, 90, 10];
-    const events: boolean[] = [];
-    const realNow = Date.now;
-    let jumpMs = 0;
-    Date.now = () => {
-      jumpMs += 60_000;
-      return realNow() + jumpMs;
-    };
-    try {
-      const waited = await waitForMemoryPressure({
-        threshold: 40,
-        maxWaitMs: 30_000,
-        pollMs: 20,
-        read: () => readings.shift(),
-        onWait: (event) => events.push(event.gaveUp),
-      });
-      expect(waited).toBeLessThan(30_000);
-    } finally {
-      Date.now = realNow;
-    }
-    expect(events).toEqual([false]);
-    expect(readings).toEqual([]);
-  });
-
-  test("gives up after maxWaitMs and lets the caller start", async () => {
-    const events: boolean[] = [];
-    const waited = await waitForMemoryPressure({
-      threshold: 40,
-      maxWaitMs: 60,
-      pollMs: 20,
-      read: () => 99,
-      onWait: (event) => events.push(event.gaveUp),
-    });
-    expect(waited).toBeLessThan(1_000);
-    expect(events).toEqual([false, true]);
   });
 });

@@ -31,10 +31,16 @@ const HISTORY_ROTATE_BYTES = 8 * 1024 * 1024;
  * How a ticket ended.
  * - `released`: the holder ran and gave the slot back.
  * - `timeout`: no slot freed before the waiter's deadline.
+ * - `cancelled`: the caller left the queue before a slot freed.
  * - `abandoned`: the process died while waiting or holding; a peer pruned it.
  * - `expired`: the entry outlived the queue TTL and a peer pruned it.
  */
-export type AdmissionHistoryOutcome = "released" | "timeout" | "abandoned" | "expired";
+export type AdmissionHistoryOutcome =
+  | "released"
+  | "timeout"
+  | "cancelled"
+  | "abandoned"
+  | "expired";
 
 export interface AdmissionHistoryRecord {
   v: typeof ADMISSION_HISTORY_SCHEMA_VERSION;
@@ -55,8 +61,10 @@ export interface AdmissionHistoryRecord {
   hold_ms?: number;
   /** Labels of the holders when this ticket first had to wait. */
   waited_behind?: string[];
-  /** Time spent deferring for memory pressure before joining the queue. */
+  /** Part of wait_ms spent at the front of the queue over the memory pressure limit. */
   pressure_wait_ms?: number;
+  /** Part of wait_ms spent at the front of the queue over the processor limit. */
+  cpu_wait_ms?: number;
   exit_code?: number | null;
   signal?: string | null;
 }

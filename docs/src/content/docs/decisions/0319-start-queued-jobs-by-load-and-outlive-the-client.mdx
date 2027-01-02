@@ -1,0 +1,93 @@
+---
+title: "ADR 0319: Start queued jobs by load, and let them outlive their client"
+description: "ADR: the job at the front of an admission queue can wait a bounded time while far more tasks want a processor than there are, and `admission run --durable` keeps a job running when a shell time limit stops the command that started it."
+sidebar:
+  order: 319
+---
+
+**Date:** 2027-01-02
+
+**Status:** Accepted. Extends the admission queue of
+[ADR 0225](/decisions/0225-queue-heavy-shell-checks-and-reject-commit-tree/). Keeps the
+split of [ADR 0160](/decisions/0160-derive-pressure-from-contention-evidence/): the
+supervisor observes and advises, the queue decides, and the queue takes its own reading.
+
+## Context
+
+Three problems showed up once agents ran jobs that use every processor for minutes.
+
+1. **A free slot says nothing about the machine.** Each resource counts its own jobs. Work on
+   other resources, or outside any queue, is invisible to it. The one load check that existed,
+   for memory pressure, ran before a job took its ticket, so several waiting jobs could all
+   pass on one calm reading and start together.
+2. **Agent shells have time limits.** A command that waits in a queue spends its limit
+   waiting, and is then stopped in the middle of its work.
+3. **Age ended healthy jobs.** Queue entries expired six hours after they were written, even
+   with their process alive. A job that queued for three hours lost its slot three hours into
+   its run, and the next one started on top of it.
+
+A fully used machine is the goal, so a limit on processor use would be the wrong fix.
+The signal has to tell a busy machine from an oversubscribed one.
+
+## Decision
+
+1. **Measure runnable tasks per processor.** 1.0 is fully used with nobody waiting. Utilization
+   stops at 100% and cannot show more. Linux pressure stall figures count any wait: on a
+   16-processor machine, one job on all processors plus ordinary small work read 24 to 39,
+   which looks like trouble and is not. The same job read 1.28 tasks per processor at the
+   median and 1.52 at the 90th percentile. Two such jobs read 2.3 to 2.6.
+   Linux reads `procs_running`, Windows the busy share plus the processor queue length, macOS
+   the load average, corrected down while processors stand idle. No reading means no wait.
+2. **Check at the front of the queue, in place.** Only the first ticket looks, and it keeps its
+   place. Jobs therefore start one at a time, and the memory check moves to the same point.
+3. **Lean toward starting.** A calm first reading starts the job at once. A high one is
+   confirmed over ten seconds by the median of the readings. A hold ends at a lower limit than
+   it began, and always ends at `max_wait_seconds`. Time spent behind another held job counts
+   toward a job's own maximum, so holds do not add up along the queue. A hold never becomes a
+   queue timeout.
+4. **Count a job that has just started.** Readings lag, so each slot taken in the last few
+   seconds, on any resource, counts as one full machine, fading to nothing over the settle time.
+   A second job on an idle machine still starts at once. A third waits for a real reading.
+5. **Off unless a project sets it**, per resource, as `defer_on_cpu`. A limit of 1 or less is
+   refused, because it would hold jobs on a machine that is only busy.
+6. **`admission run --durable` separates the job from its client.** A supervisor owns the
+   ticket, the slot and the command. The client copies two output files to its own stdout and
+   stderr, byte for byte, and passes on the exit code. Stopping the client stops nothing.
+   `admission attach` replays and follows. Ctrl-C and `admission cancel` stop the command and
+   everything it started. Queue time has its own limit and the run has none.
+7. **Escape every usual way a shell is stopped.** The supervisor leads its own session, is not a
+   descendant of the client, and on Linux moves to its own systemd scope where the user's
+   manager answers. The scope joins the caller's slice, so limits set there still apply.
+8. **Identify a process by its start time.** Entries record it on Linux, on Windows under Bun,
+   and on macOS. A reused process id frees the slot at once. A verified live process is never
+   expired by age.
+
+The ticket files keep every field an older Harnery reads. New fields are optional, so copies of
+different ages can share a queue directory.
+
+## Consequences
+
+- A project that sets nothing sees clearer wait messages, and no other change in when jobs start.
+- An older copy on the same queue still expires entries after six hours. It also
+  neither holds nor sees a hold, but it keeps its place in line behind a held job.
+- Two jobs at the front of different queues can read the same calm moment within
+  milliseconds of each other and both start. The next reading shows it.
+- Under WSL the reading covers Linux work only, not native Windows programs.
+- On macOS the source lags by about a minute, so a hold can start and end late.
+- Without a user systemd manager, stopping the caller's control group still stops a durable job.
+  On Windows, a host that puts its shells in a job object and forbids leaving it does the same.
+- If the supervisor is killed by force, its command keeps running without a slot, and
+  the client exits 6. `admission cancel` can still stop the command.
+
+## Alternatives rejected
+
+- **Hold on processor utilization or pressure stall time.** Both call one healthy
+  all-processor job a problem.
+- **Obey the supervisor's pressure state.** The queue would stop working where no supervisor
+  runs, and advice would become control.
+- **A sampling period before every start.** It would delay every job to catch a rare case.
+- **A fixed gap between starts.** It delays the second job on an idle machine for nothing.
+- **Raise the shell time limits.** Agents have different fixed maximums, and a wait has no
+  natural upper bound.
+- **Stop running jobs when load rises.** It wastes finished work. A queue only chooses when to
+  start.

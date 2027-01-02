@@ -33,6 +33,7 @@
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import type { CpuHoldConfig, MemoryHoldConfig } from "../lib/admission-hold.ts";
 import {
   CORNERS,
   type Corner,
@@ -1153,17 +1154,16 @@ export function doctorEnvironmentFindings(coordRoot?: string | null): {
   };
 }
 
-/** Wait before queueing while Linux memory pressure is high (PSI `full avg10`). */
-export interface AdmissionPressureConfig {
-  psi_full_avg10: number;
-  max_wait_seconds: number;
-}
+/** Wait at the front of the queue while Linux memory pressure is high (PSI `full avg10`). */
+export type AdmissionPressureConfig = MemoryHoldConfig;
 
 /** Per-resource defaults for `admission run`; command-line flags win. */
 export interface AdmissionResourceConfig {
   capacity?: number;
   timeout_minutes?: number;
   defer_on_pressure?: AdmissionPressureConfig;
+  /** Wait at the front of the queue while far more tasks want a processor than there are. */
+  defer_on_cpu?: CpuHoldConfig;
 }
 
 export interface AdmissionProjectConfig {
@@ -1186,6 +1186,31 @@ function positiveNumber(value: unknown, max: number): number | undefined {
 }
 
 /**
+ * `defer_on_cpu`, or nothing when a required value is missing or unusable. A
+ * limit of 1 or less would hold jobs back on a machine that is merely busy, so
+ * it is refused.
+ */
+function readCpuHold(value: unknown): Pick<AdmissionResourceConfig, "defer_on_cpu"> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const raw = value as Record<string, unknown>;
+  const limit = positiveNumber(raw.runnable_per_cpu, 1_000);
+  const maxWait = positiveNumber(raw.max_wait_seconds, 86_400);
+  if (limit === undefined || limit <= 1 || maxWait === undefined) return {};
+  const release = positiveNumber(raw.release_per_cpu, limit);
+  const sustained = boundedSeconds(raw.sustained_seconds, 600);
+  const settle = boundedSeconds(raw.settle_seconds, 600);
+  return {
+    defer_on_cpu: {
+      runnable_per_cpu: limit,
+      max_wait_seconds: maxWait,
+      ...(release !== undefined ? { release_per_cpu: release } : {}),
+      ...(sustained !== undefined ? { sustained_seconds: sustained } : {}),
+      ...(settle !== undefined ? { settle_seconds: settle } : {}),
+    },
+  };
+}
+
+/**
  * Admission settings from `.harnery/config.jsonc`:
  *
  * ```jsonc
@@ -1194,7 +1219,8 @@ function positiveNumber(value: unknown, max: number): number | undefined {
  *     "build": {
  *       "capacity": 2,
  *       "timeout_minutes": 30,
- *       "defer_on_pressure": { "psi_full_avg10": 40, "max_wait_seconds": 300 }
+ *       "defer_on_pressure": { "psi_full_avg10": 40, "max_wait_seconds": 300 },
+ *       "defer_on_cpu": { "runnable_per_cpu": 1.75, "max_wait_seconds": 300 }
  *     }
  *   },
  *   "guard": { "resource": "build" }
@@ -1234,6 +1260,7 @@ export function readAdmissionConfig(coordRoot?: string | null): AdmissionProject
         ...(threshold !== undefined && maxWait !== undefined
           ? { defer_on_pressure: { psi_full_avg10: threshold, max_wait_seconds: maxWait } }
           : {}),
+        ...readCpuHold(entry.defer_on_cpu),
       };
     }
   }

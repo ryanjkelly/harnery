@@ -19,7 +19,8 @@ import {
   writeJobDocument,
   writeJobStatus,
 } from "../lib/durable-job.ts";
-import { registerAdmissionCommand, superviseJob } from "./admission.ts";
+import { registerAdmissionCommand } from "./admission.ts";
+import { superviseJob } from "./admission-jobs.ts";
 
 interface CapturedEmit {
   emit: EmitContext;
