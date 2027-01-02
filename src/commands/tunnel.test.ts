@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../tests/helpers/remove-dir.ts";
 import { createHarneryProgram, loadLazyCommand } from "../commander.ts";
+import type { PublicAddressCheck } from "../lib/tunnel/public-address.ts";
 import {
   readConfig,
   readState,
@@ -22,6 +23,7 @@ import {
   reloadOne,
   resolveGateLaunch,
   resolveWorkerLaunch,
+  status,
   tunnelLogDestinations,
 } from "./tunnel.ts";
 
@@ -352,6 +354,89 @@ describe("tunnel hidden tasks", () => {
     }
     expect(tunnel?.helpInformation()).not.toMatch(/^\s+log-worker\b/m);
     expect(tunnel?.helpInformation()).not.toMatch(/^\s+gate\b/m);
+  });
+});
+
+describe("status", () => {
+  async function report(
+    states: TunnelState[],
+    check: (state: TunnelState) => Promise<PublicAddressCheck>,
+    name?: string,
+  ): Promise<string> {
+    const dir = mkdtempSync(join(tmpdir(), "harnery-tunnel-status-"));
+    const before = process.env[TUNNEL_DIR_ENV];
+    process.env[TUNNEL_DIR_ENV] = dir;
+    const output: string[] = [];
+    try {
+      for (const s of states) writeState(s);
+      const files = readdirSync(dir).map((f) => [f, readFileSync(join(dir, f), "utf-8")]);
+      const program = createHarneryProgram({
+        emit: {
+          config() {},
+          data() {},
+          rows() {},
+          text: (s) => void output.push(s),
+          file() {},
+          error() {},
+          log() {},
+          setExitCode() {},
+        },
+      });
+      await loadLazyCommand(program, "tunnel");
+      await status({ name }, check);
+      // Looking must not restart, replace or forget a tunnel.
+      for (const [f, text] of files) expect(readFileSync(join(dir, f), "utf-8")).toBe(text);
+      return output.join("");
+    } finally {
+      if (before === undefined) delete process.env[TUNNEL_DIR_ENV];
+      else process.env[TUNNEL_DIR_ENV] = before;
+      removeDir(dir);
+    }
+  }
+
+  const live = (overrides: Partial<TunnelState> = {}) =>
+    state({ gate_pid: process.pid, cloudflared_pid: process.pid, ...overrides });
+  const says = (value: PublicAddressCheck["state"]) => async () => ({
+    state: value,
+    detail: "why",
+  });
+
+  test("is up only when the public address answers", async () => {
+    expect(await report([live()], says("answers"))).toStartWith("up [spec]");
+    const gone = await report([live()], says("gone"), "spec");
+    expect(gone).toStartWith("gone [spec]");
+    expect(gone).toContain("every link on it fails");
+    expect(await report([live()], says("disconnected"))).toStartWith("disconnected [spec]");
+  });
+
+  test("says it could not check instead of calling the tunnel down", async () => {
+    const text = await report([live()], says("unknown"));
+    expect(text).toStartWith("unchecked [spec]");
+    expect(text).toContain("could not check");
+  });
+
+  test("does not try the address of a tunnel whose processes are dead", async () => {
+    const pid = await deadPid();
+    const text = await report([live({ gate_pid: pid })], async () => {
+      throw new Error("must not be checked");
+    });
+    expect(text).toStartWith("stale [spec]");
+  });
+
+  test("checks every row of the table at the same time", async () => {
+    let waiting = 0;
+    let release = () => {};
+    const bothStarted = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const text = await report([live({ name: "a" }), live({ name: "b" })], async (s) => {
+      waiting += 1;
+      if (waiting === 2) release();
+      await bothStarted;
+      return { state: s.name === "a" ? "answers" : "gone", detail: "why" };
+    });
+    expect(text).toMatch(/^a\s+cloudflare\s+up\s/m);
+    expect(text).toMatch(/^b\s+cloudflare\s+gone\s/m);
   });
 });
 

@@ -56,6 +56,22 @@ A page usually needs more than its own route. A Next.js page, for example, also 
 
 The scope is saved with the instance, so `harn tunnel reload` keeps it and `harn tunnel status` shows it. To change the scope, stop the instance and start it again. An instance saved without a scope cannot be reloaded, because its gate would refuse every request; start it again with `up`.
 
+## Checking a tunnel
+
+`harn tunnel status` checks the local processes, then the public address. A provider can delete a quick tunnel's address while the local processes keep running, and every link on it then fails. The checks run at the same time and stop after 3 seconds.
+
+| State | Meaning |
+|---|---|
+| `up` | The processes are running and the public address answered. |
+| `gone` | The public name no longer exists. Name lookups work on this machine, so the tunnel is the cause. |
+| `disconnected` | The name exists, but Cloudflare reports no tunnel connected to it. |
+| `unchecked` | The processes are running, but this machine could not check the address, for example because it is offline. |
+| `stale` | A local process has stopped. The address is not tried. |
+
+`status` never restarts a tunnel. A replacement gets a new address, so links to the old one stay broken.
+
+The address check sends one `HEAD` request through the tunnel. The gate log can show it as a refused request for `/.harnery-address-check`.
+
 ## Cloudflare Allowlist
 
 The Cloudflare provider denies every request whose origin IP isn't on the allowlist (shared across Cloudflare instances). An entry is an exact address or a CIDR range, IPv4 or IPv6:

@@ -31,6 +31,7 @@ import {
   listeningPorts,
   portListening,
 } from "../lib/tunnel/processes.ts";
+import { checkPublicAddress, type PublicAddressCheck } from "../lib/tunnel/public-address.ts";
 import {
   clearState,
   DEFAULT_INSTANCE,
@@ -1139,8 +1140,32 @@ async function reload(opts: ReloadOpts): Promise<void> {
   if (!r.ok) process.exit(1);
 }
 
-function instanceState(state: TunnelState): "up" | "stale" {
-  return tunnelIsAlive(state) ? "up" : "stale";
+type InstanceState = "up" | "stale" | "gone" | "disconnected" | "unchecked";
+
+/**
+ * `up` needs both live local processes and a public address that answers.
+ * A null check means the processes are dead, so the address was not tried.
+ */
+function instanceState(check: PublicAddressCheck | null): InstanceState {
+  if (!check) return "stale";
+  if (check.state === "answers") return "up";
+  return check.state === "unknown" ? "unchecked" : check.state;
+}
+
+function addressLine(name: string, check: PublicAddressCheck): string {
+  switch (check.state) {
+    case "answers":
+      return "works";
+    case "gone":
+      return (
+        `gone; ${check.detail}, so every link on it fails. ` +
+        `Replacing it gives a new address: ${resolveBinName()} tunnel down --name ${name}, then up`
+      );
+    case "disconnected":
+      return `not working; ${check.detail}`;
+    case "unknown":
+      return `could not check; ${check.detail}. The local processes are running`;
+  }
 }
 
 function fmtUptime(startedAt: string): string {
@@ -1152,16 +1177,17 @@ function fmtUptime(startedAt: string): string {
 }
 
 /** Detailed single-instance block (the pre-multi-instance format). */
-function statusDetail(state: TunnelState): void {
+function statusDetail(state: TunnelState, check: PublicAddressCheck | null): void {
   const gateAlive = processAlive(state.gate_pid);
   const providerAlive = providerIsAlive(state);
   const providerPid = state.cloudflared_pid ?? state.provider_pid;
   const cfg = readConfig();
-  emit.text(`${gateAlive && providerAlive ? "up" : "stale"} [${state.name}]\n`);
+  emit.text(`${instanceState(check)} [${state.name}]\n`);
   emit.text(
     `  Provider:    ${state.provider}${state.tailscale_mode ? ` (${state.tailscale_mode})` : ""}\n`,
   );
   emit.text(`  URL:         ${state.url}\n`);
+  if (check) emit.text(`  Address:     ${addressLine(state.name, check)}\n`);
   emit.text(`  Forwarding:  ${state.target} (Host: ${state.vhost})\n`);
   emit.text(`  Paths:       ${formatPaths(state.allow_paths)}\n`);
   emit.text(`  Gate port:   ${state.gate_port}\n`);
@@ -1178,7 +1204,14 @@ function statusDetail(state: TunnelState): void {
   emit.text(`  Uptime:      ${fmtUptime(state.started_at)}\n`);
 }
 
-function status(opts: StatusOpts): void {
+/** Show saved tunnels. `checkAddress` is a parameter so tests need no network. */
+export async function status(
+  opts: StatusOpts,
+  checkAddress: (state: TunnelState) => Promise<PublicAddressCheck> = checkPublicAddress,
+): Promise<void> {
+  const check = async (state: TunnelState) =>
+    tunnelIsAlive(state) ? await checkAddress(state) : null;
+
   // Named → detailed single block.
   if (opts.name) {
     const state = readState(resolveName(opts.name));
@@ -1186,7 +1219,7 @@ function status(opts: StatusOpts): void {
       emit.text(`down [${resolveName(opts.name)}]\n`);
       return;
     }
-    statusDetail(state);
+    statusDetail(state, await check(state));
     return;
   }
 
@@ -1198,14 +1231,15 @@ function status(opts: StatusOpts): void {
   }
   if (states.length === 1) {
     // A single tunnel is clearer as a detail block than as a one-row table.
-    statusDetail(states[0]);
+    statusDetail(states[0], await check(states[0]));
     return;
   }
 
-  const rows = states.map((s) => ({
+  const checks = await Promise.all(states.map(check));
+  const rows = states.map((s, i) => ({
     name: s.name,
     provider: s.provider,
-    state: instanceState(s),
+    state: instanceState(checks[i]),
     url: s.url,
     fwd: `${s.target} (${s.vhost})`,
     paths: formatPaths(s.allow_paths),
@@ -1215,7 +1249,7 @@ function status(opts: StatusOpts): void {
   const w = {
     name: Math.max(4, ...rows.map((r) => r.name.length)),
     provider: Math.max(8, ...rows.map((r) => r.provider.length)),
-    state: 5,
+    state: Math.max(5, ...rows.map((r) => r.state.length)),
     url: Math.max(3, ...rows.map((r) => r.url.length)),
     fwd: Math.max(10, ...rows.map((r) => r.fwd.length)),
     paths: Math.max(5, ...rows.map((r) => r.paths.length)),
@@ -1499,9 +1533,12 @@ export function registerTunnelCommand(
 
   cmd
     .command("status")
-    .description("Show tunnel state: a table of all instances, or detail for one via --name")
+    .description(
+      "Show tunnel state and check that each public address still works: a table of all " +
+        "instances, or detail for one via --name. Never restarts a tunnel.",
+    )
     .option("--name <name>", "show detail for a single instance")
-    .action(status);
+    .action((opts: StatusOpts) => status(opts));
 
   cmd
     .command("logs")
