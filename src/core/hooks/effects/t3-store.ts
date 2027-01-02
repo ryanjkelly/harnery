@@ -264,3 +264,41 @@ export function renamedT3ThreadTitle(
   const found = lookupT3ThreadTitle(threadId, options);
   return found.state === "renamed" ? found.title : undefined;
 }
+
+/**
+ * Only a helper T3 still counts as running has a parent waiting on it. T3
+ * reopens the row when the parent sends the helper more work.
+ */
+const DELEGATING_SESSION_SQL = `
+WITH waiting AS (
+  SELECT parent.active_provider_thread_id AS parent_ref, child.active_provider_thread_id AS child_ref
+  FROM orchestration_v2_projection_subagents AS helper
+  JOIN orchestration_v2_projection_threads AS parent ON parent.thread_id = helper.thread_id
+  JOIN orchestration_v2_projection_threads AS child ON child.thread_id = helper.child_thread_id
+  WHERE helper.status = 'running' AND helper.origin = 'app_owned'
+    AND parent.archived_at IS NULL AND parent.deleted_at IS NULL
+)
+SELECT DISTINCT CASE WHEN json_valid(p.payload_json)
+  THEN json_extract(p.payload_json, '$.nativeThreadRef.nativeId') END AS parent_session
+FROM waiting
+JOIN orchestration_v2_projection_provider_threads AS c ON c.provider_thread_id = waiting.child_ref
+JOIN orchestration_v2_projection_provider_threads AS p ON p.provider_thread_id = waiting.parent_ref
+WHERE CASE WHEN json_valid(c.payload_json)
+  THEN json_extract(c.payload_json, '$.nativeThreadRef.nativeId') END = ?
+LIMIT 2
+`;
+
+/**
+ * The native session waiting on this T3 Code helper, or undefined when T3
+ * names none or more than one. Takes and returns adapter session ids. Never throws.
+ */
+export function t3DelegatingSession(
+  childSessionId: string | undefined,
+  options: T3StoreOptions = {},
+): string | undefined {
+  if (!childSessionId) return undefined;
+  const read = readT3StoreRows(DELEGATING_SESSION_SQL, childSessionId, options);
+  if (read.state !== "read" || read.rows.length !== 1) return undefined;
+  const parent = read.rows[0]?.parent_session;
+  return typeof parent === "string" && parent && parent !== childSessionId ? parent : undefined;
+}

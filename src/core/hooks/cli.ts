@@ -27,7 +27,10 @@ import { windowsProcessChain } from "../../lib/windows-process.ts";
 import { type Adapter, adapterFromPlatform as sharedAdapterFromPlatform } from "../adapter.ts";
 import { canonicalClaimPath } from "../agents/claim-path.ts";
 import { resolveCoordRoot } from "../agents/coord-client.ts";
-import { delegationSurfaceForTool } from "../agents/delegation-surface/registry.ts";
+import {
+  delegationSurfaceForTool,
+  waitingParentSession,
+} from "../agents/delegation-surface/registry.ts";
 import {
   type ClaimFinalizationDecision,
   type ClaimFinalizationDescriptor,
@@ -1255,7 +1258,10 @@ async function main(): Promise<number> {
 }
 
 function delegatingParent(coordRoot: string, instanceId: string): string | undefined {
-  return readLiveCoordinationRow(coordRoot, instanceId)?.parent_instance_id;
+  return (
+    readLiveCoordinationRow(coordRoot, instanceId)?.parent_instance_id ??
+    waitingParentSession(instanceId)
+  );
 }
 
 /**

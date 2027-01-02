@@ -28,8 +28,9 @@ import { evaluateClaim } from "./rules/claim-conflict.ts";
 import { evaluateCommit } from "./rules/commit-conflict.ts";
 import { reconcileSessionFinalizationV3 } from "./session-finalizer-v3.ts";
 import { setIdentityCache } from "./state/heartbeat-writer.ts";
-import { readLiveCoordinationRows } from "./state/live-coordination-view.ts";
+import { readLiveCoordinationRows, readWaitingParentRows } from "./state/live-coordination-view.ts";
 import { ensureLiveCoordinationHeartbeat } from "./state/live-coordination-writer.ts";
+import { recordOpenWork } from "./state/open-work-writer.ts";
 import { resolveAgentParentReference } from "./state/parent-reference.ts";
 
 setDefaultTimeout(process.platform === "win32" ? 120_000 : 60_000);
@@ -321,5 +322,29 @@ describe("client-delegated worker links", () => {
       expect(row.parent_generation_id).toBeUndefined();
       expect(row.parent_link).toBeUndefined();
     }
+  });
+});
+
+describe("a lead whose process closed", () => {
+  test("is listed for display while its helper works, and never as live", () => {
+    const root = fixture();
+    recordOpenWork(root, S.first, "turn", process.pid, new Date(), () => S.parent);
+    // A live lead has its own row already.
+    expect(readWaitingParentRows(root)).toEqual([]);
+    const route = resolveLiveEventLedgerRouteV3(root);
+    if (route.state !== "v3") throw new Error("expected V3 fixture route");
+    stop(root, S.parent);
+    recordLiveHookSignalV3({
+      coordRoot: root,
+      route,
+      eventName: "session-end",
+      payload: { session_id: S.parent, raw: {} },
+      adapter: "claude-code",
+      instanceId: S.parent,
+    });
+    expect(readWaitingParentRows(root)).toMatchObject([
+      { instance_id: S.parent, activity: "idle" },
+    ]);
+    expect(readLiveCoordinationRows(root).map((row) => row.instance_id)).not.toContain(S.parent);
   });
 });

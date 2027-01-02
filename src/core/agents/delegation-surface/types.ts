@@ -23,6 +23,12 @@ export interface DelegationSurface {
    * for an adapter whose environment names no session, from its native id.
    */
   childKeyFromSession(session: DelegatedSessionEvidence): string | undefined;
+  /**
+   * The native session the client says is waiting on this one. It survives a
+   * parent whose process the client closed, when no ledger link does. It only
+   * extends how long that parent is shown and kept, and never grants a claim.
+   */
+  waitingParentSession(nativeSessionId: string): string | undefined;
 }
 
 /** What a starting session can show a surface about itself. */

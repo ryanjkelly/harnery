@@ -9,6 +9,7 @@ import {
   recordLiveHookSignalV3,
   resolveLiveEventLedgerRouteV3,
 } from "../../src/core/events/v3/live-routing.ts";
+import { projectScene } from "./codec/projector";
 import {
   __resetCoordRootCache,
   __resetNameHistoryCache,
@@ -117,6 +118,69 @@ describe("V3 web coordination reader", () => {
     recordOpenWork(root, "quiet", "background", process.pid);
     expect(readCachedAgentsForCodec().active.map((agent) => agent.name)).toEqual(["Wren"]);
     expect(readCachedAgentsForCodec().stale).toEqual([]);
+  });
+
+  test("Codec keeps a session whose process closed while its helper works", () => {
+    const root = freshRoot();
+    process.env.HARNERY_COORD_ROOT = root;
+    __resetCoordRootCache();
+    mkdirSync(join(root, ".harnery", "active"), { recursive: true });
+    mkdirSync(join(root, ".harnery", "session-titles"), { recursive: true });
+    writeFileSync(
+      join(root, ".harnery", ".name-history"),
+      `${JSON.stringify({ instance_id: "lead", name: "Petra", kind: "session" })}\n`,
+    );
+    writeFileSync(
+      join(root, ".harnery", "session-titles", "lead.json"),
+      JSON.stringify({
+        instance_id: "lead",
+        session_id: "lead",
+        name: "Petra",
+        suggested_session_name: "Agent Petra - Orders page - phase 2",
+      }),
+    );
+    writeFileSync(
+      join(root, ".harnery", "active", "helper.json"),
+      JSON.stringify({
+        schema_version: 2,
+        instance_id: "helper",
+        v3_instance_id: "inst_helper",
+        v3_generation_id: "gen_helper",
+        name: "Cassidy",
+        last_heartbeat: new Date().toISOString(),
+        files_touched: [],
+      }),
+    );
+    expect(readCachedAgentsForCodec().active.map((row) => row.name)).toEqual(["Cassidy"]);
+    recordOpenWork(root, "helper", "turn", process.pid, new Date(), () => "lead");
+
+    const snapshot = readCachedAgentsForCodec();
+    const lead = snapshot.active.find((row) => row.instance_id === "lead");
+    expect(lead).toMatchObject({
+      name: "Petra",
+      task: "Orders page - phase 2",
+      activity: "idle",
+      waiting_on_helper: true,
+    });
+    // Its own session.ended event must not remove the card, and the helper
+    // joins it although no event links the two.
+    const scene = projectScene({
+      snapshot,
+      events: [
+        {
+          schema_version: 2,
+          event_id: "evt_end",
+          event_type: "session.ended",
+          ts: new Date().toISOString(),
+          instance_id: "inst_lead",
+        },
+      ],
+    });
+    const card = scene.panels.find((panel) => panel.instance_id === "lead");
+    expect(card?.presence.value).toBe("online");
+    expect(
+      scene.panels.find((panel) => panel.instance_id === "helper")?.parent_instance_id?.value,
+    ).toBe("lead");
   });
 
   test("Codec caches recover a history name instead of a blank or UUID heading", () => {

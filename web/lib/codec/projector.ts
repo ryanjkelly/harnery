@@ -676,6 +676,7 @@ export interface ProjectSceneInputs {
 }
 
 function heartbeatGenerationEnded(hb: Heartbeat, ev: InstanceEvidence | undefined): boolean {
+  if (hb.waiting_on_helper) return false;
   if (hb.ledger_state === "terminal") return true;
   const endTs = ms(ev?.lastSessionEnded?.ts);
   const startTs = ms(ev?.lastSessionStarted?.ts);
@@ -1020,6 +1021,13 @@ export function projectScene(inputs: ProjectSceneInputs): CodecScene {
       panel.parent_instance_id = present(resolved.parent, "event", "high", resolved.ts, [
         resolved.event_id,
       ]);
+      continue;
+    }
+    // The helper's open-work record still names its parent when the event link
+    // is gone: the parent's process closed, or the ledger rotated.
+    const recorded = heartbeats.get(panel.instance_id)?.parent_instance_id;
+    if (recorded && panelIds.has(recorded) && recorded !== panel.instance_id) {
+      panel.parent_instance_id = present(recorded, "projection", "high", panel.updated_at);
     }
   }
 

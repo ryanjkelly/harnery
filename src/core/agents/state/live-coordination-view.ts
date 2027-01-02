@@ -14,6 +14,7 @@ import {
 } from "../../events/v3/live-route-observer.ts";
 import { type Heartbeat, readHeartbeat } from "./heartbeat-reader.ts";
 import { resolveName } from "./names.ts";
+import { listWaitingParents } from "./open-work.ts";
 import { recallSessionTitle } from "./session-title-memory.ts";
 
 /**
@@ -65,6 +66,28 @@ export function readLiveCoordinationRows(coordRoot: string): V3HeartbeatMaterial
         parent,
       );
     });
+}
+
+/**
+ * Ended sessions that a helper is still working for (ADR 0317). Presentation
+ * only: these rows are not live and must never take part in claim decisions.
+ */
+export function readWaitingParentRows(coordRoot: string): V3HeartbeatMaterialization[] {
+  const waiting = listWaitingParents(coordRoot);
+  if (waiting.length === 0) return [];
+  try {
+    const view = requireAuthoritySafeCoordinationViewV3(readCoordinationViewV3(coordRoot));
+    return waiting.flatMap(({ instance_id }) => {
+      const id = liveInstanceIdV3(instance_id);
+      if (view.instances[id]) return [];
+      const ended = Object.values(view.terminal_generations)
+        .filter((generation) => generation.instance_id === id)
+        .sort((a, b) => b.last_observed_at.localeCompare(a.last_observed_at))[0];
+      return ended ? [projectHeartbeatV3(coordRoot, ended, undefined, instance_id)] : [];
+    });
+  } catch {
+    return [];
+  }
 }
 
 /** Read one current row from the authority-safe V3 projection. */

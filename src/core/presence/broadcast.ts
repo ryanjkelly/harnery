@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import {
   readLiveCoordinationRows,
+  readWaitingParentRows,
   type V3HeartbeatMaterialization,
 } from "../agents/state/live-coordination-view.ts";
 import { hasOpenWork } from "../agents/state/open-work.ts";
@@ -64,7 +65,7 @@ function runtimeToken(value?: string): string | undefined {
 /** Only local V3 coordination rows are eligible. A peer's presence cache
  * cannot become a second publisher for the same session. */
 export function readBroadcastFrame(root: string, config: BroadcastConfig): BroadcastFrame | null {
-  const rows = readLiveCoordinationRows(root);
+  const rows = [...readLiveCoordinationRows(root), ...readWaitingParentRows(root)];
   const ledger = readLedgerV3(root);
   if (!ledger.complete) return null;
   const now = Date.now();

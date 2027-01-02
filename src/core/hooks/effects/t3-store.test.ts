@@ -8,6 +8,7 @@ import {
   lookupT3ThreadTitle,
   OPENCODE_THREAD_SQL,
   renamedT3ThreadTitle,
+  t3DelegatingSession,
   t3ThreadIdForOpenCodeSession,
 } from "./t3-store.ts";
 
@@ -212,5 +213,48 @@ describe("OpenCode thread lookup", () => {
     expect(plan.map((step) => step.detail).join("\n")).toContain(
       "USING COVERING INDEX native_id_idx",
     );
+  });
+});
+
+describe("t3DelegatingSession", () => {
+  function helpers(rows: Array<{ parent: string; child: string; status?: string }>): string {
+    const dir = mkdtempSync(join(tmpdir(), "t3-store-"));
+    dirs.push(dir);
+    const dbPath = join(dir, "statev2.sqlite");
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, active_provider_thread_id TEXT, archived_at TEXT, deleted_at TEXT);
+      CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_subagents (thread_id TEXT, child_thread_id TEXT, origin TEXT, status TEXT);
+    `);
+    for (const { parent, child, status } of rows) {
+      for (const id of [parent, child]) {
+        db.query(
+          "INSERT OR IGNORE INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, NULL)",
+        ).run(`t-${id}`, `p-${id}`);
+        db.query(
+          "INSERT OR IGNORE INTO orchestration_v2_projection_provider_threads VALUES (?, ?)",
+        ).run(`p-${id}`, JSON.stringify({ nativeThreadRef: { nativeId: id } }));
+      }
+      db.query(
+        "INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, 'app_owned', ?)",
+      ).run(`t-${parent}`, `t-${child}`, status ?? "running");
+    }
+    db.close();
+    return dbPath;
+  }
+
+  test("names the session waiting on a running helper", () => {
+    const dbPath = helpers([
+      { parent: "lead", child: "helper" },
+      { parent: "lead", child: "finished", status: "completed" },
+      { parent: "one", child: "shared" },
+      { parent: "two", child: "shared" },
+    ]);
+    expect(t3DelegatingSession("helper", { dbPath })).toBe("lead");
+    expect(t3DelegatingSession("finished", { dbPath })).toBeUndefined();
+    expect(t3DelegatingSession("shared", { dbPath })).toBeUndefined();
+    expect(t3DelegatingSession("lead", { dbPath })).toBeUndefined();
+    expect(t3DelegatingSession("helper", { dbPath: brokenStore() })).toBeUndefined();
   });
 });

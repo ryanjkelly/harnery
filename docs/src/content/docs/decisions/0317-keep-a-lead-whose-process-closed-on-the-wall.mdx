@@ -1,0 +1,51 @@
+---
+title: "ADR 0317: Keep a lead on the wall when its process closed"
+description: "ADR: a session that ended its turn to wait for a helper keeps its Codec and wall card even after its client closes the process or the event ledger rotates."
+sidebar:
+  order: 317
+---
+
+**Date:** 2027-01-01
+
+**Status:** Accepted. Extends [ADR 0313](/decisions/0313-keep-quiet-sessions-with-open-work/).
+
+## Context
+
+ADR 0313 lets a working helper vouch for the session waiting on it. Two cases in
+T3 Code escaped that rule, so Codec showed helpers without their leads:
+
+- T3 Code closes a session's process about two minutes after its turn ends, also
+  while the session waits for a delegated helper. That ends the ledger
+  generation, and an ended generation leaves Codec.
+- The link from helper to lead came only from ledger events. A lead that closed
+  and came back, a follow-up sent to an existing helper, or a ledger rotation
+  left the helper's open-work record without a parent.
+
+## Decision
+
+1. **The client may name the waiting parent.** When the ledger has no link, a
+   delegation surface is asked which session waits on this helper. For T3 Code
+   that is a read-only query of its local store, limited to helpers it still
+   counts as running. The answer goes into the helper's open-work record.
+2. **A lead that a working helper vouches for keeps its card** in Codec and on
+   the broadcast wall after its own session ended. It shows as idle, and its
+   helper is grouped under it in Codec. The card goes when the helper stops.
+3. **The link only extends how long a lead is shown and kept.** As under ADR
+   0313, it also holds off the stale sweep for a lead that is still live. It
+   writes no ledger event and grants no claim authority.
+
+## Consequences
+
+- Codec takes such a lead's name and task from the name history and the session
+  title memory, so the card survives a ledger rotation. The broadcast wall needs
+  the ended generation and loses the card at a rotation until the lead returns.
+- The presence blob still lists live sessions only, because other machines use
+  it for coordination as well as display.
+- A lead is not shown between its helper's last turn and its own next one.
+
+## Alternatives rejected
+
+- **Keep every ended session for a while.** Finished sessions would return to the
+  wall, which [ADR 0191](/decisions/0191-compare-codec-card-snapshots/) removed.
+- **Read T3 Code's store from Codec.** Every other reader of the open-work record
+  would need the same query.

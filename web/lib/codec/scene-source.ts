@@ -437,7 +437,11 @@ export async function buildScene(now?: string, source?: CodecSceneSource): Promi
   const inputs = source ?? (await readSceneSource());
   const { snapshot, events } = inputs;
   let scene = projectScene({ ...inputs, ...(now ? { now } : {}) });
-  const departures = recentDepartures(events, scene.generated_at);
+  // A session that only closed its process to wait for a helper has not left.
+  const shown = new Set(scene.panels.map((panel) => liveInstanceIdV3(panel.instance_id)));
+  const departures = recentDepartures(events, scene.generated_at).filter(
+    (departure) => !shown.has(liveInstanceIdV3(departure.instance_id)),
+  );
   if (departures.length) scene.departures = departures;
   // Optional semantic meaning is a separate validated presentation channel.
   // It may fill only low-information fields and never weakens the scene.

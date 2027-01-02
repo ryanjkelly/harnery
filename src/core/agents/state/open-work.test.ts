@@ -6,6 +6,7 @@ import { removeDir } from "../../../../tests/helpers/remove-dir.ts";
 import {
   backgroundWorkRunning,
   hasOpenWork,
+  listWaitingParents,
   OPEN_WORK_MAX_QUIET_MS,
   readOpenWork,
 } from "./open-work.ts";
@@ -64,6 +65,18 @@ describe("open work", () => {
     expect(hasOpenWork(dir, "parent", hourAgo)).toBeFalse();
     recordOpenWork(dir, "helper", "turn", process.pid, new Date(), () => "parent");
     expect(hasOpenWork(dir, "parent", hourAgo)).toBeTrue();
+  });
+
+  test("lists parents that only a working helper vouches for", () => {
+    const dir = root();
+    recordOpenWork(dir, "helper", "turn", process.pid, new Date(), () => "parent");
+    recordOpenWork(dir, "dead", "turn", 2 ** 30, new Date(), () => "gone");
+    expect(listWaitingParents(dir).map((row) => row.instance_id)).toEqual(["parent"]);
+    recordOpenWork(dir, "parent", "turn", process.pid);
+    expect(listWaitingParents(dir)).toEqual([]);
+    clearOpenWork(dir, "parent");
+    clearOpenWork(dir, "helper");
+    expect(listWaitingParents(dir)).toEqual([]);
   });
 
   test("reads background work from each adapter's end-of-turn payload", () => {

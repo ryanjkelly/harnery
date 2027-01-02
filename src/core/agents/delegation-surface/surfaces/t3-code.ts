@@ -1,4 +1,7 @@
-import { t3ThreadIdForOpenCodeSession } from "../../../hooks/effects/t3-store.ts";
+import {
+  t3DelegatingSession,
+  t3ThreadIdForOpenCodeSession,
+} from "../../../hooks/effects/t3-store.ts";
 import {
   T3_DELEGATED_THREAD_PREFIX,
   T3_THREAD_ID_ENV,
@@ -100,4 +103,5 @@ export const t3CodeDelegationSurface: DelegationSurface = {
     if (typeof id !== "string" || !id.startsWith(T3_DELEGATED_THREAD_PREFIX)) return undefined;
     return validKey(id);
   },
+  waitingParentSession: (nativeSessionId) => t3DelegatingSession(nativeSessionId),
 };

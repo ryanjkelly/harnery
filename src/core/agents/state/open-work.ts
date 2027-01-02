@@ -118,6 +118,27 @@ export function hasOpenWork(
   return holds(instanceId, lastActivityMs);
 }
 
+/**
+ * Sessions that a working helper vouches for and that have no work of their
+ * own. Some clients close a session's process while it waits for a helper, so
+ * these may have no live row left; the caller decides how to show them.
+ */
+export function listWaitingParents(
+  coordRoot: string,
+  nowMs: number = Date.now(),
+): { instance_id: string; since: string }[] {
+  const waiting = new Map<string, string>();
+  for (const id of listOpenWorkInstances(coordRoot)) {
+    const record = readOpenWork(coordRoot, id);
+    const parent = record?.parent_instance_id;
+    if (!record || !parent || readOpenWork(coordRoot, parent)) continue;
+    if (!hasOpenWork(coordRoot, id, Number.NaN, nowMs)) continue;
+    const since = waiting.get(parent);
+    if (!since || record.since < since) waiting.set(parent, record.since);
+  }
+  return [...waiting].map(([instance_id, since]) => ({ instance_id, since }));
+}
+
 function recordIsValid(record: OpenWorkRecord, lastActivityMs: number, nowMs: number): boolean {
   const since = Date.parse(record.since);
   const last = Number.isFinite(lastActivityMs) ? Math.max(since, lastActivityMs) : since;

@@ -52,3 +52,16 @@ export function delegationKeyFromSession(
   }
   return found.length === 1 ? found[0] : undefined;
 }
+
+/** The native session a client says is waiting on this one, or undefined. Never throws. */
+export function waitingParentSession(nativeSessionId: string): string | undefined {
+  for (const surface of DELEGATION_SURFACES) {
+    try {
+      const parent = surface.waitingParentSession(nativeSessionId);
+      if (parent) return parent;
+    } catch {
+      /* a broken surface names nobody */
+    }
+  }
+  return undefined;
+}

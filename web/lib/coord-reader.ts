@@ -13,8 +13,13 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { listSessionFinalizationRequestsV3 } from "../../src/core/agents/session-finalization-state-v3";
 import { readLiveCoordinationRows } from "../../src/core/agents/state/live-coordination-view";
-import { hasOpenWork } from "../../src/core/agents/state/open-work";
+import {
+  hasOpenWork,
+  listWaitingParents,
+  readOpenWork,
+} from "../../src/core/agents/state/open-work";
 import type { AgentActivity, TaskState } from "../../src/core/agents/state/session-state";
+import { recallSessionTitle } from "../../src/core/agents/state/session-title-memory";
 import type { EventV3 } from "../../src/core/events/v3/contract";
 import { readEventV3ControlState } from "../../src/core/events/v3/control";
 import {
@@ -138,6 +143,10 @@ export interface Heartbeat {
   ledger_state?: AgentLedgerStateV3;
   generation_id?: string;
   open_span_count?: number;
+  /** The session that delegated this one, from its open-work record. */
+  parent_instance_id?: string;
+  /** The session ended its turn, and maybe its process, to wait for a helper. */
+  waiting_on_helper?: boolean;
 }
 
 export type AgentLedgerStateV3 = "live" | "ending" | "recovery-required" | "terminal";
@@ -190,9 +199,10 @@ const STALE_AGE_SECONDS = 5 * 60;
 
 /** Recent events, or a quiet session whose turn or background command still runs. */
 function isActiveRow(row: Heartbeat): boolean {
-  return (
-    row.age_seconds < STALE_AGE_SECONDS ||
-    hasOpenWork(coordRoot(), row.instance_id, Date.parse(row.last_heartbeat))
+  return Boolean(
+    row.waiting_on_helper ||
+      row.age_seconds < STALE_AGE_SECONDS ||
+      hasOpenWork(coordRoot(), row.instance_id, Date.parse(row.last_heartbeat)),
   );
 }
 
@@ -300,9 +310,13 @@ export function readAgents(): AgentsSnapshot {
 
   const active = all.filter(isActiveRow);
   const stale = all.filter((h) => !active.includes(h));
+  const waiting = new Set<string>(
+    listWaitingParents(root, now).map(({ instance_id }) => liveInstanceIdV3(instance_id)),
+  );
   const terminal = [...ledgerRecords.values()]
     .filter((record) => record.state === "terminal" && !represented.has(record.instance_id))
     .map(heartbeatFromLedgerRecord)
+    .map((row) => (waiting.has(row.instance_id) ? { ...row, waiting_on_helper: true } : row))
     .sort((a, b) => b.last_heartbeat.localeCompare(a.last_heartbeat));
 
   const claims: ClaimRow[] = [];
@@ -334,6 +348,37 @@ export function readAgents(): AgentsSnapshot {
 }
 
 /**
+ * Rows for sessions that wait on a helper after their client closed their
+ * process (ADR 0317). Their cache is gone and a ledger rotation may have
+ * dropped their generation, so the name and title come from durable files.
+ */
+function waitingParentRows(root: string, cached: ReadonlySet<string>, now: number): Heartbeat[] {
+  return listWaitingParents(root, now)
+    .filter(({ instance_id }) => !cached.has(instance_id))
+    .map(({ instance_id, since }) => {
+      const name = historyNameForInstance(instance_id) ?? "";
+      const title = recallSessionTitle(root, instance_id, undefined, name || undefined)
+        .suggested_session_name?.split(" - ")
+        .slice(1)
+        .join(" - ");
+      return {
+        instance_id,
+        v3_instance_id: liveInstanceIdV3(instance_id),
+        name,
+        kind: "session",
+        last_heartbeat: since,
+        files_touched: [],
+        task: title || null,
+        activity: "idle",
+        activity_updated_at: since,
+        task_state: "active",
+        age_seconds: Math.max(0, Math.floor((now - Date.parse(since)) / 1_000)),
+        waiting_on_helper: true,
+      };
+    });
+}
+
+/**
  * Bounded presentation snapshot for Codec.
  *
  * Generation-bound heartbeat files are disposable read models, not authority.
@@ -344,12 +389,15 @@ export function readAgents(): AgentsSnapshot {
  */
 export function readCachedAgentsForCodec(): AgentsSnapshot {
   const { invalid, dir, rows } = readCacheDiagnostics();
+  const root = coordRoot();
   const now = Date.now();
   const all: Heartbeat[] = rows
-    .map((row) => {
+    .map((row): Heartbeat => {
       const ts = Date.parse(row.last_heartbeat);
+      const parent = readOpenWork(root, row.instance_id)?.parent_instance_id;
       return {
         ...row,
+        ...(parent ? { parent_instance_id: parent } : {}),
         name: codecCacheDisplayName(row),
         generation_id: row.v3_generation_id,
         activity: row.activity ?? "unknown",
@@ -359,6 +407,7 @@ export function readCachedAgentsForCodec(): AgentsSnapshot {
           : Number.MAX_SAFE_INTEGER,
       };
     })
+    .concat(waitingParentRows(root, new Set(rows.map((row) => row.instance_id)), now))
     .sort((left, right) => right.last_heartbeat.localeCompare(left.last_heartbeat));
   const active = all.filter(isActiveRow);
   const stale = all.filter((heartbeat) => !active.includes(heartbeat));

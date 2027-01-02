@@ -105,6 +105,8 @@ export function compareCodecCards(
       continue;
     }
     capturedIds.add(row.instance_id);
+    // The card of a session waiting on a helper outlives its process.
+    if (row.waiting_on_helper) continue;
     if (row.ledger_state === "terminal") {
       mismatch(
         card,
