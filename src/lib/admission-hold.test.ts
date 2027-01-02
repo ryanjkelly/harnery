@@ -138,6 +138,38 @@ describe("processor hold", () => {
   });
 });
 
+describe("two heavy jobs at a time", () => {
+  const PAIR = { ...CPU, runnable_per_cpu: 2, release_per_cpu: 1.5, sustained_seconds: 15 };
+
+  test("the second starts beside one healthy job, alone or next to a type check", async () => {
+    for (const load of [0.96, 1.21, 1.59]) {
+      const run = await simulate({ cpu: PAIR }, { load: () => load }).untilStart();
+      expect(run).toEqual({ seconds: 0, announced: [], gaveUp: undefined });
+    }
+    // The same average as 1.59, made of samples that a 2.6 spike lands on.
+    const samples = [2.6, 1.3, 1.5, 1.4, 1.5, 1.3, 1.5];
+    const spiky = (s: number) => samples[Math.round(s * 2) % samples.length] as number;
+    const run = await simulate({ cpu: PAIR }, { load: spiky }).untilStart();
+    expect(run.announced).toEqual([]);
+    expect(run.seconds).toBeLessThan(3);
+  });
+
+  test("right after the first one started, the second waits seconds and is not held", async () => {
+    for (const load of [0.96, 1.21, 1.59]) {
+      const ages = (s: number) => [1_000 + s * 1_000];
+      const run = await simulate({ cpu: PAIR }, { load: () => load, ages }).untilStart();
+      expect(run.announced).toEqual([]);
+      expect(run.seconds).toBeLessThan(15);
+    }
+  });
+
+  test("beside a job that already shares the processors, the next one is held", async () => {
+    const run = await simulate({ cpu: PAIR }, { load: () => 2.2 }).untilStart();
+    expect(run.announced[0]).toBe("cpu");
+    expect(run.seconds).toBe(300);
+  });
+});
+
 describe("memory hold", () => {
   const memory = { psi_full_avg10: 40, max_wait_seconds: 30 };
 
@@ -219,6 +251,32 @@ describe("holding at the front of the queue", () => {
     expect(order).toEqual(["first", "second"]);
     const [record] = readAdmissionHistory(`${config.dir}-history`, { labelContains: "first" });
     expect(record?.cpu_wait_ms).toBeGreaterThan(50);
+  });
+
+  test("with two slots, a second job starts beside a healthy one and a third waits", async () => {
+    const config = queue(2);
+    const options = (label: string): AdmissionAcquireOptions => {
+      const base = loaded(label, { now: 1.59 });
+      return {
+        ...base,
+        timeoutMs: 200,
+        hold: {
+          cpu: {
+            runnable_per_cpu: 2,
+            release_per_cpu: 1.5,
+            max_wait_seconds: 300,
+            settle_seconds: 0,
+          },
+        },
+      };
+    };
+    const first = await acquireAdmission(config, options("first"));
+    const second = await acquireAdmission(config, options("second"));
+    expect(second.waitedMs).toBeLessThan(150);
+    expect(admissionStatus(config).holders).toHaveLength(2);
+    await expect(acquireAdmission(config, options("third"))).rejects.toThrow("no res slot");
+    first.release();
+    second.release();
   });
 
   test("time behind a held job counts toward the next job's own limit", async () => {
