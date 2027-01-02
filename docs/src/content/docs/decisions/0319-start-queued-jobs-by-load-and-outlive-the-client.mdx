@@ -41,8 +41,9 @@ The signal has to tell a busy machine from an oversubscribed one.
    place. Jobs therefore start one at a time, and the memory check moves to the same point.
 3. **Lean toward starting.** A calm first reading starts the job at once (Windows needs about a
    tenth of a second to take it, and longer when the machine is nearly full). A high one is
-   confirmed over ten seconds by the median of the readings. A hold ends at a lower limit than
-   it began, and always ends at `max_wait_seconds`. Time spent behind another held job counts
+   confirmed over ten seconds, in which more than half of the readings have to stay over the
+   limit, so one spike cannot hold a healthy machine. A hold ends at a lower limit than it
+   began, and always ends at `max_wait_seconds`. Time spent behind another held job counts
    toward a job's own maximum, so holds do not add up along the queue. A hold never becomes a
    queue timeout. Once a processor hold has run to its maximum, the resource skips processor
    holds for three times that long (`rest_seconds`). Jobs that a loop starts one after another
@@ -111,11 +112,13 @@ different ages can share a queue directory.
 - Processes that the command leaves behind after it ends do not keep the slot. On Windows a
   forced kill of the supervisor ends the recorded command too, so the slot frees at once, and a
   program that Git Bash started for the command can outlive both.
-- If a resource's whole directory is removed, a new job takes it for a first use and can start
-  before the holders have restored their entries, which takes up to five seconds.
+- Holders take up to five seconds to restore entries that somebody removed. If a resource's whole
+  directory is gone, a new job takes it for a first use and can start before that. If only `held/`
+  is gone and the first new job, the one that noticed, is cancelled, the next one can too.
 - Load limits belong to the caller. A later job without them can take a free slot while an
   earlier job waits for load. Making it wait would impose one project's limits on another.
-- The time limit is checked after each reading, so a hold can pass it by one reading. On a
+- The first reading that ends after the time limit is the last, so a hold can pass its limit by
+  one reading. On a
   nearly full Windows machine that can take up to ten seconds.
 - During the rest after a full hold, a job can start into load that a hold would have waited out.
 - Where the start time cannot be read (Node on Windows), a command whose supervisor died cannot

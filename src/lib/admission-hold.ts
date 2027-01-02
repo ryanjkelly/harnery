@@ -9,7 +9,8 @@
  * - A calm first reading starts the job at once, with no sampling delay. On
  *   Windows the reading itself takes about 0.1 s, longer when nearly full.
  * - A high first reading is checked again over a few seconds, because one
- *   sample can land on a spike.
+ *   sample can land on a spike. Until the hold is confirmed, the job starts as
+ *   soon as half of the readings are below the limit.
  * - Beside jobs that started moments ago it waits a few seconds, until a
  *   reading can show them. Only measured load can hold it for longer.
  * - After the configured maximum the job starts anyway, and the next ones on
@@ -123,6 +124,8 @@ export class AdmissionHold {
   private readonly seam: HoldSeam;
   private samples: { at: number; value: number }[] = [];
   private highSince: number | undefined;
+  /** The load was over the limit for the whole confirming time, and has not eased since. */
+  private held = false;
   private settlingSince: number | undefined;
   private pausedAt: number | undefined;
   private pausedFor: HoldReason[] = [];
@@ -199,6 +202,8 @@ export class AdmissionHold {
     const cpu = this.settings.cpu;
     if (cpu && !cpuResting) {
       const reading = await this.seam.cpu();
+      // It can have taken seconds, and one that ends past the maximum is the last.
+      this.settle(true);
       if (reading) {
         pollMs = reading.intervalMs;
         const verdict = this.cpuVerdict(cpu, reading.runnablePerCpu);
@@ -221,8 +226,6 @@ export class AdmissionHold {
       }
     }
 
-    // The reading can have taken seconds itself.
-    this.settle(true);
     const states = over.map(
       ({ maxSeconds, ...state }): HoldState => ({
         ...state,
@@ -280,11 +283,22 @@ export class AdmissionHold {
     }
     this.samples.push({ at: now, value });
     this.samples = this.samples.filter((sample) => now - sample.at <= sustainedMs);
-    const typical = median(this.samples.map((sample) => sample.value));
-    const confirming = now - this.highSince < sustainedMs;
+    const values = this.samples.map((sample) => sample.value).sort((a, b) => a - b);
+    const typical = median(values);
+    if (!this.held) {
+      // The lower middle one: with few readings, a single spike would pull a median up.
+      const low = values[Math.floor((values.length - 1) / 2)] as number;
+      if (low < cpu.runnable_per_cpu) {
+        this.highSince = undefined;
+        return { over: false, confirming: false, value: typical };
+      }
+      this.held = now - this.highSince >= sustainedMs;
+      return { over: true, confirming: !this.held, value: typical };
+    }
     const release = cpu.release_per_cpu ?? 1 + ((cpu.runnable_per_cpu - 1) * 2) / 3;
-    const calm = confirming ? typical < cpu.runnable_per_cpu : typical <= release;
-    if (calm) this.highSince = undefined;
-    return { over: !calm, confirming, value: typical };
+    if (typical > release) return { over: true, confirming: false, value: typical };
+    this.held = false;
+    this.highSince = undefined;
+    return { over: false, confirming: false, value: typical };
   }
 }

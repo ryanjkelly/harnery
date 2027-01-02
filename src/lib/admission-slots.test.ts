@@ -246,7 +246,7 @@ describe("a holder that dies before its command", () => {
       updated_at: now,
       child: { pid: command, ...(start ? { start } : {}) },
     });
-    seedHeld(config, { pid: await gonePid(), job_dir });
+    seedHeld(config, { pid: await gonePid(), job_dir, acquired_at: now });
     expect(admissionStatus(config).holders).toMatchObject([
       { child: { pid: command }, unsupervised: true },
     ]);
@@ -255,6 +255,37 @@ describe("a holder that dies before its command", () => {
     );
     children[0]?.kill("SIGKILL");
     expect(await outcome(acquireAdmission(config, { label: "next", timeoutMs: 5_000 }))).toBe(
+      "started",
+    );
+  });
+
+  test("its ticket, if that could not be deleted, does not count the job twice", async () => {
+    const config = queue({ capacity: 2 });
+    const command = bystander();
+    const job_dir = join(config.dir, "job");
+    mkdirSync(job_dir);
+    const start = startToken(command);
+    const now = new Date().toISOString();
+    writeJobStatus(job_dir, {
+      schema_version: 1,
+      job_id: "job",
+      pid: 1,
+      state: "running",
+      started_at: now,
+      updated_at: now,
+      child: { pid: command, ...(start ? { start } : {}) },
+    });
+    const pid = await gonePid();
+    seedHeld(config, { pid, job_dir, acquired_at: now });
+    const tickets = join(config.dir, "res", "tickets");
+    mkdirSync(tickets);
+    writeFileSync(
+      join(tickets, `${Date.now() - 1_000}-${pid}-aaaaaaaa.json`),
+      JSON.stringify({ pid, job_dir, label: "seeded", created_at: now }),
+    );
+    const { holders, waiters } = admissionStatus(config);
+    expect([holders.length, waiters.length]).toEqual([1, 0]);
+    expect(await outcome(acquireAdmission(config, { label: "next", timeoutMs: 300 }))).toBe(
       "started",
     );
   });

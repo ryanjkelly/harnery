@@ -25,7 +25,7 @@ function simulate(
     ages?: (seconds: number) => number[];
     lagMs?: number;
     /** How long a reading takes. */
-    slowMs?: number;
+    slowMs?: (seconds: number) => number;
   },
 ) {
   let at = 0;
@@ -34,8 +34,8 @@ function simulate(
     now: () => at,
     memory: () => machine.memory?.(seconds()),
     cpu: async (): Promise<CpuLoadReading | undefined> => {
-      at += machine.slowMs ?? 0;
       const runnablePerCpu = machine.load?.(seconds());
+      at += machine.slowMs?.(seconds()) ?? 0;
       return runnablePerCpu === undefined
         ? undefined
         : {
@@ -147,16 +147,57 @@ describe("processor hold", () => {
   test("the time a reading takes counts toward the maximum", async () => {
     const run = await simulate(
       { cpu: { ...CPU, max_wait_seconds: 20 } },
-      { load: () => 4, slowMs: 9_900 },
+      { load: () => 4, slowMs: () => 9_900 },
     ).untilStart();
     // The reading that passes the limit is the last one.
     expect(run.gaveUp?.reason).toBe("cpu");
     expect(run.seconds).toBeLessThan(30);
     const once = await simulate(
       { cpu: { ...CPU, max_wait_seconds: 9 } },
-      { load: () => 4, slowMs: 9_900 },
+      { load: () => 4, slowMs: () => 9_900 },
     ).untilStart();
     expect(once.seconds).toBe(9.9);
+  });
+
+  test("a reading that ends past the maximum is the last, also beside a fresh job", async () => {
+    // Held, then calm in a reading that takes 9.9 s, while another job starts.
+    const load = (s: number) => (s < 294 ? 2.5 : 1);
+    for (const ages of [() => [], () => [0, 0]]) {
+      let readings = 0;
+      const run = await simulate(
+        { cpu: { ...CPU, max_wait_seconds: 300 } },
+        {
+          load,
+          ages,
+          slowMs: (s) => {
+            if (s < 298) return 0;
+            readings += 1;
+            return 9_900;
+          },
+        },
+      ).untilStart();
+      expect(readings).toBe(1);
+      expect(run.seconds).toBeLessThan(310);
+    }
+  });
+
+  test("a single spike never becomes a hold, however slow the readings are", async () => {
+    for (const slowMs of [0, 500, 6_000, 9_900]) {
+      for (const spikeAt of [0, 1, 2, 3]) {
+        let reading = 0;
+        const run = await simulate(
+          { cpu: { ...CPU, runnable_per_cpu: 2, release_per_cpu: 1.5, sustained_seconds: 15 } },
+          {
+            load: () => (reading++ === spikeAt ? 2.5 : 1.56),
+            ages: (s) => [s * 1_000, s * 1_000],
+            slowMs: () => slowMs,
+          },
+        ).untilStart();
+        expect(run.announced).toEqual([]);
+        expect(run.gaveUp).toBeUndefined();
+        expect(run.seconds).toBeLessThanOrEqual(30);
+      }
+    }
   });
 });
 

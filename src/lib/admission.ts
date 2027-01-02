@@ -426,7 +426,9 @@ function listLive(
     }
     const age = now - Date.parse(entry.created_at);
     const run = runOf(entry);
-    if (run === "gone" && !entry.child && entry.job_dir) {
+    // Only for a held entry: a ticket has no command, and one that could not be
+    // deleted would count its job a second time.
+    if (run === "gone" && entry.acquired_at && !entry.child && entry.job_dir) {
       // The supervisor may have died before it could add its command here. The
       // job's own record names it as well.
       const child = readJobStatus(entry.job_dir)?.child;
