@@ -7,8 +7,8 @@
  * agent's shell command at PreToolUse instead, so each heavy check waits for a
  * slot on a machine-wide admission resource.
  *
- * Enabled only when the project config names a resource
- * (`admission.guard.resource`). It finds each simple command that is a heavy
+ * Enabled only when the project config names a resource for heavy checks
+ * (`admission.guard.resource`) or programs (`admission.guard.programs`). It finds each simple command that is a heavy
  * check and inserts `<bin> admission run --resource <name> --label 'agent:
  * ...' --` in front of it, after any leading VAR=value assignments. The rest
  * of the command (cd, pipes, redirects, && chains) is left byte for byte.
@@ -23,12 +23,20 @@
  *   - bash/sh -c '<script>' whose script contains one of the above
  * Watch modes, --help/--version, and named-file test runs are left alone.
  *
+ * A configured program is matched by the file name of the executable, also
+ * through a variable set earlier in the same command (`B=/opt/x/tool; "$B" -b`).
+ * It runs as a durable job (`admission run --durable`), because such a program
+ * runs for minutes and a shell time limit would otherwise stop it. A program
+ * that reads the shell's own input keeps the plain form: a durable job has none.
+ *
  * Passes through untouched: non-shell tools; a command that already runs
  * `admission run` or `heavy-slot`; HARNERY_ADMISSION_SKIP=1 in the command or
  * the hook's environment; HARNERY_ADMISSION_HELD in the hook's environment
  * (the session already holds a slot); text inside quotes, heredocs, and
  * comments. Any parse failure means no rewrite.
  */
+
+import type { AdmissionGuardProgram } from "../config.ts";
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/;
 const RESERVED = new Set([
@@ -52,6 +60,25 @@ const OPERATORS = [...REDIRECTS, ";;&", ";;", ";&", "&&", "||", "|&"];
 const HEAVY_SCRIPTS = /^(build|typecheck|type-check|typecheck:.*|check-types|tsc)$/;
 const TEST_SCRIPTS = /^(test|test:.*)$/;
 const SHELLS = new Set(["bash", "sh", "dash", "zsh"]);
+/** Commands that run another command: their flags that take a value, and leading operands. */
+const WRAPPERS: Record<string, { valueFlags: string[]; operands?: number; needs?: string }> = {
+  timeout: { valueFlags: ["-k", "--kill-after", "-s", "--signal"], operands: 1 },
+  nice: { valueFlags: ["-n", "--adjustment"] },
+  ionice: { valueFlags: ["-c", "--class", "-n", "--classdata"] },
+  env: { valueFlags: ["-u", "--unset", "-C", "--chdir"] },
+  stdbuf: { valueFlags: ["-i", "-o", "-e", "--input", "--output", "--error"] },
+  exec: { valueFlags: [] },
+  nohup: { valueFlags: [] },
+  setsid: { valueFlags: [] },
+  time: { valueFlags: ["-f", "--format", "-o", "--output"] },
+  command: { valueFlags: [] },
+  // Without --scope it starts a service and returns at once.
+  "systemd-run": {
+    valueFlags: ["-p", "--property", "-u", "--unit", "-E", "--setenv", "--slice", "--nice"],
+    needs: "--scope",
+  },
+};
+const DECLARE = new Set(["export", "local", "readonly", "declare", "typeset"]);
 const SHELL_C_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
 const WATCH_FLAGS = new Set(["-w", "--watch", "--watchAll"]);
 const TSC_INFO_FLAGS = new Set([
@@ -141,12 +168,42 @@ interface Word {
   start: number;
   end: number;
   quoted: boolean;
+  /** `NAME=...` with the name and the equals sign outside quotes. */
+  assignment: boolean;
 }
 
 type Lexeme = { kind: "word"; word: Word } | { kind: "op"; op: string; start: number };
 
+/** One simple command, and what its surroundings say about it. */
+interface SimpleCommand {
+  /** Argument words, without assignments, redirects and reserved words. Empty for a bare assignment. */
+  words: Word[];
+  /** Leading `NAME=value` words. */
+  assignments: Word[];
+  /** A pipe or a redirect feeds its standard input. */
+  stdin: boolean;
+  /** An argument is a process substitution, which only this shell's own child can open. */
+  substitution: boolean;
+}
+
+export interface GuardRules {
+  /** Resource for the built-in heavy checks; they are left alone without it. */
+  resource?: string;
+  programs?: AdmissionGuardProgram[];
+  /** The shell-ready command that takes a slot, up to its own options. */
+  wrapper: (resource: string, durable: boolean) => string;
+  /** Inserted between the wrapper's `--` and the command. */
+  runner?: string;
+}
+
+export interface GuardedCommand {
+  command: string;
+  /** What was queued, in order: the resource, and the program when a rule named it. */
+  queued: { resource: string; program?: string; durable: boolean }[];
+}
+
 function baseName(value: string): string {
-  return value.split("/").at(-1) ?? value;
+  return value.split(/[\\/]/).at(-1) ?? value;
 }
 
 /**
@@ -237,7 +294,13 @@ function lex(src: string): Lexeme[] {
         i += 1;
       }
     }
-    const word: Word = { value, start, end: Math.min(i, n), quoted };
+    const word: Word = {
+      value,
+      start,
+      end: Math.min(i, n),
+      quoted,
+      assignment: ASSIGNMENT.test(src.slice(start, i)),
+    };
     if (pendingHeredoc) {
       heredocs.push({ end: word.value, tabs: pendingHeredoc === "<<-" });
       pendingHeredoc = null;
@@ -247,15 +310,26 @@ function lex(src: string): Lexeme[] {
   return out;
 }
 
-/**
- * Each simple command as its argument words: leading assignments, redirect
- * targets, and reserved words removed.
- */
-function simpleCommands(tokens: Lexeme[]): Word[][] {
-  const commands: Word[][] = [];
-  let words: Word[] = [];
-  let prefixDone = false;
+/** Every simple command, in order, split at the shell's separators. */
+function simpleCommands(tokens: Lexeme[]): SimpleCommand[] {
+  const commands: SimpleCommand[] = [];
+  const empty = (stdin: boolean): SimpleCommand => ({
+    words: [],
+    assignments: [],
+    stdin,
+    substitution: false,
+  });
+  let current = empty(false);
   let skipNext = false;
+  const finish = (piped: boolean): void => {
+    if (current.words.length || current.assignments.length) {
+      commands.push(current);
+      current = empty(piped);
+    } else if (piped) {
+      current.stdin = true;
+    }
+    skipNext = false;
+  };
   for (let k = 0; k < tokens.length; k++) {
     const token = tokens[k] as Lexeme;
     const next = tokens[k + 1];
@@ -271,13 +345,27 @@ function simpleCommands(tokens: Lexeme[]): Word[][] {
     }
     if (token.kind === "op") {
       if (SEPARATORS.has(token.op)) {
-        if (words.length) commands.push(words);
-        words = [];
-        prefixDone = false;
-        skipNext = false;
-      } else {
-        skipNext = true;
+        finish(token.op === "|" || token.op === "|&");
+        continue;
       }
+      const substitution =
+        (token.op === "<" || token.op === ">") &&
+        next?.kind === "op" &&
+        next.op === "(" &&
+        next.start === token.start + 1;
+      if (substitution && !skipNext) {
+        current.substitution = true;
+      } else if (token.op.startsWith("<") && token.op !== "<&") {
+        const empties =
+          token.op === "<" && next?.kind === "word" && next.word.value === "/dev/null";
+        const before = tokens[k - 1];
+        const other =
+          before?.kind === "word" &&
+          before.word.end === token.start &&
+          /^[1-9]\d*$/.test(before.word.value);
+        if (!empties && !other) current.stdin = true;
+      }
+      skipNext = true;
       continue;
     }
     const word = token.word;
@@ -285,14 +373,16 @@ function simpleCommands(tokens: Lexeme[]): Word[][] {
       skipNext = false;
       continue;
     }
-    if (!words.length && !word.quoted) {
-      if (RESERVED.has(word.value)) continue;
-      if (!prefixDone && ASSIGNMENT.test(word.value)) continue;
+    if (!current.words.length) {
+      if (!word.quoted && !current.assignments.length && RESERVED.has(word.value)) continue;
+      if (word.assignment) {
+        current.assignments.push(word);
+        continue;
+      }
     }
-    prefixDone = true;
-    words.push(word);
+    current.words.push(word);
   }
-  if (words.length) commands.push(words);
+  finish(false);
   return commands;
 }
 
@@ -357,50 +447,147 @@ function skipFlags(args: string[], valueFlags: Set<string>): number {
   return i;
 }
 
-/** True when this simple command is a heavy check. */
-function isHeavy(words: Word[], depth = 0): boolean {
-  let args = words.map((word) => word.value);
-  // Wrappers that are binaries (timeout, nice, nohup, env, stdbuf) or keywords.
-  while (args.length) {
-    const cmd = baseName(args[0] as string);
-    if (cmd === "timeout") {
-      let j = 1;
-      while (j < args.length && (args[j] as string).startsWith("-")) {
-        j += ["-k", "--kill-after", "-s", "--signal"].includes(args[j] as string) ? 2 : 1;
-      }
-      args = args.slice(j + 1);
-    } else if (cmd === "nice") {
-      if (args[1] === "-n") args = args.slice(3);
-      else if (args[1] !== undefined && /^-\d+$/.test(args[1])) args = args.slice(2);
-      else args = args.slice(1);
-    } else if (["nohup", "time", "command", "exec", "stdbuf", "env"].includes(cmd)) {
-      if (cmd === "command" && (args[1] === "-v" || args[1] === "-V")) return false;
-      let j = 1;
-      while (
-        j < args.length &&
-        ((args[j] as string).startsWith("-") ||
-          (cmd === "env" && ASSIGNMENT.test(args[j] as string)))
-      ) {
-        j += 1;
-      }
-      args = args.slice(j);
-    } else {
-      break;
+/**
+ * How many leading arguments only run the rest (timeout 60, nice -n 5, env
+ * A=b, time), or -1 for a shell builtin with options of its own: `command -v`
+ * only asks about a name, and a wrapper cannot go between `exec -a` and its value.
+ */
+function wrapperLength(args: string[]): number {
+  let at = 0;
+  while (at < args.length) {
+    const cmd = baseName(args[at] as string);
+    const wrapper = Object.hasOwn(WRAPPERS, cmd) ? WRAPPERS[cmd] : undefined;
+    if (!wrapper || (wrapper.needs && !args.includes(wrapper.needs, at))) break;
+    at += 1;
+    if ((cmd === "command" || cmd === "exec") && args[at]?.startsWith("-")) return -1;
+    while (at < args.length) {
+      const arg = args[at] as string;
+      if (arg.startsWith("-")) at += wrapper.valueFlags.includes(arg) ? 2 : 1;
+      else if ((cmd === "env" || cmd === "time") && ASSIGNMENT.test(arg)) at += 1;
+      else break;
+    }
+    at += wrapper.operands ?? 0;
+  }
+  return at;
+}
+
+/** The script of `bash -c '<script>'`, or undefined for any other command. */
+function shellScript(args: string[]): string | undefined {
+  if (!SHELLS.has(baseName(args[0] ?? "").replace(/\.exe$/i, ""))) return undefined;
+  const flag = args.findIndex((arg, k) => k > 0 && SHELL_C_FLAG.test(arg));
+  return flag === -1 ? undefined : args[flag + 1];
+}
+
+/** Variables set to plain text earlier in the same command line. */
+type Variables = Map<string, string>;
+
+function expand(value: string, variables: Variables): string {
+  return value.replace(
+    /\$(?:\{(\w+)(?::?-([^}]*))?\}|(\w+))/g,
+    (whole, braced: string | undefined, fallback: string | undefined, bare: string | undefined) =>
+      variables.get((braced ?? bare) as string) ?? fallback ?? whole,
+  );
+}
+
+function remember(command: SimpleCommand, variables: Variables): void {
+  const set = DECLARE.has(command.words[0]?.value ?? "")
+    ? command.words.filter((word) => word.assignment)
+    : command.words.length
+      ? [] // NAME=value in front of a command does not reach that command's own words
+      : command.assignments;
+  for (const { value } of set) {
+    const at = value.indexOf("=");
+    variables.set(value.slice(0, at), expand(value.slice(at + 1), variables));
+  }
+}
+
+/** The command's arguments with variables filled in; an unquoted one splits into words. */
+function expandedArgs(words: Word[], variables: Variables): string[] {
+  return words.flatMap((word) => {
+    const value = expand(word.value, variables);
+    return word.quoted || value === word.value ? [value] : value.split(/\s+/).filter(Boolean);
+  });
+}
+
+/** True when the executable's file name is `program`, with or without a version or `.exe`. */
+function isProgram(executable: string, program: string): boolean {
+  const name = baseName(executable)
+    .toLowerCase()
+    .replace(/\.exe$/, "");
+  const wanted = program.toLowerCase().replace(/\.exe$/, "");
+  return name.startsWith(wanted) && /^(?:[-_]?\d[\w.]*)?$/.test(name.slice(wanted.length));
+}
+
+function matchProgram(
+  args: string[],
+  programs: AdmissionGuardProgram[],
+): AdmissionGuardProgram | undefined {
+  const end = args.indexOf("--");
+  // What follows `--` belongs to a script the program runs, not to the program.
+  const own = args.slice(1, end === -1 ? undefined : end);
+  const has = (flags: string[]): boolean =>
+    own.some((arg) => flags.some((flag) => arg === flag || arg.startsWith(`${flag}=`)));
+  return programs.find(
+    (rule) =>
+      isProgram(args[0] ?? "", rule.program) &&
+      (!rule.args_any || has(rule.args_any)) &&
+      !has(rule.args_none ?? []),
+  );
+}
+
+interface Match {
+  resource: string;
+  program?: AdmissionGuardProgram;
+  /** Shown in the queue; the command as written when absent. */
+  label?: string;
+}
+
+/** The slot a simple command needs, or undefined when it can just run. */
+function classify(
+  command: SimpleCommand,
+  rules: GuardRules,
+  variables: Variables,
+  functions: Set<string>,
+  depth = 0,
+): Match | undefined {
+  const literal = command.words.map((word) => word.value);
+  const expanded = expandedArgs(command.words, variables);
+  const wrapped = wrapperLength(expanded);
+  if (wrapped === -1) return undefined;
+  const args = expanded.slice(wrapped);
+  const script = shellScript(args);
+  if (script !== undefined) {
+    if (depth >= 2) return undefined;
+    const inner = simpleCommands(lex(script));
+    const known = new Map(variables);
+    const found = inner.flatMap((each) => {
+      const match = classify(each, rules, known, functions, depth + 1);
+      remember(each, known);
+      return match ? [{ ...match, label: undefined }] : [];
+    });
+    return found.find((match) => match.program) ?? found[0];
+  }
+  if (!command.substitution && !functions.has(literal[0] ?? "")) {
+    const program = matchProgram(args, rules.programs ?? []);
+    if (program) {
+      return {
+        resource: program.resource,
+        program,
+        label: [baseName(args[0] as string), ...args.slice(1)].join(" "),
+      };
     }
   }
+  const plain = wrapperLength(literal);
+  return rules.resource && plain !== -1 && isHeavy(literal.slice(plain))
+    ? { resource: rules.resource }
+    : undefined;
+}
+
+/** True when these arguments, without wrappers, are a heavy check. */
+function isHeavy(args: string[]): boolean {
   if (!args.length) return false;
   const cmd = baseName(args[0] as string);
   const rest = args.slice(1);
-  if (SHELLS.has(cmd) && depth < 2) {
-    for (let k = 0; k < rest.length; k++) {
-      if (SHELL_C_FLAG.test(rest[k] as string) && k + 1 < rest.length) {
-        return simpleCommands(lex(rest[k + 1] as string)).some((inner) =>
-          isHeavy(inner, depth + 1),
-        );
-      }
-    }
-    return false;
-  }
   if (cmd === "tsc") return tscHeavy(rest);
   if (cmd === "next") return runBin("next", rest);
   if (cmd === "node") {
@@ -453,9 +640,18 @@ function isHeavy(words: Word[], depth = 0): boolean {
 
 /**
  * Offset to insert the wrapper: before binary wrappers, after the shell
- * keywords and builtins that `admission run` could not exec.
+ * keywords and builtins that `admission run` could not exec. Also after
+ * `setsid`, which would return at once and free the slot while the command
+ * still runs.
  */
 function insertionPoint(words: Word[]): number {
+  const values = words.map((word) => word.value);
+  const leading = values.slice(0, Math.max(0, wrapperLength(values)));
+  const session = leading.map(baseName).lastIndexOf("setsid");
+  if (session !== -1) {
+    const after = words.slice(session + 1).find((word) => !word.value.startsWith("-"));
+    if (after) return after.start;
+  }
   for (let k = 0; k < words.length; k++) {
     const word = words[k] as Word;
     const keyword =
@@ -463,7 +659,7 @@ function insertionPoint(words: Word[]): number {
       (word.value === "time" ||
         word.value === "command" ||
         word.value === "exec" ||
-        (word.value === "-p" && k > 0 && words[k - 1]?.value === "time"));
+        (k > 0 && words[0]?.value === "time" && (word.value === "-p" || word.assignment)));
     if (!keyword) return word.start;
   }
   return (words[0] as Word).start;
@@ -485,33 +681,55 @@ function alreadyAdmitted(words: Word[]): boolean {
   return at !== -1 && values[at + 1] === "run";
 }
 
+/** Names the command line defines as shell functions, which no other process can run. */
+function definedFunctions(tokens: Lexeme[]): Set<string> {
+  const names = new Set<string>();
+  tokens.forEach((token, k) => {
+    const [open, close] = [tokens[k + 1], tokens[k + 2]];
+    if (token.kind !== "word" || open?.kind !== "op" || close?.kind !== "op") return;
+    if (open.op === "(" && close.op === ")") names.add(token.word.value);
+  });
+  return names;
+}
+
 /**
- * Return the command with each heavy simple command wrapped in `wrapper`
- * (a shell-ready prefix such as `harn admission run --resource build`), or
- * null when nothing changes.
+ * Put each simple command that needs a slot behind `admission run`, or return
+ * null when nothing changes. Everything else stays byte for byte.
  */
-export function rewriteHeavyCommand(command: string, wrapper: string): string | null {
+export function rewriteForAdmission(command: string, rules: GuardRules): GuardedCommand | null {
   if (command.includes(ADMISSION_SKIP_PREFIX)) return null;
-  const commands = simpleCommands(lex(command));
-  if (commands.some(alreadyAdmitted)) return null;
-  const inserts: { at: number; text: string }[] = [];
-  for (const words of commands) {
-    if (!isHeavy(words)) continue;
+  const tokens = lex(command);
+  const commands = simpleCommands(tokens);
+  if (commands.some(({ words }) => alreadyAdmitted(words))) return null;
+  const functions = definedFunctions(tokens);
+  const variables: Variables = new Map();
+  const queued: GuardedCommand["queued"] = [];
+  let out = "";
+  let copied = 0;
+  for (const simple of commands) {
+    const { words } = simple;
+    const match = words.length ? classify(simple, rules, variables, functions) : undefined;
+    remember(simple, variables);
+    if (!match) continue;
     const at = insertionPoint(words);
-    let label = command
-      .slice((words[0] as Word).start, (words.at(-1) as Word).end)
+    let label = (match.label ?? command.slice((words[0] as Word).start, (words.at(-1) as Word).end))
       .split(/\s+/)
       .filter(Boolean)
       .join(" ");
     if (label.length > LABEL_MAX) label = `${label.slice(0, LABEL_MAX - 1)}~`;
-    inserts.push({ at, text: `${wrapper} --label ${shellQuote(`agent: ${label}`)} -- ` });
+    const durable = match.program !== undefined && !simple.stdin;
+    const wrapper = rules.wrapper(match.resource, durable);
+    out +=
+      `${command.slice(copied, at)}${wrapper} --label ${shellQuote(`agent: ${label}`)} -- ` +
+      (rules.runner ? `${rules.runner} ` : "");
+    copied = at;
+    queued.push({
+      resource: match.resource,
+      ...(match.program ? { program: match.program.program } : {}),
+      durable,
+    });
   }
-  if (!inserts.length) return null;
-  let out = command;
-  for (const { at, text } of inserts.sort((a, b) => b.at - a.at)) {
-    out = out.slice(0, at) + text + out.slice(at);
-  }
-  return out;
+  return queued.length ? { command: out + command.slice(copied), queued } : null;
 }
 
 const SHELL_TOOLS = new Set(["bash", "shell", "shell_command", "exec_command", "local_shell"]);
@@ -525,17 +743,20 @@ export function shellToolName(toolName: unknown): string | null {
 
 export interface AdmissionRewrite {
   updatedInput: Record<string, unknown>;
+  queued: GuardedCommand["queued"];
 }
 
 /**
- * Rewrite a shell tool's input so its heavy checks queue for admission.
+ * Rewrite a shell tool's input so its heavy commands queue for admission.
  * Handles `command` or `cmd` as a string, or as an argv such as
- * ["bash", "-lc", "<script>"]. Returns null when nothing changes.
+ * ["bash", "-lc", "<script>"]. With `posixOnly`, an input that does not name
+ * its shell is left alone. Returns null when nothing changes.
  */
 export function admissionRewriteForTool(
   toolName: unknown,
   toolInput: unknown,
-  wrapper: string,
+  rules: GuardRules,
+  posixOnly = false,
 ): AdmissionRewrite | null {
   if (shellToolName(toolName) === null) return null;
   let input = toolInput;
@@ -551,23 +772,33 @@ export function admissionRewriteForTool(
   for (const key of ["command", "cmd"]) {
     const value = record[key];
     if (typeof value === "string") {
-      const next = rewriteHeavyCommand(value, wrapper);
-      return next === null ? null : { updatedInput: { ...record, [key]: next } };
+      if (posixOnly) return null;
+      const next = rewriteForAdmission(value, rules);
+      return next && { updatedInput: { ...record, [key]: next.command }, queued: next.queued };
     }
     if (Array.isArray(value) && value.length && value.every((v) => typeof v === "string")) {
       const argv = value as string[];
       if (
         argv.length >= 3 &&
-        SHELLS.has(baseName(argv[0] as string)) &&
+        SHELLS.has(baseName(argv[0] as string).replace(/\.exe$/i, "")) &&
         SHELL_C_FLAG.test(argv[argv.length - 2] as string)
       ) {
-        const next = rewriteHeavyCommand(argv[argv.length - 1] as string, wrapper);
-        return next === null
-          ? null
-          : { updatedInput: { ...record, [key]: [...argv.slice(0, -1), next] } };
+        const next = rewriteForAdmission(argv[argv.length - 1] as string, rules);
+        return (
+          next && {
+            updatedInput: { ...record, [key]: [...argv.slice(0, -1), next.command] },
+            queued: next.queued,
+          }
+        );
       }
-      const next = rewriteHeavyCommand(argv.map(shellQuote).join(" "), wrapper);
-      return next === null ? null : { updatedInput: { ...record, [key]: ["bash", "-c", next] } };
+      if (posixOnly) return null;
+      const next = rewriteForAdmission(argv.map(shellQuote).join(" "), rules);
+      return (
+        next && {
+          updatedInput: { ...record, [key]: ["bash", "-c", next.command] },
+          queued: next.queued,
+        }
+      );
     }
   }
   return null;
@@ -575,8 +806,10 @@ export function admissionRewriteForTool(
 
 export interface AdmissionHookInput {
   adapter: string;
-  /** Admission resource the project's guard queues on. */
-  resource: string;
+  /** Admission resource for heavy checks (`admission.guard.resource`). */
+  resource?: string;
+  /** Programs queued by name (`admission.guard.programs`). */
+  programs?: AdmissionGuardProgram[];
   /** Host bin name used in the wrapper and the agent-facing note. */
   bin: string;
   /**
@@ -591,17 +824,64 @@ export interface AdmissionHookInput {
   /** True when HARNERY_ADMISSION_SKIP=1 or HARNERY_ADMISSION_HELD is set for the hook. */
   skip?: boolean;
   platform?: string;
+  /** False when the host bin is known to be missing from the shell's PATH. */
+  binAvailable?: boolean;
 }
 
 /**
- * The PreToolUse output that queues a shell command's heavy checks, or null
+ * Whether the agent's shell shares this process's machine and reads POSIX
+ * syntax. A Linux hook that sees a Windows workspace is serving a shell on the
+ * Windows side, whose work this machine's queue does not count. On Windows
+ * itself, Claude Code's Bash tool is Git Bash; a tool that does not say which
+ * shell it uses may be PowerShell, which drops `--` and rewrites quotes.
+ */
+function shellSupport(input: AdmissionHookInput): "any" | "named-shell" | "none" {
+  const cwd = typeof input.cwd === "string" ? input.cwd : "";
+  if (cwd.startsWith("\\\\")) return "none";
+  if (input.platform !== "win32") return /^[A-Za-z]:[\\/]/.test(cwd) ? "none" : "any";
+  if (input.binAvailable === false) return "none";
+  return input.adapter === "claude-code" ? "any" : "named-shell";
+}
+
+/**
+ * On Windows a native process cannot start the scripts Git Bash runs by name
+ * (`npx`, `tsc`), so the slot hands the command back to the same bash. That
+ * bash stays as the command's parent, which is how a cancel finds the rest.
+ */
+const GIT_BASH_RUNNER = `"$BASH" -c '"$@"; exit $?' bash`;
+
+/** What the agent needs to know about a command that was changed under it. */
+function queueNote(bin: string, queued: GuardedCommand["queued"]): string {
+  const resources = [...new Set(queued.map((each) => each.resource))];
+  const names = [...new Set(queued.flatMap((each) => each.program ?? []))];
+  const checks = queued.some((each) => !each.program);
+  const what = [
+    ...(checks ? ["heavy check"] : []),
+    ...names.map((name) => `\`${name}\` launch`),
+  ].join(" and ");
+  const slots = resources.map((name) => `\`${name}\``).join(" and ");
+  const status = resources.length === 1 ? ` --resource ${shellQuote(resources[0] as string)}` : "";
+  return (
+    `Harnery queued this command's ${what} for a machine-wide ${slots} admission slot, so it ` +
+    `may wait first; \`${bin} admission status${status}\` shows the queue. ` +
+    (queued.some((each) => each.durable)
+      ? `The ${names.map((name) => `\`${name}\``).join(" and ")} launch runs as a job of its own: ` +
+        `if this shell is stopped or reaches its time limit, queued or running, the job carries ` +
+        `on, so do not start it again. Its job directory is on stderr and in \`${bin} admission ` +
+        `jobs\`; \`${bin} admission attach <job-dir>\` shows all of its output and ` +
+        `\`${bin} admission cancel <job-dir>\` stops it. `
+      : "") +
+    `Prefix ${ADMISSION_SKIP_PREFIX} to run ungated on purpose.`
+  );
+}
+
+/**
+ * The PreToolUse output that queues a shell command's heavy commands, or null
  * to let the command run as written. Claude Code applies `updatedInput`
  * under the session's own permission rules, so no decision is sent, and its
  * Bash timeout is raised to the maximum because a queued wait counts against
  * it. Codex applies a rewrite only beside `permissionDecision: "allow"`.
- * Cursor and OpenCode have no rewrite channel. Windows-native shells (a
- * drive-letter or UNC workspace) are outside the machine whose queue this
- * guards.
+ * Cursor and OpenCode have no rewrite channel.
  */
 export function admissionHookOutput(input: AdmissionHookInput): Record<string, unknown> | null {
   if (input.skip) return null;
@@ -611,12 +891,23 @@ export function admissionHookOutput(input: AdmissionHookInput): Record<string, u
     input.adapter !== "antigravity"
   )
     return null;
-  const cwd = typeof input.cwd === "string" ? input.cwd : "";
-  if (input.platform === "win32" || /^(?:\\\\|[A-Za-z]:[\\/])/.test(cwd)) return null;
-  const wrapper =
-    `${shellQuote(input.bin)} admission run --resource ${shellQuote(input.resource)}` +
-    (input.projectRoot ? ` --project-root ${shellQuote(input.projectRoot)}` : "");
-  const rewrite = admissionRewriteForTool(input.toolName, input.toolInput, wrapper);
+  const support = shellSupport(input);
+  if (support === "none") return null;
+  const rules: GuardRules = {
+    ...(input.resource ? { resource: input.resource } : {}),
+    ...(input.programs ? { programs: input.programs } : {}),
+    wrapper: (resource, durable) =>
+      `${shellQuote(input.bin)} admission run ${durable ? "--durable " : ""}` +
+      `--resource ${shellQuote(resource)}` +
+      (input.projectRoot ? ` --project-root ${shellQuote(input.projectRoot)}` : ""),
+    ...(input.platform === "win32" ? { runner: GIT_BASH_RUNNER } : {}),
+  };
+  const rewrite = admissionRewriteForTool(
+    input.toolName,
+    input.toolInput,
+    rules,
+    support === "named-shell",
+  );
   if (!rewrite) return null;
   const updatedInput = rewrite.updatedInput;
   if (input.adapter === "antigravity") {
@@ -637,11 +928,7 @@ export function admissionHookOutput(input: AdmissionHookInput): Record<string, u
         updatedInput.timeout = BASH_TIMEOUT_MAX_MS;
       }
     }
-    output.additionalContext =
-      `Harnery queued this command's heavy check for a machine-wide \`${input.resource}\` ` +
-      `admission slot, so it may wait first; \`${input.bin} admission status --resource ` +
-      `${input.resource}\` shows the queue. Prefix ${ADMISSION_SKIP_PREFIX} to run a check ` +
-      `ungated on purpose.`;
+    output.additionalContext = queueNote(input.bin, rewrite.queued);
   }
   return { hookSpecificOutput: output };
 }

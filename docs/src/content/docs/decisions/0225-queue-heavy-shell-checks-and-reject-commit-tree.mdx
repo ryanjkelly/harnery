@@ -38,7 +38,7 @@ test runs pass. Claude Code receives `updatedInput` with no permission decision,
 so its own permission rules still apply, and its Bash timeout rises to the
 10-minute maximum because the queued wait counts against it. Codex requires
 `permissionDecision: "allow"` beside `updatedInput`. Cursor and OpenCode have no
-rewrite channel and pass through, as do Windows-native shells.
+rewrite channel and pass through, as do Windows-native shells (amended below).
 `HARNERY_ADMISSION_SKIP=1` on the command or in the hook's environment, an
 inherited `HARNERY_ADMISSION_HELD`, or a command that already runs
 `admission run` skips the rewrite. Any failure runs the command as written.
@@ -67,3 +67,44 @@ and argv tool inputs, both adapters' output shapes, the pass-through cases, and
 a rewritten command run in bash with a stub wrapper that keeps `cd`, pipes, and
 the exit code. An agent-hook test confirms the rewrite appears only once the
 config names a resource and that `commit-tree` is denied.
+
+## Amendment, 2027-01-02: programs by name, and Git Bash on Windows
+
+The guard knew checks and builds only. A program an agent starts directly, such as
+a renderer, went straight to the processors, even where a project's own wrapper
+for it queues. Separately, the guard ignored every Windows shell. That is right for
+a Windows shell served by hooks inside WSL, whose work runs on another system. It
+was wrong for Harnery running on Windows itself.
+
+**Programs.** `admission.guard.programs` maps the file name of an executable to a
+resource, with `args_any` and `args_none` to leave light uses alone. Nothing is built
+in. The match covers the same positions as a heavy check, plus a variable set to
+plain text earlier in the command, because that is how scripts usually hold a long
+path. An entry counts only when its resource is declared, so one switch turns off
+both the queue and the match.
+
+**Always durable.** A matched program becomes a job of its own ([ADR
+0319](/decisions/0319-start-queued-jobs-by-load-and-outlive-the-client/)) in foreground and
+background shells alike. Both have limits, and waiting in a queue makes reaching
+them likelier. The cost is that stopping the shell no longer stops the program;
+`admission cancel` does. Checks keep the plain form: they are short, and an agent
+that stops one wants it gone. A program fed by a pipe or a redirect also keeps the
+plain form, because a durable job has no input.
+
+**Windows.** Claude Code's Bash tool is Git Bash there, so its commands get the same
+rewrite. Two things differ. A native process cannot start the scripts Git Bash
+runs by name, so the slot hands the command back to the same bash. And nothing is
+rewritten when Git Bash could not find the program that would do the queueing.
+PowerShell is left alone: in a test, Windows PowerShell dropped the bare `--`, removed
+embedded double quotes and broke an argument ending in a backslash. A tool that
+does not name its shell on Windows is treated as PowerShell.
+
+Two faults in durable jobs on Windows came out of this and are fixed. Programs built
+on the Git Bash runtime lost all their output, because they cannot write to a
+file another process opened for appending. A cancel also missed them, because that
+runtime breaks the parent links Windows records; cancel now asks its own `ps`.
+
+**Checked with.** Unit cases for each launch form and each exclusion, a full agent-hook
+run per adapter, and rewritten commands run by a real bash through the real command
+line, on Linux and on Windows. Replaying about 71,000 recorded shell commands through
+the old and the new guard gave identical results for checks.

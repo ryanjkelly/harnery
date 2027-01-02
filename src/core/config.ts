@@ -1178,8 +1178,53 @@ export interface AdmissionResourceConfig {
 
 export interface AdmissionProjectConfig {
   resources: Record<string, AdmissionResourceConfig>;
-  /** Present when the agent hook should wrap heavy shell commands in a slot. */
-  guard?: { resource: string };
+  /** Present when the agent hook should wrap shell commands in a slot. */
+  guard?: {
+    /** Resource for heavy checks: type checks, full test suites, builds. */
+    resource?: string;
+    programs?: AdmissionGuardProgram[];
+  };
+}
+
+/** A program the agent hook queues by the file name of its executable. */
+export interface AdmissionGuardProgram {
+  program: string;
+  resource: string;
+  /** Queue only a launch with at least one of these arguments. */
+  args_any?: string[];
+  /** Never queue a launch with one of these arguments. */
+  args_none?: string[];
+}
+
+/**
+ * Entries of `guard.programs`. One that is malformed, or whose resource is not
+ * declared under `resources`, is dropped whole: ignoring only a bad filter
+ * would queue launches the project meant to leave alone, and dropping the
+ * resource on one machine has to switch its programs off there too.
+ */
+function readGuardPrograms(
+  value: unknown,
+  resources: Record<string, AdmissionResourceConfig>,
+): AdmissionGuardProgram[] {
+  if (!Array.isArray(value)) return [];
+  const flags = (raw: unknown): boolean =>
+    raw === undefined ||
+    (Array.isArray(raw) && raw.length > 0 && raw.every((flag) => typeof flag === "string" && flag));
+  return value.flatMap((raw) => {
+    if (!raw || typeof raw !== "object") return [];
+    const { program, resource, args_any, args_none } = raw as Record<string, unknown>;
+    if (typeof program !== "string" || !program || /[\\/\s]/.test(program)) return [];
+    if (typeof resource !== "string" || !Object.hasOwn(resources, resource)) return [];
+    if (!flags(args_any) || !flags(args_none)) return [];
+    return [
+      {
+        program,
+        resource,
+        ...(args_any ? { args_any: args_any as string[] } : {}),
+        ...(args_none ? { args_none: args_none as string[] } : {}),
+      },
+    ];
+  });
 }
 
 /** A number of seconds from 0 to `max`, where 0 is a meaningful setting; else undefined. */
@@ -1233,7 +1278,10 @@ function readCpuHold(value: unknown): Pick<AdmissionResourceConfig, "defer_on_cp
  *       "defer_on_cpu": { "runnable_per_cpu": 1.75, "max_wait_seconds": 300 }
  *     }
  *   },
- *   "guard": { "resource": "build" }
+ *   "guard": {
+ *     "resource": "build",
+ *     "programs": [{ "program": "encoder", "resource": "build", "args_any": ["--batch"] }]
+ *   }
  * }
  * ```
  *
@@ -1274,11 +1322,18 @@ export function readAdmissionConfig(coordRoot?: string | null): AdmissionProject
       };
     }
   }
-  const guard = record.guard as { resource?: unknown } | undefined;
+  const guard = record.guard as { resource?: unknown; programs?: unknown } | undefined;
+  const checks = typeof guard?.resource === "string" ? guard.resource : "";
+  const programs = readGuardPrograms(guard?.programs, resources);
   return {
     resources,
-    ...(guard && typeof guard.resource === "string" && guard.resource
-      ? { guard: { resource: guard.resource } }
+    ...(checks || programs.length
+      ? {
+          guard: {
+            ...(checks ? { resource: checks } : {}),
+            ...(programs.length ? { programs } : {}),
+          },
+        }
       : {}),
   };
 }

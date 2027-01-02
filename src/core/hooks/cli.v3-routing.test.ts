@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
 import {
   listSessionFinalizationRequestsV3,
@@ -66,50 +66,58 @@ afterEach(() => {
 });
 
 describe("agent-hook V3 hard cut", () => {
-  // admissionHookOutput is defined to return null on win32 (a native shell is outside the guarded queue).
-  test.skipIf(process.platform === "win32")(
-    "queues heavy shell checks when the project configures an admission guard",
-    () => {
-      for (const adapter of ["claude-code", "codex"] as const) {
-        const root = candidateRoot(adapter);
-        const session = `admission-${adapter}`;
-        const hook = (tool: string, input: Record<string, unknown>, id: string) =>
-          run(
-            AGENT_HOOK,
-            ["pre-tool-use", "--adapter", adapter],
-            {
-              session_id: session,
-              conversation_id: session,
-              thread_id: session,
-              cwd: root,
-              tool_name: tool,
-              tool_input: input,
-              tool_use_id: id,
-            },
-            root,
-            { HARNERY_BIN: "acme" },
-          );
-        const unconfigured = hook("Bash", { command: "npx tsc --noEmit" }, `${adapter}-off`);
-        expect(unconfigured.stdout).not.toContain("updatedInput");
-        writeFileSync(
-          join(root, ".harnery", "config.jsonc"),
-          '{ "admission": { "guard": { "resource": "build" } } }',
+  test("queues heavy shell checks when the project configures an admission guard", () => {
+    const windows = process.platform === "win32";
+    for (const adapter of ["claude-code", "codex"] as const) {
+      const root = candidateRoot(adapter);
+      const session = `admission-${adapter}`;
+      const hook = (tool: string, input: Record<string, unknown>, id: string) =>
+        run(
+          AGENT_HOOK,
+          ["pre-tool-use", "--adapter", adapter],
+          {
+            session_id: session,
+            conversation_id: session,
+            thread_id: session,
+            cwd: root,
+            tool_name: tool,
+            tool_input: input,
+            tool_use_id: id,
+          },
+          root,
+          // On Windows the guard first looks for the bin where Git Bash would.
+          { HARNERY_BIN: "acme", PATH: `${root}${delimiter}${process.env.PATH}` },
         );
-        const queued = hook("Bash", { command: "npx tsc --noEmit" }, `${adapter}-on`);
-        expect(queued.status).toBe(0);
-        const output = JSON.parse(queued.stdout).hookSpecificOutput;
-        expect(output.updatedInput.command).toBe(
-          `acme admission run --resource build --project-root ${root} --label 'agent: npx tsc --noEmit' -- npx tsc --noEmit`,
-        );
-        expect(output.permissionDecision).toBe(adapter === "codex" ? "allow" : undefined);
-        const light = hook("Bash", { command: "ls" }, `${adapter}-light`);
-        expect(light.stdout).not.toContain("updatedInput");
-        const plumbing = hook("Bash", { command: "git commit-tree $t -m x" }, `${adapter}-plumb`);
-        expect(JSON.parse(plumbing.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
-        expect(plumbing.stdout).toContain("acme admission status");
-      }
-    },
-  );
+      writeFileSync(join(root, "acme"), "");
+      const unconfigured = hook("Bash", { command: "npx tsc --noEmit" }, `${adapter}-off`);
+      expect(unconfigured.stdout).not.toContain("updatedInput");
+      writeFileSync(
+        join(root, ".harnery", "config.jsonc"),
+        '{ "admission": { "guard": { "resource": "build" } } }',
+      );
+      // Codex on Windows may be running PowerShell, so there only a named bash is rewritten.
+      const named = windows && adapter === "codex";
+      const check = "npx tsc --noEmit";
+      const queued = hook(
+        named ? "shell" : "Bash",
+        { command: named ? ["bash", "-c", check] : check },
+        `${adapter}-on`,
+      );
+      expect(queued.status).toBe(0);
+      const output = JSON.parse(queued.stdout).hookSpecificOutput;
+      const rewritten = named ? output.updatedInput.command[2] : output.updatedInput.command;
+      expect(rewritten).toBe(
+        `acme admission run --resource build --project-root ${windows ? `'${root}'` : root} ` +
+          `--label 'agent: ${check}' -- ${windows ? `"$BASH" -c '"$@"; exit $?' bash ` : ""}${check}`,
+      );
+      expect(output.permissionDecision).toBe(adapter === "codex" ? "allow" : undefined);
+      const light = hook("Bash", { command: "ls" }, `${adapter}-light`);
+      expect(light.stdout).not.toContain("updatedInput");
+      const plumbing = hook("Bash", { command: "git commit-tree $t -m x" }, `${adapter}-plumb`);
+      expect(JSON.parse(plumbing.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(plumbing.stdout).toContain("acme admission status");
+    }
+  }, 30_000);
 
   test("refuses worktree-creating tools only when the project denies worktrees", () => {
     for (const adapter of ["claude-code", "codex", "cursor"] as const) {

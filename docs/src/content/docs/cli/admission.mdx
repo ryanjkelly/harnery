@@ -216,7 +216,60 @@ Records live in `$XDG_STATE_HOME/harnery/admission-history/<resource>.jsonl` (de
 
 ## Agent hook guard
 
-With `"admission": { "guard": { "resource": "build" } }` in `.harnery/config.jsonc`, the agent hook queues heavy shell checks for you. Before a Claude Code or Codex shell command runs, each segment that is a heavy check (`tsc` however launched, `next build`, an unscoped `bun test`, or a `test`, `build`, or `typecheck` package script) gets `admission run --resource build --project-root <root> --label 'agent: ...' --` inserted in front of it. The rest of the command is unchanged. Prefix `HARNERY_ADMISSION_SKIP=1` to run one check ungated on purpose. The same hook denies `git commit-tree`, which builds a commit that skips the index lock and every pre-commit check; wait for the peer's commit instead, or prefix `HARNERY_ALLOW_COMMIT_TREE=1`. See [ADR 0225](/decisions/0225-queue-heavy-shell-checks-and-reject-commit-tree/).
+With `"admission": { "guard": { "resource": "build" } }` in `.harnery/config.jsonc`, the agent hook queues heavy shell checks for you. Before a Claude Code, Codex or Antigravity shell command runs, each segment that is a heavy check (`tsc` however launched, `next build`, an unscoped `bun test`, or a `test`, `build`, or `typecheck` package script) gets `admission run --resource build --project-root <root> --label 'agent: ...' --` inserted in front of it. The rest of the command is unchanged. Prefix `HARNERY_ADMISSION_SKIP=1` to run one check ungated on purpose. The same hook denies `git commit-tree`, which builds a commit that skips the index lock and every pre-commit check; wait for the peer's commit instead, or prefix `HARNERY_ALLOW_COMMIT_TREE=1`. See [ADR 0225](/decisions/0225-queue-heavy-shell-checks-and-reject-commit-tree/).
+
+### Programs by name
+
+Some heavy programs are started directly, where no check or script name gives them away. `programs` queues them by the file name of the executable:
+
+```jsonc
+"admission": {
+  "resources": { "render": { "capacity": 1, "timeout_minutes": 720 } },
+  "guard": {
+    "resource": "build",
+    "programs": [
+      {
+        "program": "blender",
+        "resource": "render",
+        "args_any": ["-b", "--background"],
+        "args_none": ["-h", "--help", "-v", "--version"]
+      }
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `program` | File name of the executable, without a path. It also matches a version or `.exe` at the end (`blender-4.5`, `Blender.exe`), in any letter case. |
+| `resource` | The queue to use. It must be declared under `resources`; otherwise the entry does nothing. Setting the resource to `false` in `config.local.jsonc` therefore switches the program off on one machine. |
+| `args_any` | Optional. Queue only a launch that has at least one of these arguments. |
+| `args_none` | Optional. Never queue a launch that has one of these arguments. |
+
+Arguments match whole words, or up to an equals sign. Anything after a bare `--` belongs to the program's own script and is not looked at. An entry with a malformed field is ignored as a whole. List only programs whose arguments tell heavy work from light work; a tool that encodes for an hour and reads a header with the same flags does not belong here.
+
+The guard sees through `timeout`, `nice`, `ionice`, `env`, `nohup`, `setsid`, `stdbuf`, `time`, `systemd-run --scope` and `bash -c`, and through a variable set to plain text earlier in the same command (`B=/opt/blender/blender; "$B" -b scene.blend`). It never matches text in quotes, heredocs or another command's arguments. It cannot see a program that is started by a script file, by `xargs`, or through a path that comes from a sourced file.
+
+A matched program runs with `--durable`, in foreground and background shells alike, because it runs for minutes and any shell can reach a limit first. What the agent sees:
+
+- **The shell lasts:** the program's own output, byte for byte, and its own exit code.
+- **The shell ends first:** its output stops there, and the job carries on, queued or running. The lines with the job directory were printed to stderr at the start, so they are in the shell's output or in the file that `2>&1` sent it to. A filter such as `2>&1 | grep OK` hides them; `admission jobs` lists the job all the same. `admission attach <job-dir>` shows all of the output.
+- **The agent stops its background shell on purpose:** the job still carries on. `admission cancel <job-dir>` stops it.
+
+Claude Code also gets a note with these commands. A program that reads the shell's own input, through a pipe, `<` or a heredoc, is queued without `--durable`, because a durable job has no input. One that is given a process substitution, `<(...)`, is not queued.
+
+### Which shells
+
+| Agent and shell | Queued |
+| --- | --- |
+| Claude Code, Codex and Antigravity on Linux, macOS and WSL | Yes |
+| Claude Code's Bash tool on Windows (Git Bash) | Yes. The slot runs the command through the same Git Bash, so scripts such as `npx` still start. |
+| Codex on Windows | Only a command that names `bash` itself |
+| PowerShell, including Claude Code's PowerShell tool | No. It drops a bare `--` and changes embedded quotes on the way to another program, so the command could not be passed on exactly. Use `admission run` from Git Bash instead. |
+| A Windows shell seen by hooks that run in WSL | No. Its work is not on the machine whose queue this is. |
+| Cursor, OpenCode | No. Their hooks cannot change a command. |
+
+On Windows nothing is queued when the command-line program itself cannot be found on the `PATH`.
 
 ## Reading a job record
 

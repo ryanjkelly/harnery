@@ -19,7 +19,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import type { SweptOwner } from "../../lib/computer/cleanup.ts";
 import { coordEnv } from "../../lib/env.ts";
 import { buildInstructionBundle } from "../../lib/instructions/bundle.ts";
@@ -2540,18 +2540,31 @@ async function routeNoteFor(
   }
 }
 
+/**
+ * Whether Git Bash can start `bin`. It runs the extensionless npm script or an
+ * .exe, never a .cmd file, and a rewrite to a missing command would fail a
+ * command that works as written.
+ */
+function gitBashFinds(bin: string): boolean {
+  return (process.env.PATH ?? "")
+    .split(delimiter)
+    .some((dir) => dir && ["", ".exe"].some((end) => existsSync(join(dir, `${bin}${end}`))));
+}
+
 async function emitAdmissionRewrite(
   coordRoot: string,
   adapter: Adapter,
   payload: HookRun["payload"],
 ): Promise<boolean> {
-  const resource = readAdmissionConfig(coordRoot)?.guard?.resource;
-  if (!resource) return false;
+  const guard = readAdmissionConfig(coordRoot)?.guard;
+  if (!guard) return false;
   const { admissionHookOutput } = await import("./shell-admission.ts");
+  const bin = resolveBinName(coordRoot);
   const output = admissionHookOutput({
     adapter,
-    resource,
-    bin: resolveBinName(coordRoot),
+    ...guard,
+    bin,
+    binAvailable: process.platform !== "win32" || gitBashFinds(bin),
     projectRoot: coordRoot,
     toolName: payload?.tool_name,
     toolInput: payload?.tool_input,
