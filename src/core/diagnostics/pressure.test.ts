@@ -29,6 +29,7 @@ function snapshot(overrides: Partial<ResourceSnapshot> = {}): ResourceSnapshot {
     machine: {
       cpu_percent: 20,
       cpu_logical_count: 8,
+      cpu_runnable_per_processor: 0.3,
       load_average: [1, 1, 1],
       memory_total_bytes: 24 * GIB,
       memory_available_bytes: 12 * GIB,
@@ -347,19 +348,70 @@ describe("pressure assessment: contention decision table", () => {
     expect(codes(exhausted)).toContain("memory_and_swap_exhausted");
   });
 
-  test("a processor stall is elevated only, never critical", () => {
+  function crowded(perProcessor: number | null): ResourceSnapshot {
     const machine = snapshot();
-    machine.pressure!.cpu = { avg10: 60, avg60: 55, avg300: 40 };
-    const assessment = assess({
-      snapshot: machine,
-      prior: hysteresis({ dimension_streaks: { cpu_stall: 2 } }),
-    });
+    machine.machine.cpu_runnable_per_processor = perProcessor;
+    machine.pressure!.cpu = { avg10: 95, avg60: 90, avg300: 60 };
+    return machine;
+  }
+  const oneShortOfElevated = hysteresis({
+    dimension_streaks: { cpu_runnable: PRESSURE_POLICY.cpu_runnable.elevated_samples - 1 },
+  });
+
+  test("crowded processors are elevated only, and hold nobody back", () => {
+    const assessment = assess({ snapshot: crowded(40), prior: oneShortOfElevated });
     expect(assessment.state).toBe("elevated");
     expect(assessment.limiting_resource).toBe("cpu");
-    expect(codes(assessment)).toContain("cpu_stall_elevated");
-    expect(assessment.guidance.find((entry) => entry.workload_class === "cpu-heavy")).toMatchObject(
-      { recommendation: "avoid-new-heavy-work" },
-    );
+    expect(codes(assessment)).toContain("cpu_oversubscribed");
+    expect(assessment.recommended_action).toBe("proceed");
+    expect(assessment.guidance.map((entry) => entry.recommendation)).toEqual([
+      "proceed",
+      "proceed",
+      "proceed",
+      "proceed",
+    ]);
+    expect(assessment.summary).toContain("carry on as usual");
+    expect(assessment.summary).not.toMatch(/limit heavy work|do not start/i);
+  });
+
+  test("processor stall time alone never raises the state", () => {
+    const assessment = assess({
+      snapshot: crowded(1.3),
+      prior: hysteresis({ dimension_streaks: { cpu_runnable: 50, cpu_stall: 50 } }),
+    });
+    expect(assessment.state).toBe("normal");
+    expect(dimension(assessment, "cpu_stall")).toMatchObject({
+      state: "supported",
+      observed_value: 90,
+    });
+  });
+
+  test("a missing processor reading is unavailable, not calm and not crowded", () => {
+    const assessment = assess({ snapshot: crowded(null), prior: oneShortOfElevated });
+    expect(assessment.state).toBe("normal");
+    expect(dimension(assessment, "cpu_runnable")).toMatchObject({
+      state: "unavailable",
+      reason_code: "runnable_tasks_unavailable",
+    });
+  });
+
+  test("a processor state that waits out its dwell still holds nobody back", () => {
+    const open = assess({ snapshot: crowded(3), prior: oneShortOfElevated });
+    const leaving = assess({ prior: open.hysteresis, now_ms: NOW });
+    expect(leaving.state).toBe("elevated");
+    expect(leaving.limiting_resource).toBe("cpu");
+    expect(leaving.recommended_action).toBe("proceed");
+  });
+
+  test("a memory shortage is reported ahead of crowded processors", () => {
+    const machine = crowded(3);
+    machine.pressure!.memory_full = { avg10: 40, avg60: 10, avg300: 5 };
+    const assessment = assess({
+      snapshot: machine,
+      prior: hysteresis({ dimension_streaks: { cpu_runnable: 50, memory_stall: 5 } }),
+    });
+    expect(assessment.limiting_resource).toBe("memory");
+    expect(assessment.recommended_action).toBe("limit-heavy-work");
   });
 
   test("900 MiB of free disk space is critical and limits storage", () => {
@@ -586,6 +638,7 @@ describe("pressure assessment: gaps are never health", () => {
       major_faults_per_second: null,
       counters_reset: false,
     };
+    machine.machine.cpu_runnable_per_processor = null;
     const assessment = assess({ snapshot: machine });
     expect(assessment.state).toBe("unknown");
     expect(assessment.evidence_state).toBe("unavailable");
@@ -1018,6 +1071,7 @@ describe("pressure assessment: platforms other than Linux", () => {
       counters_reset: false,
       reason: `Kernel memory reclaim counters are not collected on ${platform}.`,
     };
+    machine.machine.cpu_runnable_per_processor = null;
     return machine;
   }
 
@@ -1041,6 +1095,7 @@ describe("pressure assessment: platforms other than Linux", () => {
     for (const name of [
       "memory_stall",
       "io_stall",
+      "cpu_runnable",
       "cpu_stall",
       "oom_kills",
       "swap_activity",
@@ -1119,12 +1174,12 @@ describe("pressure assessment: reported shape", () => {
   test("guidance covers every workload class and promises no agent count", () => {
     for (const state of ["normal", "elevated", "critical"] as const) {
       const machine = snapshot();
-      if (state === "elevated") machine.pressure!.cpu = { avg10: 50, avg60: 50, avg300: 50 };
+      if (state === "elevated") machine.machine.cpu_runnable_per_processor = 2.5;
       if (state === "critical")
         machine.pressure!.memory_full = { avg10: 95, avg60: 90, avg300: 50 };
       const assessment = assess({
         snapshot: machine,
-        prior: hysteresis({ dimension_streaks: { cpu_stall: 5 } }),
+        prior: hysteresis({ dimension_streaks: { cpu_runnable: 20 } }),
       });
       expect(assessment.state).toBe(state);
       expect(assessment.guidance.map((entry) => entry.workload_class)).toEqual([

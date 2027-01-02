@@ -56,9 +56,12 @@ const DIMENSION_ORDER: readonly PressureDimension[] = [
   "direct_reclaim",
   "memory_available",
   "io_stall",
-  "cpu_stall",
   "disk_available",
   "host_memory",
+  // Last, because too much processor work only makes work slower. Any other
+  // shortage that is open at the same time is the one to act on.
+  "cpu_runnable",
+  "cpu_stall",
 ];
 
 const WORKLOAD_CLASSES: readonly PressureWorkloadClass[] = [
@@ -78,6 +81,7 @@ const STATE_RANK: Readonly<Record<PressureState, number>> = {
 const DIMENSION_RESOURCE: Readonly<Record<PressureDimension, PressureLimitingResource>> = {
   memory_stall: "memory",
   io_stall: "io",
+  cpu_runnable: "cpu",
   cpu_stall: "cpu",
   oom_kills: "memory",
   swap_activity: "memory",
@@ -121,6 +125,8 @@ interface DiskReading {
 interface Readings {
   memory_stall: StallReading | null;
   io_stall: StallReading | null;
+  cpu_runnable: number | null;
+  /** Evidence only. See `PRESSURE_POLICY.cpu_runnable`. */
   cpu_stall: number | null;
   oom_total_kills: number | null;
   swap_out_bytes_per_second: number | null;
@@ -365,20 +371,20 @@ export const assessPressure: AssessPressure = (input) => {
     }
   }
 
-  if (readings.cpu_stall !== null) {
-    const value = readings.cpu_stall;
-    const count = streaks.cpu_stall ?? 0;
+  if (readings.cpu_runnable !== null) {
+    const value = readings.cpu_runnable;
+    const count = streaks.cpu_runnable ?? 0;
     if (
-      value >= policy.cpu_stall.elevated_some_avg60 &&
-      count >= policy.cpu_stall.elevated_samples
+      value >= policy.cpu_runnable.elevated_per_processor &&
+      count >= policy.cpu_runnable.elevated_samples
     ) {
       reasons.push({
-        code: "cpu_stall_elevated",
-        dimension: "cpu_stall",
-        summary: `Work has waited on the processor for ${percent(value)} of the last minute across ${samples(count)}, at or above the elevated threshold of ${percent(policy.cpu_stall.elevated_some_avg60)}.`,
+        code: "cpu_oversubscribed",
+        dimension: "cpu_runnable",
+        summary: `About ${trim(value)} tasks are ready to run for each processor, and that has lasted ${samples(count)} at or above the threshold of ${round2(policy.cpu_runnable.elevated_per_processor)}.`,
         observed_value: value,
-        threshold_value: policy.cpu_stall.elevated_some_avg60,
-        unit: "percent",
+        threshold_value: policy.cpu_runnable.elevated_per_processor,
+        unit: "tasks-per-processor",
         sample_count: count,
         contributes_to: "elevated",
       });
@@ -521,11 +527,15 @@ export const assessPressure: AssessPressure = (input) => {
   const dominant = ordered.find(
     (reason) => reason.dimension !== null && reason.contributes_to === transition.state,
   );
-  const limiting = limitingResource(transition.state, dominant?.dimension ?? null);
+  const dwelling = dominant === undefined && STATE_RANK[transition.state] > STATE_RANK[rawState];
+  const limiting =
+    dwelling && transition.state === "elevated" && prior.limiting_resource === "cpu"
+      ? "cpu"
+      : limitingResource(transition.state, dominant?.dimension ?? null);
   const scope =
     STATE_RANK[hostRaw] > STATE_RANK[guestRaw] ? "windows-host" : baseScope(snapshot.namespace);
   const contributors = buildContributors(input.findings);
-  const action = recommendedAction(transition.state);
+  const action = recommendedAction(transition.state, limiting);
   const unattributed = unattributedMemoryPercent(snapshot);
 
   return {
@@ -549,16 +559,15 @@ export const assessPressure: AssessPressure = (input) => {
       scope,
       limiting,
       action,
-      dwell:
-        dominant === undefined && STATE_RANK[transition.state] > STATE_RANK[rawState]
-          ? {
-              clear: transition.consecutive_clear_samples,
-              required:
-                transition.state === "critical"
-                  ? policy.recovery.critical_exit_samples
-                  : policy.recovery.elevated_exit_samples,
-            }
-          : null,
+      dwell: dwelling
+        ? {
+            clear: transition.consecutive_clear_samples,
+            required:
+              transition.state === "critical"
+                ? policy.recovery.critical_exit_samples
+                : policy.recovery.elevated_exit_samples,
+          }
+        : null,
       cause:
         dominant !== undefined &&
         (transition.state === "elevated" || transition.state === "critical")
@@ -583,6 +592,7 @@ export const assessPressure: AssessPressure = (input) => {
       oom_baseline_total_kills: oom.baseline_total_kills,
       oom_hold_until: oom.hold_until,
       observer_generation: input.observer_generation,
+      limiting_resource: limiting,
     },
     policy_version: policy.policy_version,
   };
@@ -751,6 +761,8 @@ function readSnapshot(snapshot: ResourceSnapshot, nowMs: number): Readings {
   const pressureUsable = pressure?.state === "supported" || pressure?.state === "partial";
   const memoryStall = pressureUsable && pressure.memory_full ? pressure.memory_full : null;
   const ioStall = pressureUsable && pressure.io_full ? pressure.io_full : null;
+  const cpuRunnable = snapshot.machine.cpu_runnable_per_processor ?? null;
+  if (cpuRunnable === null) unavailable.cpu_runnable = "runnable_tasks_unavailable";
   const cpuStall = pressureUsable && pressure.cpu ? pressure.cpu.avg60 : null;
   if (!memoryStall)
     unavailable.memory_stall = pressureUsable ? "memory_full_missing" : "psi_unavailable";
@@ -848,6 +860,7 @@ function readSnapshot(snapshot: ResourceSnapshot, nowMs: number): Readings {
   return {
     memory_stall: memoryStall ? { avg10: memoryStall.avg10, avg60: memoryStall.avg60 } : null,
     io_stall: ioStall ? { avg10: ioStall.avg10, avg60: ioStall.avg60 } : null,
+    cpu_runnable: cpuRunnable,
     cpu_stall: cpuStall,
     oom_total_kills: oomTotal,
     swap_out_bytes_per_second: swapOut,
@@ -873,8 +886,8 @@ function hotDimensions(readings: Readings): Partial<Record<PressureDimension, bo
   if (readings.memory_stall)
     hot.memory_stall = readings.memory_stall.avg10 >= policy.memory_stall.elevated_avg10;
   if (readings.io_stall) hot.io_stall = readings.io_stall.avg10 >= policy.io_stall.elevated_avg10;
-  if (readings.cpu_stall !== null)
-    hot.cpu_stall = readings.cpu_stall >= policy.cpu_stall.elevated_some_avg60;
+  if (readings.cpu_runnable !== null)
+    hot.cpu_runnable = readings.cpu_runnable >= policy.cpu_runnable.elevated_per_processor;
   if (readings.swap_out_bytes_per_second !== null)
     hot.swap_activity =
       readings.swap_out_bytes_per_second >= policy.swap_activity.elevated_out_bytes_per_second;
@@ -1120,6 +1133,10 @@ function measuredValue(
       return readings.memory_stall && { value: readings.memory_stall.avg10, unit: "percent" };
     case "io_stall":
       return readings.io_stall && { value: readings.io_stall.avg10, unit: "percent" };
+    case "cpu_runnable":
+      return readings.cpu_runnable === null
+        ? null
+        : { value: readings.cpu_runnable, unit: "tasks-per-processor" };
     case "cpu_stall":
       return readings.cpu_stall === null ? null : { value: readings.cpu_stall, unit: "percent" };
     case "oom_kills":
@@ -1198,8 +1215,17 @@ function baseScope(namespace: ResourceSnapshot["namespace"] | undefined): Pressu
   return namespace === "wsl" ? "guest" : "native";
 }
 
-function recommendedAction(state: PressureState): PressureRecommendedAction {
+/**
+ * Too much processor work slows running work and risks nothing, and this
+ * assessment is read by every agent alike. So it holds nobody back: the agents
+ * whose own jobs cause the load get a personal notice instead (ADR 0320).
+ */
+function recommendedAction(
+  state: PressureState,
+  limiting: PressureLimitingResource,
+): PressureRecommendedAction {
   if (state === "critical") return "avoid-new-heavy-work";
+  if (state === "elevated" && limiting === "cpu") return "proceed";
   if (state === "elevated") return "limit-heavy-work";
   if (state === "normal") return "proceed";
   return "unknown";
@@ -1283,7 +1309,12 @@ function computeTrend(
     select: (sample: PressureHistorySample) => number | null;
   }[] =
     limiting === "cpu"
-      ? [{ current: readings.cpu_stall, select: (sample) => sample.cpu_some_avg60 }]
+      ? [
+          {
+            current: readings.cpu_runnable,
+            select: (sample) => sample.cpu_runnable_per_processor ?? null,
+          },
+        ]
       : limiting === "io"
         ? [{ current: readings.io_stall?.avg10 ?? null, select: (s) => s.io_full_avg10 }]
         : [
@@ -1355,15 +1386,17 @@ function buildSummary(view: {
         ? `${subject} reads clear of contention and is leaving the ${view.state} state once ${view.dwell.required} clear samples in a row are seen, ${view.dwell.clear} so far.`
         : `${subject} is under ${view.state} ${resource} contention.`;
   const actionClause =
-    view.action === "proceed"
-      ? "Ordinary work can proceed."
-      : view.dwell
-        ? view.action === "limit-heavy-work"
-          ? "Let running heavy work finish and start new heavy work once the state clears."
-          : "Do not start new heavy work until the state clears."
-        : view.action === "limit-heavy-work"
-          ? "Limit heavy work until the evidence clears."
-          : "Do not start new heavy work until the evidence clears.";
+    view.limiting === "cpu"
+      ? "Running work takes longer and nothing is at risk, so carry on as usual. Only an agent with several heavy jobs running should let one finish before it starts another."
+      : view.action === "proceed"
+        ? "Ordinary work can proceed."
+        : view.dwell
+          ? view.action === "limit-heavy-work"
+            ? "Let running heavy work finish and start new heavy work once the state clears."
+            : "Do not start new heavy work until the state clears."
+          : view.action === "limit-heavy-work"
+            ? "Limit heavy work until the evidence clears."
+            : "Do not start new heavy work until the evidence clears.";
   const parts = view.cause ? [stateClause, view.cause, actionClause] : [stateClause, actionClause];
   parts.push(...view.capacityContext);
   if (view.evidenceState === "partial")
@@ -1414,13 +1447,13 @@ function buildGuidance(
         workload_class: workloadClass,
         recommendation: "proceed",
         summary:
-          state === "normal"
+          state === "normal" || limiting === "cpu"
             ? "Reads, small edits, and status commands are safe to run now."
             : "Keep to reads, small edits, and status commands, and expect them to be slower than usual.",
       };
     }
     const recommendation: PressureRecommendedAction =
-      state === "normal"
+      state === "normal" || limiting === "cpu"
         ? "proceed"
         : state === "critical"
           ? "avoid-new-heavy-work"
@@ -1430,7 +1463,10 @@ function buildGuidance(
     return {
       workload_class: workloadClass,
       recommendation,
-      summary: heavyGuidance(workloadClass, recommendation),
+      summary:
+        limiting === "cpu" && workloadClass === "cpu-heavy"
+          ? "One render, video encode, build or test run is fine and will be slower than usual. If you already have several running, let one finish first."
+          : heavyGuidance(workloadClass, recommendation),
     };
   });
 }
@@ -1440,21 +1476,24 @@ function heavyGuidance(
   recommendation: PressureRecommendedAction,
 ): string {
   if (workloadClass === "cpu-heavy") {
-    if (recommendation === "proceed") return "Builds and test suites can start now.";
+    if (recommendation === "proceed")
+      return "Renders, video encodes, builds and test suites can start now.";
     if (recommendation === "limit-heavy-work")
-      return "Let a running build or test suite finish before starting another.";
-    return "Do not start another build or test suite until the evidence clears.";
+      return "Let a running render, video encode, build or test suite finish before starting another.";
+    return "Do not start another render, video encode, build or test suite until the evidence clears.";
   }
   if (workloadClass === "memory-heavy") {
-    if (recommendation === "proceed") return "Browser captures and page QA runs can start now.";
+    if (recommendation === "proceed")
+      return "Browser captures, page QA runs and renders of large scenes can start now.";
     if (recommendation === "limit-heavy-work")
-      return "Let a running browser capture or QA run finish before starting another.";
-    return "Do not start another browser capture or QA run until the evidence clears.";
+      return "Let a running browser capture, QA run or large render finish before starting another.";
+    return "Do not start another browser capture, QA run or large render until the evidence clears.";
   }
-  if (recommendation === "proceed") return "Large writes, exports, and bundles can start now.";
+  if (recommendation === "proceed")
+    return "Large writes, video and frame exports, and bundles can start now.";
   if (recommendation === "limit-heavy-work")
-    return "Keep writes small and let a running export or bundle finish first.";
-  return "Do not start a large write, export, or bundle until free space recovers.";
+    return "Keep writes small and let a running video or frame export or bundle finish first.";
+  return "Do not start a large write, video or frame export, or bundle until free space recovers.";
 }
 
 function percent(value: number): string {

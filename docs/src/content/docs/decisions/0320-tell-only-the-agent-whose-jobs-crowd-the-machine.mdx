@@ -1,0 +1,87 @@
+---
+title: "ADR 0320: Tell only the agent whose own jobs crowd the processors"
+description: "ADR: processor load no longer warns every agent. An agent that runs two or more heavy jobs on an oversubscribed machine gets one personal notice, and everyone else hears nothing."
+sidebar:
+  order: 320
+---
+
+**Date:** 2027-01-02
+
+**Status:** Accepted. Replaces the processor rule of
+[ADR 0160](/decisions/0160-derive-pressure-from-contention-evidence/); its memory, swap,
+input and output, and disk rules stand. Keeps the limits of ADR 0146 and ADR 0147: the supervisor observes and
+advises, and the admission queue does not obey it.
+
+## Context
+
+Every agent read the same notice: "Limit heavy work until the evidence clears." For
+processor load that failed in three ways.
+
+1. **It went to the wrong agents.** One session ran several renders and encodes at the same
+   time. Sessions that only read and edited files were told to hold back, and the session
+   that caused the load read a text that did not say it was the cause.
+2. **It came and went.** Work in a loop pauses between two jobs. The state cleared in the
+   pause, so the session was told that heavy work could start while its own jobs still ran.
+3. **The evidence was wrong.** Linux processor stall time counts any wait. One job on all
+   processors plus small work was measured at 24 to 39 percent, and real work kept it above
+   the old threshold of 40 without any harm.
+
+A fully used machine is good. What costs time is several heavy jobs that share the same
+processors, and only the agent that started them can change that.
+
+## Alternatives considered
+
+- **Word the shared notice better.** It would still reach every agent, most of which have
+  nothing to change, and a warning that rarely applies is soon ignored.
+- **Refuse or stop heavy commands.** Load only makes work slower. Stopping a job loses work.
+- **Warn on processor use.** Use stops at 100 percent and cannot tell one healthy job from
+  six that fight.
+- **Name the busiest agent to everyone.** That invites one agent to act on another's work.
+
+## Decision
+
+1. **Load means runnable tasks per processor**, the reading ADR 0319 introduced, averaged
+   over about 20 seconds. 1.0 is fully used with nothing waiting. Oversubscribed is 1.75 or
+   more for another 20 seconds. Calm is 1.25 or less.
+2. **The supervisor works out which agent runs which heavy job** and publishes
+   `.harnery/supervisor/agent-load.json`. A held admission slot is a job of the session that
+   holds it, on every platform. On Linux a process tree that uses about two processors for 15
+   seconds is a job too, when its session can be proven: by process ancestry where one process
+   serves one session, otherwise by the session id in the process environment. A tree counts
+   once, however many processes it has. A waiting ticket is not a job. Without proof of the
+   owner, nobody is told.
+3. **A session is told when it runs at least two heavy jobs, those jobs take at least a
+   quarter of the processors, and the machine is oversubscribed.** One heavy job never
+   triggers a notice. The notice names the jobs and asks the session to let one finish before
+   it starts another. It never asks anyone to stop a job.
+4. **One notice per episode.** It repeats only after ten minutes and only when the session
+   added heavy work. An all-clear goes only to a session that was told, after three minutes
+   of unbroken calm, and never while that session still has a heavy job.
+5. **Delivery is a small file read.** A hook reads the published file with each finished tool
+   call and with each prompt, and creates a receipt so that the notice is shown once. A
+   subagent's jobs count for its session. The subagent shows the notice itself only when its
+   lead has not picked it up within 30 seconds.
+6. **The shared assessment still reports busy processors as `elevated`, but recommends
+   `proceed`**, and the notice every agent reads leaves it out. Processor stall time stays in
+   the evidence and sets no state. Any other shortage is reported ahead of processor load.
+7. **Agents are named, not numbered.** Text that agents read shows names instead of session
+   ids, and the guidance names renders and video work beside builds and tests.
+8. **No supervisor, an old file or no reading means silence.**
+
+## Consequences
+
+- A session that causes load hears it once, while it still works, with its own jobs listed.
+- Two agents with one heavy job each can oversubscribe the machine and nobody is told. That
+  is the queue's job, through a shared resource or `defer_on_cpu`.
+- On macOS and Windows only held slots show who runs what, because process ownership is not
+  available there. Heavy work outside the queue stays unnoticed.
+- Under WSL the reading covers Linux work, not Windows programs.
+- Assessments have a new policy version, so a frozen diagnostic replay from before the change
+  no longer matches.
+
+## References
+
+- [`harn resources`](/cli/resources/)
+- [`harn admission`](/cli/admission/)
+- [ADR 0146](/decisions/0146-advise-agents-from-deterministic-local-pressure/)
+- [ADR 0319](/decisions/0319-start-queued-jobs-by-load-and-outlive-the-client/)

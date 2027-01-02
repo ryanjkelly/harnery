@@ -50,6 +50,7 @@ import {
 } from "../../config.ts";
 import { readContextState } from "../../context/index.ts";
 import type { PressureWorkloadClass } from "../../diagnostics/contract.ts";
+import { takeLoadNotice } from "../../hooks/load-notice.ts";
 import { formatPeerInbox, peerInbox } from "../../inbox/peer-messages.ts";
 import { broadcastConfigured } from "../../presence/broadcast-title.ts";
 import { type RemoteMachine, readRemoteMachines } from "../../presence/index.ts";
@@ -156,6 +157,11 @@ export function renderPromptContext(opts: PromptContextOpts): string {
   const resources = resourceWarningIfChanged(coordRoot, instanceId);
   if (resources) sections.push(resources);
 
+  // Normally shown at a tool call. A session that runs its jobs in the
+  // background and waits for the next message gets it here instead.
+  const load = takeLoadNotice({ coordRoot, instanceId, sessionId });
+  if (load) sections.push(load);
+
   // 4. First-session naming for every adapter, plus unset/stale-task reminders
   // for Cursor/Codex. One state machine avoids a second generic "task unset"
   // reminder immediately after the first-session reminder has been deduped.
@@ -215,13 +221,23 @@ export function resourceWarningIfChanged(coordRoot: string, instanceId: string):
     if (status.assessment_capability.reason_code === "pressure_record_missing" && !previous) {
       return "";
     }
-    const key = `${assessment.scope}:${assessment.state}:${assessment.recommended_action}`;
+    // Busy processors endanger nothing, and most agents have no part in it. The
+    // ones that do get a personal notice (`takeLoadNotice`), so this one, which
+    // every agent reads, treats the machine as fine.
+    const processorOnly = assessment.limiting_resource === "cpu";
+    const key = processorOnly
+      ? `${assessment.scope}:normal:proceed`
+      : `${assessment.scope}:${assessment.state}:${assessment.recommended_action}`;
     if (previous === key) return "";
     writeHashFile(hashFile, key);
-    const warning = assessment.state === "elevated" || assessment.state === "critical";
+    const warning =
+      !processorOnly && (assessment.state === "elevated" || assessment.state === "critical");
     const wasWarning =
       !!previous && (previous.includes(":elevated:") || previous.includes(":critical:"));
     if (!warning && !wasWarning) return "";
+    if (processorOnly) {
+      return "Resource update: The memory or storage warning you were given has cleared. Ordinary work can proceed.";
+    }
     const lines = [`Resource update: ${assessment.summary}`];
     if (assessment.state === "unknown") {
       lines.push(
@@ -235,11 +251,15 @@ export function resourceWarningIfChanged(coordRoot: string, instanceId: string):
     }
     const owners = assessment.contributors
       .filter((row) => row.attribution_confidence === "exact" && row.owner_id)
-      .slice(0, 3)
-      .map((row) => `${row.owner_kind ?? "owner"} ${row.owner_id}`);
-    if (owners.length) {
+      .flatMap((row) =>
+        row.owner_kind === "agent"
+          ? (status.agent_names?.[row.owner_id ?? ""] ?? [])
+          : [`${row.owner_kind ?? "owner"} ${row.owner_id}`],
+      );
+    const named = [...new Set(owners)].slice(0, 3);
+    if (named.length) {
       lines.push(
-        `Measured owners of the contended resource: ${owners.join(", ")}. That says who is holding it, not what the machine as a whole can take.`,
+        `Measured owners of the contended resource: ${named.join(", ")}. That says who is holding it, not what the machine as a whole can take.`,
       );
     }
     lines.push(
@@ -254,9 +274,9 @@ export function resourceWarningIfChanged(coordRoot: string, instanceId: string):
 /** How an agent recognizes the work each guidance entry is about. */
 const WORKLOAD_LABEL: Readonly<Record<PressureWorkloadClass, string>> = {
   lightweight: "Reads and small edits",
-  "cpu-heavy": "Builds and test runs",
-  "memory-heavy": "Browser captures and page QA",
-  "storage-heavy": "Large writes and exports",
+  "cpu-heavy": "Renders, video encodes, builds and test runs",
+  "memory-heavy": "Browser captures, page QA and large renders",
+  "storage-heavy": "Large writes, video and frame exports",
 };
 
 function renderHostPromptReminder(coordRoot: string, selfInstanceId: string): string {

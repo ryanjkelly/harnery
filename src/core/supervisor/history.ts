@@ -63,6 +63,7 @@ function pressurePoint(resource: ResourceSnapshot): SupervisorHistoryPoint["pres
     memory_full_avg10: usable ? (pressure.memory_full?.avg10 ?? null) : null,
     io_full_avg10: usable ? (pressure.io_full?.avg10 ?? null) : null,
     cpu_some_avg60: usable ? (pressure.cpu?.avg60 ?? null) : null,
+    cpu_runnable_per_processor: resource.machine.cpu_runnable_per_processor ?? null,
     swap_out_bytes_per_second: vmstatUsable ? vmstat.swap_out_bytes_per_second : null,
   };
 }

@@ -31,6 +31,7 @@ export type PressureWorkloadClass = "lightweight" | "cpu-heavy" | "memory-heavy"
 export type PressureDimension =
   | "memory_stall"
   | "io_stall"
+  | "cpu_runnable"
   | "cpu_stall"
   | "oom_kills"
   | "swap_activity"
@@ -44,6 +45,7 @@ export type PressureUnit =
   | "bytes"
   | "bytes-per-second"
   | "pages-per-second"
+  | "tasks-per-processor"
   | "count"
   | "milliseconds";
 
@@ -62,7 +64,7 @@ export type PressureReasonCode =
   | "memory_full_stall_elevated"
   | "io_full_stall_critical"
   | "io_full_stall_elevated"
-  | "cpu_stall_elevated"
+  | "cpu_oversubscribed"
   | "new_oom_kill"
   | "swap_out_rate_critical"
   | "swap_out_rate_elevated"
@@ -137,6 +139,11 @@ export interface PressureHysteresisState {
    * every streak, because counters and PSI averages restart with it.
    */
   observer_generation: string | null;
+  /**
+   * What the state rests on. A processor state that is only waiting out its
+   * dwell must not read as an unknown shortage and hold back work.
+   */
+  limiting_resource?: PressureLimitingResource;
 }
 
 export interface PressureAssessment {
@@ -172,7 +179,7 @@ const GIB = 1_024 * MIB;
  * instead of silently changing its expected result.
  */
 export const PRESSURE_POLICY = {
-  policy_version: 3,
+  policy_version: 4,
   /** A snapshot older than this cannot support any state but `unknown`. */
   sample_staleness_ms: 15_000,
   /**
@@ -192,7 +199,16 @@ export const PRESSURE_POLICY = {
    * longer streak than memory does.
    */
   io_stall: { critical_avg10: 50, elevated_avg10: 30, elevated_samples: 5 },
-  cpu_stall: { elevated_some_avg60: 40, elevated_samples: 3 },
+  /**
+   * Tasks that want a processor, for each processor. One heavy job that uses
+   * the whole machine reads about 1.0 and ordinary small work beside it up to
+   * about 1.5, so the bar sits above both. The reading is already an average
+   * over some twenty seconds, and the streak adds as much again.
+   *
+   * Kernel processor stall time stays in the evidence and decides nothing: it
+   * counts any wait, so one healthy job plus light work can hold it above half.
+   */
+  cpu_runnable: { elevated_per_processor: 1.75, elevated_samples: 10 },
   oom: { critical_hold_ms: 60_000 },
   swap_activity: {
     critical_out_bytes_per_second: 50 * MIB,
@@ -299,6 +315,8 @@ export interface PressureHistorySample {
   memory_full_avg10: number | null;
   io_full_avg10: number | null;
   cpu_some_avg60: number | null;
+  /** Absent in samples kept before this was measured. */
+  cpu_runnable_per_processor?: number | null;
   memory_available_percent: number | null;
   swap_out_bytes_per_second: number | null;
 }

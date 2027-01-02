@@ -1,4 +1,5 @@
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { heartbeatPath } from "../agents/state/heartbeat-reader.ts";
 import { unknownPressureAssessment } from "../diagnostics/advice.ts";
 import {
   PRESSURE_ASSESSMENT_SCHEMA_VERSION,
@@ -82,12 +83,52 @@ export interface ResourceStatus {
     >
   >;
   processes_omitted?: number;
+  /** Names for the agent ids above, where the agent still has a live record. */
+  agent_names?: Readonly<Record<string, string>>;
 }
 
 /** A bounded cache-only read. Never samples the OS or starts the writer. */
 export function readResourceStatus(
   coordRoot: string,
   options: { nowMs?: number; includeProcesses?: boolean } = {},
+): ResourceStatus {
+  const status = readStatus(coordRoot, options);
+  const names = agentNames(coordRoot, [
+    ...status.assessment.contributors.flatMap((row) =>
+      row.owner_kind === "agent"
+        ? [row.owner_id]
+        : row.scope_kind === "agent"
+          ? [row.scope_id]
+          : [],
+    ),
+    ...(status.processes ?? []).flatMap((row) =>
+      row.owner_kind === "agent" ? [row.owner_id] : [],
+    ),
+  ]);
+  return Object.keys(names).length > 0 ? { ...status, agent_names: names } : status;
+}
+
+/** Cache-only, like everything else here. An agent with no live record has no entry. */
+function agentNames(
+  coordRoot: string,
+  ids: readonly (string | null | undefined)[],
+): Record<string, string> {
+  const names: Record<string, string> = {};
+  for (const id of new Set(ids)) {
+    if (!id) continue;
+    try {
+      const row = readBoundedJson(heartbeatPath(coordRoot, id));
+      if (object(row) && string(row.name) && row.name) names[id] = `agent-${row.name}`;
+    } catch {
+      // An ended agent, or an id that never was a session.
+    }
+  }
+  return names;
+}
+
+function readStatus(
+  coordRoot: string,
+  options: { nowMs?: number; includeProcesses?: boolean },
 ): ResourceStatus {
   const nowMs = options.nowMs ?? Date.now();
   const writerState = readWriterState(coordRoot, nowMs);
@@ -280,7 +321,8 @@ export function formatResourceStatus(status: ResourceStatus, bin: string): strin
     lines.push(`Guidance for ${item.workload_class} work: ${item.summary}`);
   if (a.contributors.length) {
     lines.push("Contributors (who is using the resource, never the machine state):");
-    for (const item of a.contributors) lines.push(`  ${formatContributor(item)}`);
+    for (const item of a.contributors)
+      lines.push(`  ${formatContributor(item, status.agent_names ?? {})}`);
     if (a.omitted_contributor_count)
       lines.push(`  ${a.omitted_contributor_count} other contributors omitted.`);
   }
@@ -299,6 +341,10 @@ export function formatResourceStatus(status: ResourceStatus, bin: string): strin
   if (status.host)
     lines.push(
       `Windows host: ${status.host.state}${status.host.machine ? `; CPU ${status.host.machine.cpu_percent === null ? "warming up" : `${Math.round(status.host.machine.cpu_percent)}%`}, RAM ${status.host.machine.memory_available_bytes === null ? "unknown" : `${formatBytes(status.host.machine.memory_available_bytes)} available`}${formatHostStrain(status.host.memory_strain)}` : `; ${status.host.reason ?? "unavailable"}`}`,
+    );
+  if (typeof status.machine?.cpu_runnable_per_processor === "number")
+    lines.push(
+      `Processor load: about ${Math.round(status.machine.cpu_runnable_per_processor * 10) / 10} tasks ready to run for each processor, averaged over about 20 seconds (1.0 is a fully used machine with nothing waiting).`,
     );
   for (const disk of status.disks)
     lines.push(
@@ -333,7 +379,7 @@ export function formatResourceStatus(status: ResourceStatus, bin: string): strin
     lines.push("Processes (largest memory first):");
     for (const p of status.processes)
       lines.push(
-        `  ${p.pid} ${p.name}: ${formatBytes(p.rss_bytes)}, CPU ${p.cpu_percent === null ? "unknown" : `${Math.round(p.cpu_percent)}%`}, ${p.owner_kind}${p.owner_id ? ` ${p.owner_id}` : ""}`,
+        `  ${p.pid} ${p.name}: ${formatBytes(p.rss_bytes)}, CPU ${p.cpu_percent === null ? "unknown" : `${Math.round(p.cpu_percent)}%`}, ${p.owner_kind === "agent" && p.owner_id ? agentLabel(p.owner_id, status.agent_names ?? {}) : `${p.owner_kind}${p.owner_id ? ` ${p.owner_id}` : ""}`}`,
       );
     if (status.processes_omitted)
       lines.push(`  ${status.processes_omitted} other processes omitted.`);
@@ -377,14 +423,31 @@ function formatHostStrain(strain: ResourceHostMemoryStrain | undefined): string 
 }
 
 /** Ownership is stated only when attribution is exact. */
-function formatContributor(item: PressureAssessment["contributors"][number]): string {
+function formatContributor(
+  item: PressureAssessment["contributors"][number],
+  names: Readonly<Record<string, string>>,
+): string {
+  const agentId =
+    item.owner_kind === "agent" ? item.owner_id : item.scope_kind === "agent" ? item.scope_id : "";
+  const named = (value: string) => {
+    if (!agentId) return value;
+    const label = agentLabel(agentId, names);
+    return value.replaceAll(`agent group ${agentId}`, label).replaceAll(agentId, label);
+  };
   const owner =
     item.attribution_confidence === "exact" && item.owner_id
-      ? `${item.owner_kind ?? "owner"} ${item.owner_id}`
+      ? item.owner_kind === "agent"
+        ? agentLabel(item.owner_id, names)
+        : `${item.owner_kind ?? "owner"} ${item.owner_id}`
       : item.attribution_state === "unattributed"
         ? "no validated owner"
         : "owner not confirmed";
-  return `${item.finding_kind} ${item.scope_kind}:${item.scope_id} (${owner}): ${item.summary}`;
+  return `${item.finding_kind} ${item.scope_kind}:${named(item.scope_id)} (${owner}): ${named(item.summary)}`;
+}
+
+/** A session id means nothing to the agent or person reading the text. */
+function agentLabel(id: string, names: Readonly<Record<string, string>>): string {
+  return names[id] ?? "an agent that has ended";
 }
 
 export const PRESSURE_RECORD_MAX_BYTES = 256 * 1024;
@@ -646,6 +709,7 @@ function validMachine(v: unknown): v is ResourceMachineSample {
     percent(v.cpu_percent) &&
     number(v.cpu_logical_count) &&
     (v.cpu_available_parallelism === undefined || number(v.cpu_available_parallelism)) &&
+    (v.cpu_runnable_per_processor === undefined || nullable(v.cpu_runnable_per_processor)) &&
     (v.load_average === null ||
       (Array.isArray(v.load_average) &&
         v.load_average.length === 3 &&
@@ -804,6 +868,9 @@ function projectMachine(m: ResourceMachineSample): ResourceMachineSample {
     ...(m.cpu_available_parallelism === undefined
       ? {}
       : { cpu_available_parallelism: m.cpu_available_parallelism }),
+    ...(m.cpu_runnable_per_processor === undefined
+      ? {}
+      : { cpu_runnable_per_processor: m.cpu_runnable_per_processor }),
     load_average: m.load_average,
     memory_total_bytes: m.memory_total_bytes,
     memory_available_bytes: m.memory_available_bytes,

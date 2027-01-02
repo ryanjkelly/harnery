@@ -142,6 +142,8 @@ export interface SupervisorHistoryPoint {
     memory_full_avg10: number | null;
     io_full_avg10: number | null;
     cpu_some_avg60: number | null;
+    /** Tasks ready to run per processor. Absent in points kept before it was measured. */
+    cpu_runnable_per_processor?: number | null;
     swap_out_bytes_per_second: number | null;
   };
   groups: readonly ResourceProcessGroup[];

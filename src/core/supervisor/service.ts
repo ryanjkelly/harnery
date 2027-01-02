@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { collectCoordinationHealthSnapshot } from "../agents/health.ts";
+import { readLiveCoordinationRows } from "../agents/state/live-coordination-view.ts";
 import { processStartToken } from "../agents/state/proc-start.ts";
 import {
   acquireServiceLease,
@@ -32,7 +33,8 @@ import { assessPressure } from "../diagnostics/pressure.ts";
 import { janitorLiveDisplayV3 } from "../events/v3/live-feed.ts";
 import { installedHarneryBuild } from "../events/v3/runtime-build.ts";
 import type { ResourceSamplerState } from "../resources/contract.ts";
-import { sampleResources } from "../resources/sampler.ts";
+import { createProcessorLoadSampler } from "../resources/processor-load.ts";
+import { sampleResources, sessionOwnersFromRows } from "../resources/sampler.ts";
 import { requestResourceServiceStop } from "../resources/service.ts";
 import { readResourceServiceStatus } from "../resources/service-status.ts";
 import { resourcePaths } from "../resources/storage.ts";
@@ -40,6 +42,7 @@ import { writePrivateJsonAtomic } from "../storage/atomic-json.ts";
 import { closeProcessLoggers, legacyLogFields, processLogger } from "../storage/logger.ts";
 import { stateDirMode } from "../storage/modes.ts";
 import { collectSupervisorActivitySnapshot } from "./activity.ts";
+import { createAgentLoadCycle } from "./agent-load-cycle.ts";
 import {
   SUPERVISOR_PRESSURE_SCHEMA_VERSION,
   SUPERVISOR_SNAPSHOT_SCHEMA_VERSION,
@@ -427,6 +430,10 @@ export async function runSupervisor(
   let pressureHysteresis = priorPressure?.assessment.hysteresis ?? null;
   const observerGeneration = `${process.pid}:${startedAt}`;
   const logs = new SupervisorLogCollector(coordRoot);
+  const sampleProcessorLoad = createProcessorLoadSampler();
+  const agentLoad = createAgentLoadCycle(coordRoot);
+  let liveRows: ReturnType<typeof readLiveCoordinationRows> = [];
+  const loggedLoadNotices = new Set<string>();
   // Live-display rows expire within the hour, but nothing else deletes their
   // generation files. Left alone the directory grows without bound and every
   // dashboard read pays for the residue, so the supervisor sweeps it.
@@ -465,8 +472,16 @@ export async function runSupervisor(
           }
         }
         const serviceHealth = collectServiceHealth(coordRoot, status);
+        // One read of the live rows serves process ownership and load by agent.
+        // A blocked ledger route reads as no rows for a moment, so the last
+        // answer stands until the next one.
+        const rows = readLiveCoordinationRows(coordRoot);
+        if (rows.length > 0) liveRows = rows;
+        // Read before the sampler walks the process table and adds its own work.
+        const processorLoad = await sampleProcessorLoad(now().getTime());
         const resource = sampleResources(coordRoot, previousResource, {
           backgroundHost: true,
+          sessionOwners: sessionOwnersFromRows(rows),
           services: [
             { pid: process.pid, id: "supervisor" },
             ...serviceHealth.consumers.map((consumer) => ({
@@ -476,6 +491,8 @@ export async function runSupervisor(
           ],
         });
         previousResource = resource.state;
+        resource.snapshot.machine.cpu_runnable_per_processor =
+          processorLoad?.average_per_processor ?? null;
         writePrivateJsonAtomic(resourcePaths(coordRoot).snapshot, resource.snapshot);
         const logFeed = await logs.collect(cycleNow);
         writePrivateJsonAtomic(paths.log_feed, logFeed);
@@ -549,6 +566,28 @@ export async function runSupervisor(
           });
         }
         pressureHysteresis = assessment.hysteresis;
+        try {
+          const record = agentLoad({
+            rows: liveRows,
+            processes: resource.process_table ?? null,
+            load: processorLoad,
+            nowMs: now().getTime(),
+          });
+          for (const session of record.sessions) {
+            const notice = session.notice;
+            if (!notice || loggedLoadNotices.has(notice.id)) continue;
+            if (loggedLoadNotices.size >= LOGGED_LOAD_NOTICE_LIMIT) loggedLoadNotices.clear();
+            loggedLoadNotices.add(notice.id);
+            log(coordRoot, "supervisor.load_notice", {
+              kind: notice.kind,
+              agent: session.name ?? "unnamed",
+              heavy_jobs: session.heavy_jobs.length,
+              runnable_per_processor: processorLoad?.average_per_processor ?? -1,
+            });
+          }
+        } catch (error) {
+          log(coordRoot, "supervisor.agent_load_error", {}, error);
+        }
         mkdirSync(paths.timelines, { recursive: true, mode: stateDirMode() });
         mkdirSync(paths.explanations, { recursive: true, mode: stateDirMode() });
         const projectionUpdates = [
@@ -666,6 +705,7 @@ export async function runSupervisor(
 }
 
 const LEDGER_OBSERVATION_LIMIT = 8;
+const LOGGED_LOAD_NOTICE_LIMIT = 500;
 
 function pruneProjectionDirectory(
   directory: string,

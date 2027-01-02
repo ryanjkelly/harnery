@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
@@ -19,6 +19,7 @@ import {
 } from "./status.ts";
 import { resourcePaths, writePrivateJsonAtomic } from "./storage.ts";
 
+const NAMED_ID = "8c1f2c0e-0000-4000-8000-000000000011";
 let root: string;
 let nowMs: number;
 beforeEach(() => {
@@ -283,6 +284,9 @@ describe("cached resource status", () => {
 
   test("names an owner only when the contributor attribution is exact", () => {
     resourceStatusFixture(root, nowMs);
+    const active = join(root, ".harnery", "active");
+    mkdirSync(active, { recursive: true });
+    writeFileSync(join(active, `${NAMED_ID}.json`), JSON.stringify({ name: "Named" }));
     pressureRecordFixture(root, {
       nowMs,
       assessment: {
@@ -299,7 +303,21 @@ describe("cached resource status", () => {
             attribution_state: "attributed",
             attribution_confidence: "exact",
             owner_kind: "agent",
-            owner_id: "agent-Named",
+            owner_id: NAMED_ID,
+          },
+          {
+            finding_id: "finding:c",
+            finding_kind: "group.memory-pressure",
+            finding_class: "attribution",
+            severity: "warning",
+            summary: `agent group ${NAMED_ID} uses 2 GiB.`,
+            scope_kind: "agent",
+            scope_id: NAMED_ID,
+            occurrence_count: 1,
+            attribution_state: "attributed",
+            attribution_confidence: "exact",
+            owner_kind: "agent",
+            owner_id: NAMED_ID,
           },
           {
             finding_id: "finding:b",
@@ -319,7 +337,8 @@ describe("cached resource status", () => {
       },
     });
     const report = formatResourceStatus(readResourceStatus(root, { nowMs }), "project");
-    expect(report).toContain("agent agent-Named");
+    expect(report).toContain("agent:agent-Named (agent-Named): agent-Named uses 2 GiB.");
+    expect(report).not.toContain(NAMED_ID);
     expect(report).not.toContain("agent-Guessed");
     expect(report).toContain("no validated owner");
   });

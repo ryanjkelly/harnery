@@ -1111,7 +1111,7 @@ function validateHysteresis(hysteresis: unknown): void {
       "oom_hold_until",
       "observer_generation",
     ],
-    [],
+    ["limiting_resource"],
     "pressure hysteresis state",
   );
   if (

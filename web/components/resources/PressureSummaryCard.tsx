@@ -218,6 +218,8 @@ function formatValue(value: number | null, unit: string | null): string {
       return formatBytes(value);
     case "bytes-per-second":
       return `${formatBytes(value)}/s`;
+    case "tasks-per-processor":
+      return `${Math.round(value * 10) / 10} tasks per processor`;
     case "pages-per-second":
       return `${Math.round(value)} pages/s`;
     case "milliseconds":

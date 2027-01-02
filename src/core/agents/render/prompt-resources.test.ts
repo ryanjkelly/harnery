@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../../tests/helpers/remove-dir.ts";
@@ -11,11 +11,18 @@ import type { PressureAssessment } from "../../diagnostics/contract.ts";
 import { supervisorPaths } from "../../supervisor/storage.ts";
 import { resourceWarningIfChanged } from "./prompt-context.ts";
 
+const NAMED_ID = "8c1f2c0e-0000-4000-8000-000000000011";
 let root: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "harn-prompt-resource-"));
 });
 afterEach(() => removeDir(root));
+
+function nameTheOwner(): void {
+  const active = join(root, ".harnery", "active");
+  mkdirSync(active, { recursive: true });
+  writeFileSync(join(active, `${NAMED_ID}.json`), JSON.stringify({ name: "Named" }));
+}
 
 const elevated: Partial<PressureAssessment> = {
   state: "elevated",
@@ -67,8 +74,12 @@ test("the notice deduplicates by scope, state, and recommended action", () => {
   pressureRecordFixture(root, { assessment: elevated });
   const first = resourceWarningIfChanged(root, "self");
   expect(first).toContain("Memory stalls have been rising");
-  expect(first).toContain("Builds and test runs: Let a running build finish");
-  expect(first).toContain("Browser captures and page QA: Hold off on a browser capture");
+  expect(first).toContain(
+    "Renders, video encodes, builds and test runs: Let a running build finish",
+  );
+  expect(first).toContain(
+    "Browser captures, page QA and large renders: Hold off on a browser capture",
+  );
   expect(resourceWarningIfChanged(root, "self")).toBe("");
 
   // A numeric-only change keeps the same key and must not re-emit.
@@ -106,7 +117,7 @@ test("the notice deduplicates by scope, state, and recommended action", () => {
           attribution_state: "attributed",
           attribution_confidence: "exact",
           owner_kind: "agent",
-          owner_id: "agent-Named",
+          owner_id: NAMED_ID,
         },
       ],
     },
@@ -145,7 +156,36 @@ test("the notice never promises a safe agent count", () => {
   expect(notice).not.toMatch(/\b\d+\s+(more\s+)?(agents?|subagents?|parallel)\b/i);
 });
 
+test("crowded processors never reach the notice every agent reads", () => {
+  resourceStatusFixture(root);
+  const crowded: Partial<PressureAssessment> = {
+    state: "elevated",
+    limiting_resource: "cpu",
+    recommended_action: "proceed",
+    summary: "The Linux guest is under elevated processor contention.",
+  };
+  pressureRecordFixture(root, { assessment: crowded });
+  expect(resourceWarningIfChanged(root, "self")).toBe("");
+  // An older observer still recommends a limit for the same state.
+  pressureRecordFixture(root, {
+    assessment: { ...crowded, recommended_action: "limit-heavy-work" },
+  });
+  expect(resourceWarningIfChanged(root, "self")).toBe("");
+  pressureRecordFixture(root);
+  expect(resourceWarningIfChanged(root, "self")).toBe("");
+
+  // After a real memory warning it only says that the warning is over.
+  pressureRecordFixture(root, { assessment: elevated });
+  expect(resourceWarningIfChanged(root, "self")).toContain("Resource update");
+  pressureRecordFixture(root, { assessment: crowded });
+  const cleared = resourceWarningIfChanged(root, "self");
+  expect(cleared).toContain("has cleared");
+  expect(cleared).not.toContain("processor");
+  expect(resourceWarningIfChanged(root, "self")).toBe("");
+});
+
 test("names an owner only when the contributor attribution is exact", () => {
+  nameTheOwner();
   resourceStatusFixture(root);
   pressureRecordFixture(root, {
     assessment: {
@@ -163,7 +203,7 @@ test("names an owner only when the contributor attribution is exact", () => {
           attribution_state: "attributed",
           attribution_confidence: "exact",
           owner_kind: "agent",
-          owner_id: "agent-Named",
+          owner_id: NAMED_ID,
         },
         {
           finding_id: "finding:b",
@@ -183,8 +223,9 @@ test("names an owner only when the contributor attribution is exact", () => {
     },
   });
   const notice = resourceWarningIfChanged(root, "self");
-  expect(notice).toContain("agent agent-Named");
+  expect(notice).toContain("agent-Named");
   expect(notice).not.toContain("agent-Guessed");
+  expect(notice).not.toContain(NAMED_ID);
 });
 
 test("a lost pressure record produces one advisory and never stops coordination", () => {

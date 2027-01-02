@@ -598,6 +598,7 @@ describe("local supervisor collectors", () => {
       memory_full_avg10: 7,
       io_full_avg10: 11,
       cpu_some_avg60: 4,
+      cpu_runnable_per_processor: null,
       swap_out_bytes_per_second: 2_048,
     });
     // An unsupported sampler is a gap, not a calm reading.
@@ -606,6 +607,7 @@ describe("local supervisor collectors", () => {
       memory_full_avg10: null,
       io_full_avg10: null,
       cpu_some_avg60: null,
+      cpu_runnable_per_processor: null,
       swap_out_bytes_per_second: null,
     });
   });

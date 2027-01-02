@@ -166,6 +166,7 @@ import {
   writeHookHealthCompletion,
 } from "./health.ts";
 import { buildHelperLimitNote } from "./helper-limit-note.ts";
+import { takeLoadNotice } from "./load-notice.ts";
 import { clearStopCapExhaustion } from "./remediation-cap.ts";
 import { adapterPidFromEnv, parsePsChainLine, selectAnchorPid } from "./resolve/anchor.ts";
 import { extractIntentComment, resolveIntent } from "./resolve/intent.ts";
@@ -1026,6 +1027,8 @@ async function main(): Promise<number> {
         skipped: "antigravity-mid-turn-pre-invocation",
         event_type: norm.event_type,
       });
+      // The one exception: a load notice is sent once per episode.
+      await deliverLoadNotice(coordRoot, adapter, "UserPromptSubmit", owner.instance_id, sessionId);
       return 0;
     }
   }
@@ -1242,9 +1245,10 @@ async function main(): Promise<number> {
   if (
     norm.event_type === "tool.completed" &&
     eventName === "post-tool-use" &&
-    !antigravityToolFailed
+    !antigravityToolFailed &&
+    !(await handlePostToolUse(run))
   )
-    await handlePostToolUse(run);
+    await deliverLoadNotice(coordRoot, adapter, "PostToolUse", owner.instance_id, sessionId);
 
   // Phase 7: PostToolUseFailure: release claim on failed Edit (the file
   // never landed; the claim is stale). Adapter-agnostic.
@@ -2560,7 +2564,8 @@ async function emitAdmissionRewrite(
   return true;
 }
 
-async function handlePostToolUse(run: HookRun): Promise<void> {
+/** Returns whether it wrote context: a hook may print only one answer. */
+async function handlePostToolUse(run: HookRun): Promise<boolean> {
   const { coordRoot, adapter, eventName, payload, owner } = run;
   // Inject the full instruction only at the successful tool boundary that
   // actually minted or retried a name: the first non-empty set-task, a
@@ -2580,16 +2585,16 @@ async function handlePostToolUse(run: HookRun): Promise<void> {
   // status is the wrong place to ask.
   try {
     // A workflow child has no user-visible title to set.
-    if (coordEnv("WORKFLOW_CHILD") === "1") return;
+    if (coordEnv("WORKFLOW_CHILD") === "1") return false;
     // The live row copies every name-display field from a current heartbeat
     // cache and leaves them unset otherwise, so a raw cache with nothing
     // pending proves the row has nothing pending either. That skips a full
     // ledger read on almost every tool call; only a pending title pays for
     // the authoritative check below.
-    if (!sessionNameDisplayPending(readHeartbeat(coordRoot, owner.instance_id))) return;
+    if (!sessionNameDisplayPending(readHeartbeat(coordRoot, owner.instance_id))) return false;
     const row = readLiveCoordinationRow(coordRoot, owner.instance_id);
     const request = pendingTitleRequest(adapter, process.env, row);
-    if (!request) return;
+    if (!request) return false;
     const name = request.owed;
     const minted = toolResponseMintedSessionName(payload?.tool_response, name);
     const decision = postToolTitleDecision(
@@ -2624,7 +2629,7 @@ async function handlePostToolUse(run: HookRun): Promise<void> {
       // exactly what it was handed.
       stampSessionNameRequested(coordRoot, owner.instance_id, name);
       const { emitContext } = await import("./adapter/output.ts");
-      emitContext(adapter, "PostToolUse", decision.text);
+      return emitContext(adapter, "PostToolUse", decision.text);
     } else if (decision.kind === "applied") {
       stampSessionTitleApplied(coordRoot, owner.instance_id, decision.title, request.surface.id);
       appendDebug(coordRoot, {
@@ -2639,7 +2644,7 @@ async function handlePostToolUse(run: HookRun): Promise<void> {
         ...(decision.drift ? { session_name_drift: true } : {}),
       });
     } else if (decision.kind === "fallback") {
-      await emitTitleFallback(run, request.surface.id, name, decision, "PostToolUse");
+      return await emitTitleFallback(run, request.surface.id, name, decision, "PostToolUse");
     } else if (!decision.allowedWhilePending) {
       const due = sessionNameDisplayReminderDue(row);
       const command = extractBashCommand(payload?.tool_name, payload?.tool_input);
@@ -2655,11 +2660,36 @@ async function handlePostToolUse(run: HookRun): Promise<void> {
           reminders: (row?.session_name_display_reminders ?? 0) + 1,
         });
         const { emitContext } = await import("./adapter/output.ts");
-        emitContext(adapter, "PostToolUse", request.surface.reminder(due, request.ctx));
+        return emitContext(adapter, "PostToolUse", request.surface.reminder(due, request.ctx));
       }
     }
   } catch (err) {
     logError(coordRoot, err, { phase: "post-tool-use-session-name" });
+  }
+  return false;
+}
+
+/**
+ * Tell the agent about the load its own jobs cause while it still works
+ * (ADR 0320). Antigravity takes no context after a tool and gets it before its
+ * next model call instead, so nothing is taken from the file for it here.
+ */
+async function deliverLoadNotice(
+  coordRoot: string,
+  adapter: Adapter,
+  event: "PostToolUse" | "UserPromptSubmit",
+  instanceId: string,
+  sessionId: string,
+): Promise<void> {
+  if (coordEnv("WORKFLOW_CHILD") === "1") return;
+  if (adapter === "antigravity" && event === "PostToolUse") return;
+  try {
+    const text = takeLoadNotice({ coordRoot, instanceId, sessionId });
+    if (!text) return;
+    const { emitContext } = await import("./adapter/output.ts");
+    emitContext(adapter, event, text);
+  } catch (err) {
+    logError(coordRoot, err, { phase: "load-notice" });
   }
 }
 
@@ -2710,7 +2740,7 @@ async function emitTitleFallback(
   owed: string,
   fallback: { text: string; reason: string; first: boolean },
   hookEventName: "PostToolUse" | "PostToolUseFailure",
-): Promise<void> {
+): Promise<boolean> {
   const { coordRoot, adapter, eventName, owner } = run;
   stampSessionTitleFallback(coordRoot, owner.instance_id, owed);
   appendDebug(coordRoot, {
@@ -2724,16 +2754,15 @@ async function emitTitleFallback(
     session_name_pending: owed,
     ...(fallback.first ? {} : { repeated: true }),
   });
-  if (!fallback.first) return;
+  if (!fallback.first) return false;
   stampSessionNameRequested(coordRoot, owner.instance_id, owed);
   if (hookEventName === "PostToolUse") {
     const { emitContext } = await import("./adapter/output.ts");
-    emitContext(adapter, "PostToolUse", fallback.text);
-    return;
+    return emitContext(adapter, "PostToolUse", fallback.text);
   }
   // Antigravity expects `{}` on PostToolUse (including failed calls) and never
   // consumes Claude Code's hookSpecificOutput envelope.
-  if (adapter === "antigravity") return;
+  if (adapter === "antigravity") return false;
   // The shared emitter covers only the events every adapter accepts context
   // on; the failure event uses the same envelope with its own event name.
   const json =
@@ -2746,6 +2775,7 @@ async function emitTitleFallback(
           },
         };
   process.stdout.write(`${JSON.stringify(json)}\n`);
+  return true;
 }
 
 async function handleCompletedResponse(run: CompletedResponseRun): Promise<number> {

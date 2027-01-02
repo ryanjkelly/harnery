@@ -47,6 +47,7 @@ export function buildDiagnosticAdvice(input: BuildDiagnosticAdviceInput): Diagno
 export const PRESSURE_DIMENSIONS: readonly PressureDimension[] = [
   "memory_stall",
   "io_stall",
+  "cpu_runnable",
   "cpu_stall",
   "oom_kills",
   "swap_activity",
@@ -168,6 +169,7 @@ export function pressureHistoryFromSupervisor(
     memory_full_avg10: point.pressure.memory_full_avg10,
     io_full_avg10: point.pressure.io_full_avg10,
     cpu_some_avg60: point.pressure.cpu_some_avg60,
+    cpu_runnable_per_processor: point.pressure.cpu_runnable_per_processor ?? null,
     memory_available_percent:
       point.machine.memory_percent === null ? null : 100 - point.machine.memory_percent,
     swap_out_bytes_per_second: point.pressure.swap_out_bytes_per_second,
