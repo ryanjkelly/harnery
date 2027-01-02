@@ -67,6 +67,17 @@ describe("selectAnchorPid", () => {
     expect(selectAnchorPid(withCursorComm, "cursor")).toBe(7);
   });
 
+  test("opencode: matches the server that started the hook", () => {
+    // Without an anchor the session gets no open-work record, so Codec and the
+    // stale sweep treat a long quiet tool call as a session that has gone.
+    const chain = [
+      { pid: 3660307, comm: "bun", exe: "bun" },
+      { pid: 3627606, comm: "opencode", exe: "/home/user/.local/lib/opencode/opencode" },
+      { pid: 2599922, comm: "node", exe: "node" },
+    ];
+    expect(selectAnchorPid(chain, "opencode")).toBe(3627606);
+  });
+
   test("empty chain → undefined", () => {
     expect(selectAnchorPid([], "cursor")).toBeUndefined();
   });

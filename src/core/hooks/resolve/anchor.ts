@@ -26,15 +26,17 @@
  */
 
 /** Adapter-binary comm names. CC's tool calls descend from `claude`, Codex's
- * from `codex`, Antigravity's from `antigravity`/`agy`; matched directly so
- * none of them needs the `node` fallback. */
-const PRIMARY_COMM_TOKENS = new Set([
+ * from `codex`, Antigravity's from `antigravity`/`agy`, OpenCode's from
+ * `opencode`; matched directly so none of them needs the `node` fallback.
+ * `agents adapter-probe` reports with the same list. */
+export const PRIMARY_COMM_TOKENS = new Set([
   "claude",
   "claude-code",
   "cursor",
   "codex",
   "antigravity",
   "agy",
+  "opencode",
 ]);
 
 /**

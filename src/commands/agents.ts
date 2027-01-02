@@ -211,7 +211,7 @@ function readCurrentCoordinationRow(instanceId: string): LiveCoordinationRow | n
  * under V8's ~512MB max string length so a `readFileSync` of the whole file can
  * never throw; covers ample recent history for a diagnostic scan. */
 
-import { parsePsChainLine } from "../core/hooks/resolve/anchor.ts";
+import { PRIMARY_COMM_TOKENS, parsePsChainLine } from "../core/hooks/resolve/anchor.ts";
 import { resolveOwnerByName } from "../core/journal/index.ts";
 import { assumeIdentity, IdentityAssumeError } from "../lib/identities/assume.ts";
 import {
@@ -5259,7 +5259,6 @@ function runAdapterProbe(
   // `findAdapterAnchorPid` (core/hooks/cli.ts, the /proc walk mirrored below)
   // and `resolveOwner` here, so the probe reports exactly what the live hot
   // path resolves.
-  const anchorTokens = new Set(["claude", "claude-code", "cursor", "codex", "antigravity", "agy"]);
   const override = process.env.HARNERY_AGENT_COORD_TEST_ANCHOR_PID;
   let anchorPid = override && Number(override) > 0 ? override : "";
   const chainParts: string[] = [];
@@ -5268,7 +5267,7 @@ function runAdapterProbe(
     for (const hop of winChain) {
       const normalized = hop.comm.toLowerCase().replace(/\.exe$/, "");
       chainParts.push(`${hop.pid}:${hop.comm}`);
-      if (!anchorPid && anchorTokens.has(normalized)) anchorPid = String(hop.pid);
+      if (!anchorPid && PRIMARY_COMM_TOKENS.has(normalized)) anchorPid = String(hop.pid);
     }
   } else {
     let walkPid = process.pid;
@@ -5297,7 +5296,7 @@ function runAdapterProbe(
         }
       }
       chainParts.push(`${walkPid}:${comm}`);
-      if (!anchorPid && anchorTokens.has(comm)) anchorPid = String(walkPid);
+      if (!anchorPid && PRIMARY_COMM_TOKENS.has(comm)) anchorPid = String(walkPid);
       if (!ppid || ppid === 0) break;
       walkPid = ppid;
     }
