@@ -526,6 +526,14 @@ function historyDirFor(config: Pick<AdmissionConfig, "dir" | "historyDir">): str
     : resolveAdmissionHistoryDir(config.dir);
 }
 
+/** The agent session an entry names, for its history record. */
+function sessionOf(entry: AdmissionEntry): Pick<AdmissionEntry, "instance_id" | "agent"> {
+  return {
+    ...(entry.instance_id ? { instance_id: entry.instance_id } : {}),
+    ...(entry.agent ? { agent: entry.agent } : {}),
+  };
+}
+
 /** Record an entry a participant pruned because its process died or it expired. */
 function recordPruned(
   historyDir: string | null,
@@ -542,6 +550,7 @@ function recordPruned(
     resource,
     label: entry.label,
     pid: entry.pid,
+    ...sessionOf(entry),
     ...(entry.cwd ? { cwd: entry.cwd } : {}),
     ...(entry.capacity !== undefined ? { capacity: entry.capacity } : {}),
     outcome: reason,
@@ -647,6 +656,7 @@ export async function acquireAdmission(
       resource: config.resource,
       label: myEntry.label,
       pid: myEntry.pid,
+      ...sessionOf(myEntry),
       ...(myEntry.cwd ? { cwd: myEntry.cwd } : {}),
       capacity: config.capacity,
       outcome,
@@ -753,6 +763,7 @@ export async function acquireAdmission(
           resource: config.resource,
           label: myEntry.label,
           pid: myEntry.pid,
+          ...sessionOf(myEntry),
           ...(myEntry.cwd ? { cwd: myEntry.cwd } : {}),
           capacity: config.capacity,
           outcome: "released",

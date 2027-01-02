@@ -47,6 +47,9 @@ export interface AdmissionHistoryRecord {
   resource: string;
   label: string;
   pid: number;
+  /** The agent session that queued, when known. Older records do not have it. */
+  instance_id?: string;
+  agent?: string;
   /** Working directory of the process that queued, when known. */
   cwd?: string;
   capacity?: number;

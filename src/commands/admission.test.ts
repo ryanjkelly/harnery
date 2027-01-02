@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Command } from "commander";
 import { removeDir } from "../../tests/helpers/remove-dir.ts";
 import type { EmitContext } from "../commander.ts";
+import { acquireAdmission } from "../lib/admission.ts";
 import {
   createJobDir,
   DURABLE_JOB_DOCUMENT_FILENAME,
@@ -274,6 +275,56 @@ describe("admission history", () => {
     expect(report.groups).toHaveLength(1);
     expect(report.groups[0]).toMatchObject({ resource: "cmd-test", label: "check one", count: 1 });
     expect(report.records[0]).toMatchObject({ outcome: "released", exit_code: 1 });
+  });
+
+  test("names the agent of every record that has one, and still reads records that do not", async () => {
+    const dir = fixtureBaseDir();
+    const config = { dir, resource: "cmd-test", capacity: 1, pollMs: 10 };
+    const owner = { instance_id: "inst-a", agent: "Bonnie" };
+    const now = new Date().toISOString();
+    const historyRoot = join(dir, "history-root");
+    mkdirSync(historyRoot);
+    writeFileSync(
+      join(historyRoot, "cmd-test.jsonl"),
+      `${JSON.stringify({
+        v: 1,
+        resource: "cmd-test",
+        label: "old",
+        pid: 1,
+        outcome: "released",
+        enqueued_at: now,
+        ended_at: now,
+        wait_ms: 0,
+      })}\n`,
+    );
+    const held = join(dir, "cmd-test", "held");
+    mkdirSync(held, { recursive: true });
+    const gone = { pid: deadPid(), label: "killed", created_at: now, acquired_at: now, ...owner };
+    writeFileSync(join(held, `${Date.now()}-${gone.pid}-aaaaaaaa.json`), JSON.stringify(gone));
+    const handle = await acquireAdmission(config, { label: "ran", owner });
+    await acquireAdmission(config, { label: "late", owner, timeoutMs: 30 }).catch(() => undefined);
+    handle.release();
+
+    const args = ["admission", "history", "--list"];
+    const json = captureEmit();
+    await buildProgram(json.emit).parseAsync([...args, "--json"], { from: "user" });
+    const { records } = json.data[0] as { records: Record<string, unknown>[] };
+    const seen = records.map(({ label, outcome, agent, instance_id }) =>
+      [label, outcome, agent, instance_id].join(" "),
+    );
+    expect(seen.sort()).toEqual([
+      "killed abandoned Bonnie inst-a",
+      "late timeout Bonnie inst-a",
+      "old released  ",
+      "ran released Bonnie inst-a",
+    ]);
+    const text = captureEmit();
+    await buildProgram(text.emit).parseAsync(args, { from: "user" });
+    const lines = text.logs.join("\n");
+    for (const label of ["killed", "late", "ran"]) {
+      expect(lines).toContain(` ${label} (agent-Bonnie): `);
+    }
+    expect(lines).toContain(" old: released");
   });
 
   test("rejects a malformed --since", async () => {

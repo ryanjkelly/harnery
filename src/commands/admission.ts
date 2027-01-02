@@ -186,7 +186,8 @@ function describeHistoryRecord(record: AdmissionHistoryRecord): string {
   const behind = record.waited_behind?.length
     ? ` (behind: ${record.waited_behind.map((b) => formatSingleLineLabel(b)).join(", ")})`
     : "";
-  return `  ${record.ended_at} ${record.resource} ${formatSingleLineLabel(record.label)}: ${bits.join(", ")}${behind}`;
+  const who = record.agent ? ` (agent-${formatSingleLineLabel(record.agent)})` : "";
+  return `  ${record.ended_at} ${record.resource} ${formatSingleLineLabel(record.label)}${who}: ${bits.join(", ")}${behind}`;
 }
 
 /** Parse an integer flag with a bounded range; undefined means invalid. */
