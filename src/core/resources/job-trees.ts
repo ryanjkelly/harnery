@@ -20,14 +20,18 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { holderPidReused } from "../../lib/admission.ts";
 import { processMayBeAlive } from "../../lib/process-alive.ts";
+import { processDefunct, processRun } from "../../lib/process-identity.ts";
 import type { ResourceProcessSample } from "./contract.ts";
 
 /** One slot held in a machine-wide admission queue. Waiting tickets are not jobs. */
 export interface HeldSlot {
   resource: string;
+  /** The process that holds the slot, or the job's command when only that is left. */
   pid: number;
   instance_id: string | null;
   acquired_at_ms: number;
+  /** `pid` is the command, proven by its start. It may be far younger than the slot. */
+  command?: true;
 }
 
 export interface JobTree {
@@ -112,7 +116,12 @@ export function collectJobTrees(input: CollectJobTreesInput): JobTree[] {
   for (const slot of input.slots) {
     const holder = byPid.get(slot.pid);
     // A process younger than the slot took over a dead holder's pid.
-    if (holder && input.now_ms - holder.age_seconds * 1_000 > slot.acquired_at_ms + 5_000) continue;
+    if (
+      holder &&
+      !slot.command &&
+      input.now_ms - holder.age_seconds * 1_000 > slot.acquired_at_ms + 5_000
+    )
+      continue;
     if (holder) slotByPid.set(slot.pid, slot);
     else trees.push(...slotOnlyTree(slot, sessions));
   }
@@ -199,7 +208,10 @@ export function collectJobTrees(input: CollectJobTreesInput): JobTree[] {
   return trees.sort((a, b) => a.started_at_ms - b.started_at_ms || a.id.localeCompare(b.id));
 }
 
-/** Read the slots held now. Read-only: a dead holder is skipped, never pruned. */
+/**
+ * Read the slots held now. A job whose holder died still counts while its
+ * command runs. Read-only: a dead entry is skipped, never pruned.
+ */
 export function readHeldSlots(baseDir: string): HeldSlot[] {
   const slots: HeldSlot[] = [];
   let files = 0;
@@ -211,15 +223,11 @@ export function readHeldSlots(baseDir: string): HeldSlot[] {
         const row = JSON.parse(readFileSync(join(held, name), "utf8")) as Record<string, unknown>;
         const acquired = Date.parse(String(row.acquired_at ?? row.created_at ?? ""));
         if (typeof row.pid !== "number" || !Number.isFinite(acquired)) continue;
-        if (!processMayBeAlive(row.pid)) continue;
-        if (
-          typeof row.start === "string" &&
-          holderPidReused({ pid: row.pid, label: "", created_at: "", start: row.start })
-        )
-          continue;
+        const running = runningProcess(row);
+        if (!running) continue;
         slots.push({
           resource,
-          pid: row.pid,
+          ...running,
           instance_id: typeof row.instance_id === "string" ? row.instance_id : null,
           acquired_at_ms: acquired,
         });
@@ -229,6 +237,22 @@ export function readHeldSlots(baseDir: string): HeldSlot[] {
     }
   }
   return slots;
+}
+
+/** The live holder of an entry, else its command when that is provably the same process. */
+function runningProcess(row: Record<string, unknown>): Pick<HeldSlot, "pid" | "command"> | null {
+  const pid = row.pid as number;
+  const start = typeof row.start === "string" ? row.start : undefined;
+  if (processMayBeAlive(pid) && !processDefunct(pid) && !holderPidReused({ pid, start }))
+    return { pid };
+  const child = (row.child ?? {}) as Record<string, unknown>;
+  return typeof child.pid === "number" &&
+    typeof child.start === "string" &&
+    processMayBeAlive(child.pid) &&
+    !processDefunct(child.pid) &&
+    processRun(child.pid, child.start) === "same"
+    ? { pid: child.pid, command: true }
+    : null;
 }
 
 /** Session ids in a Linux process's environment. Empty where it cannot be read. */

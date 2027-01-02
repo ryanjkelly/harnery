@@ -22,9 +22,9 @@ processor load that failed in three ways.
    that caused the load read a text that did not say it was the cause.
 2. **It came and went.** Work in a loop pauses between two jobs. The state cleared in the
    pause, so the session was told that heavy work could start while its own jobs still ran.
-3. **The evidence was wrong.** Linux processor stall time counts any wait. One job on all
-   processors plus small work was measured at 24 to 39 percent, and real work kept it above
-   the old threshold of 40 without any harm.
+3. **The evidence was wrong.** Linux processor stall time counts any wait. One healthy
+   job on all processors plus small work already comes close to the old threshold, and real
+   work kept it above without any harm.
 
 A fully used machine is good. What costs time is several heavy jobs that share the same
 processors, and only the agent that started them can change that.
@@ -45,12 +45,13 @@ processors, and only the agent that started them can change that.
    nothing waiting. An episode opens when every view for another 20 seconds is at 2.0 or
    more. A missing reading starts the count again. Once open, it lasts until the load is
    below 1.25, but a notice is written only while the load is at 2.0 or more.
-   On 16 processors, one render on every processor beside small work stayed at 2.0 for at
-   most 4 seconds, and two such renders for more than a minute at 2.3. The queue may wait at
-   a lower value, because a short wait costs less than a warning that is wrong.
+   One job on every processor beside small work stays below that, and so do two jobs that are
+   each capped to part of the machine. Two uncapped ones stay above it. A project may set its
+   queue to wait at a lower value, because a short wait costs less than a wrong warning.
 2. **The supervisor works out which agent runs which heavy job** and publishes
    `.harnery/supervisor/agent-load.json`. A held admission slot is a job of the session that
-   holds it, on every platform. On Linux a process tree that uses about two processors for 15
+   holds it, on every platform, and stays one while its command runs, even when the process
+   that held the slot has died. On Linux a process tree that uses about two processors for 15
    seconds is a job too, when its session can be proven: by process ancestry where one process
    serves one session, otherwise by the session id in the process environment. A tree counts
    once, however many processes it has. A waiting ticket is not a job. Without proof of the

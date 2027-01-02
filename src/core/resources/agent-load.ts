@@ -39,9 +39,9 @@ export const AGENT_LOAD_POLICY = {
   detached_start_grace_ms: 120_000,
   /**
    * Runnable tasks per processor that count as oversubscribed, and as calm.
-   * Measured on 16 processors with this 20-second view: one render that takes
-   * every processor, beside ordinary small work, never stayed at 2.0 for more
-   * than 4 seconds. Two such renders read 2.3 and stayed there for over a minute.
+   * One job that takes every processor, beside ordinary small work, stays below
+   * the first. So do two that are capped to share the machine. Two uncapped ones
+   * stay above it.
    */
   oversubscribed_per_processor: 2,
   calm_per_processor: 1.25,

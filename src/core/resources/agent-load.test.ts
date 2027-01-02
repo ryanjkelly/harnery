@@ -123,7 +123,7 @@ test("replay: an agent that keeps adding renders hears it once per addition, and
     seconds: 90 * MINUTE,
     jobs,
     sessions: ["adder", "reader"],
-    load: (second) => (second < 8 * MINUTE || second >= 62 * MINUTE ? 0.7 : dips(second) ? 1 : 2.3),
+    load: (second) => (second < 8 * MINUTE || second >= 62 * MINUTE ? 0.7 : dips(second) ? 1 : 2.5),
   });
   expect(shown.map(({ kind, session }) => `${session} ${kind}`)).toEqual([
     "adder notice",
@@ -169,6 +169,20 @@ test("light tool calls never count, however many run on a crowded machine", () =
   const { shown, last } = run({ seconds: 12 * MINUTE, jobs, load: () => 3 });
   expect(shown).toEqual([]);
   expect(last.sessions).toEqual([]);
+});
+
+test("two capped renders that share the machine are never a reason for a notice", () => {
+  // Ready tasks stay a little under two per processor and touch it for seconds.
+  const { shown, last } = run({
+    seconds: 30 * MINUTE,
+    jobs: [
+      { owner: "one", name: "blender", from: 0, cpu: 750 },
+      { owner: "one", name: "blender", from: 4, cpu: 750 },
+    ],
+    load: (second) => (second % 60 < 10 ? 2.1 : 1.8),
+  });
+  expect(last.sessions[0]?.heavy_jobs).toHaveLength(2);
+  expect(shown).toEqual([]);
 });
 
 test("only the session that causes the load is told", () => {
@@ -335,7 +349,7 @@ const pair = (to?: number, cpu: number | null = 700): Job[] => [
 
 test("one high view followed by lower ones or by none never opens an episode", () => {
   const opening = AGENT_LOAD_POLICY.oversubscribed_per_processor;
-  for (const after of [1.28, opening - 0.01, null]) {
+  for (const after of [1.25, opening - 0.01, null]) {
     const { shown, last } = run({
       seconds: 5 * MINUTE,
       jobs: pair(),

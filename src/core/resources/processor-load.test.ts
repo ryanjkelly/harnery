@@ -30,7 +30,7 @@ async function levels(
 test("bursts of any height do not show, and lasting load does", async () => {
   const bursts = await levels((second) => (second % 20 < 8 ? 40 : 0.5), 120);
   expect(Math.max(...bursts.map((value) => value ?? 0))).toBe(0.5);
-  expect((await levels((second) => (second < 60 ? 0.5 : 2.3), 120)).at(-1)).toBe(2.3);
+  expect((await levels((second) => (second < 60 ? 0.5 : 2.5), 120)).at(-1)).toBe(2.5);
 });
 
 test("there is no view until readings have covered some time, nor after they stop", async () => {

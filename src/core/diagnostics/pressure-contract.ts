@@ -201,9 +201,9 @@ export const PRESSURE_POLICY = {
   io_stall: { critical_avg10: 50, elevated_avg10: 30, elevated_samples: 5 },
   /**
    * Tasks that want a processor, for each processor. One heavy job that uses
-   * the whole machine reads about 1.0, and up to about 1.5 with ordinary small
-   * work beside it. Two such jobs read 2.3. The reading is already the middle
-   * one of some twenty seconds, and the streak adds as much again.
+   * the whole machine reads about 1.0, and stays well below two with ordinary
+   * small work beside it. Two such jobs stay above two. The reading is already
+   * the middle one of some twenty seconds, and the streak adds as much again.
    *
    * Kernel processor stall time stays in the evidence and decides nothing: it
    * counts any wait, so one healthy job plus light work can hold it above half.

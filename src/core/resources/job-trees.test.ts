@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeDir } from "../../../tests/helpers/remove-dir.ts";
+import { startToken } from "../../lib/process-identity.ts";
 import type { ResourceProcessSample } from "./contract.ts";
 import {
   type CollectJobTreesInput,
@@ -131,6 +132,26 @@ test("a slot whose pid now belongs to a younger process is ignored", () => {
   expect(trees).toEqual([]);
 });
 
+test("a job whose holder died is found through its command, however late that started", () => {
+  const trees = collect({
+    slots: [
+      {
+        resource: "media",
+        pid: 30,
+        instance_id: "one",
+        acquired_at_ms: NOW - 3_600_000,
+        command: true,
+      },
+    ],
+    processes: [
+      row(30, 1, "bash", 0, { age_seconds: 600 }),
+      row(31, 30, "ffmpeg", 800, { age_seconds: 590 }),
+    ],
+  });
+  expect(trees).toHaveLength(1);
+  expect(trees[0]).toMatchObject({ name: "ffmpeg", owner_id: "one", cpu_percent: 800 });
+});
+
 test("without a process table the slots alone name the jobs", () => {
   const trees = collect({
     processes: null,
@@ -240,6 +261,41 @@ test("held slots are read without touching the queue", () => {
   ]);
   expect(readdirSync(join(base, "render", "held"))).toHaveLength(3);
   expect(readHeldSlots(join(base, "missing"))).toEqual([]);
+});
+
+test("a held job counts for its owner while its command lives, even without its holder", () => {
+  const base = mkdtempSync(join(tmpdir(), "harn-slots-"));
+  roots.push(base);
+  const held = join(base, "render", "held");
+  mkdirSync(held, { recursive: true });
+  const acquired = "2030-01-02T11:00:00.000Z";
+  const dead = 2 ** 30;
+  const start = startToken(process.pid);
+  expect(start).toBeString();
+  const read = (child: unknown, holder: object = { pid: dead }) => {
+    writeFileSync(
+      join(held, "1.json"),
+      JSON.stringify({ ...holder, acquired_at: acquired, instance_id: "one", child }),
+    );
+    return readHeldSlots(base);
+  };
+  const command = {
+    resource: "render",
+    pid: process.pid,
+    instance_id: "one",
+    acquired_at_ms: Date.parse(acquired),
+    command: true as const,
+  };
+  expect(read({ pid: process.pid, start })).toEqual([command]);
+  // The holder's pid went to another process.
+  expect(read({ pid: process.pid, start }, { pid: process.pid, start: "another" })).toEqual([
+    command,
+  ]);
+  // Gone, taken over by another process, or not provable: nobody is named.
+  expect(read({ pid: dead, start })).toEqual([]);
+  expect(read({ pid: process.pid, start: "another" })).toEqual([]);
+  expect(read({ pid: process.pid })).toEqual([]);
+  expect(read(undefined)).toEqual([]);
 });
 
 test("only session variables are taken from an environment", () => {

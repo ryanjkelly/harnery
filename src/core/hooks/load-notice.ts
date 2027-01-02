@@ -14,6 +14,7 @@ import {
   isAgentLoadSession,
   isObject,
 } from "../resources/agent-load.ts";
+import { stateDirMode, stateFileMode } from "../storage/modes.ts";
 
 /** A record older than this has no observer behind it any more. */
 const STALE_AFTER_MS = 15_000;
@@ -73,8 +74,8 @@ export function takeLoadNotice(input: TakeLoadNoticeInput): string {
   // Creating the receipt decides which of several hooks shows the notice.
   const directory = loadReceiptsDir(input.coordRoot);
   try {
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const receipt = openSync(join(directory, notice.id), "wx", 0o600);
+    mkdirSync(directory, { recursive: true, mode: stateDirMode() });
+    const receipt = openSync(join(directory, notice.id), "wx", stateFileMode());
     try {
       writeSync(receipt, new Date(nowMs).toISOString());
     } finally {
