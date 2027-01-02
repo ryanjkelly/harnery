@@ -88,10 +88,10 @@ Two optional limits make the job at the front of the queue look at the whole mac
 | `max_wait_seconds` | Required. Start anyway after this long, and say so. |
 | `release_per_cpu` | Once waiting, start at or below this. Default: two thirds of the way from 1 to the limit, so 1.5 for a limit of 1.75. |
 | `sustained_seconds` | How long readings must stay high before the job waits, and the window that decides when it stops waiting. Default 10. |
-| `settle_seconds` | How long a job that has just started, on any resource, counts as load that readings may not show yet. Default 10. |
+| `settle_seconds` | The longest a job waits for a reading that can show jobs started just before it, on any resource. Default 10. 0 turns that off. |
 | `rest_seconds` | After a job waited the full maximum, later jobs on this resource start without this check for this long. Default: three times `max_wait_seconds`. 0 turns that off. |
 
-A calm first reading starts the job at once, with no sampling delay. On Windows the reading itself takes about a tenth of a second, and a few seconds more when the machine is nearly full, because the queue length then comes from PowerShell.
+A calm first reading starts the job at once, with no sampling delay. The exception is a job that follows others that started within `settle_seconds`: each of those counts as one fully used machine, fading to nothing, and if that adds up to the limit the job waits, for `settle_seconds` at most. Only measured load can make it wait longer. On Windows the reading itself takes about a tenth of a second, and a few seconds more when the machine is nearly full, because the queue length then comes from PowerShell. That time counts toward the maximum, which can be passed by one such reading.
 
 Load that outlasts one wait would otherwise cost a loop of jobs the full maximum every time, so it costs one wait and then the resource rests. Memory pressure is still checked during the rest.
 
@@ -257,7 +257,9 @@ Some heavy programs are started directly, where no check or script name gives th
 
 Arguments match whole words, or up to an equals sign. Anything after a bare `--` belongs to the program's own script and is not looked at. An entry with a malformed field is ignored as a whole. List only programs whose arguments tell heavy work from light work; a tool that encodes for an hour and reads a header with the same flags does not belong here.
 
-The guard sees through `timeout`, `nice`, `ionice`, `env`, `nohup`, `setsid`, `stdbuf`, `time`, `systemd-run --scope` and `bash -c`, and through a variable set to plain text earlier in the same command (`B=/opt/blender/blender; "$B" -b scene.blend`). It never matches text in quotes, heredocs or another command's arguments. It cannot see a program that is started by a script file, by `xargs`, or through a path that comes from a sourced file.
+The guard queues a program only when the command line starts it directly and plainly. It sees through `timeout`, `nice`, `ionice`, `env`, `nohup`, `setsid`, `stdbuf`, `time` and `systemd-run --scope`. The program is written out, or held by a variable that the command line sets once, to plain text, in a statement of its own that always runs (`B=/opt/blender/blender; "$B" -b scene.blend`). Loops, conditions and subshells are fine around the launch, not around the assignment.
+
+Everything else runs exactly as written, without a slot: a program inside `bash -c`, a script file, a shell function, `eval` or `xargs`, in an array, or behind a variable that is exported, set twice or computed; and one whose input cannot be told from the command line, such as `<&3`, or a loop or subshell that is fed by a pipe or a file. Text in quotes, heredocs and another command's arguments never matches. The load limits above still take such work into account, because they measure the whole machine.
 
 A matched program runs with `--durable`, in foreground and background shells alike, because it runs for minutes and any shell can reach a limit first. What the agent sees:
 
@@ -265,7 +267,7 @@ A matched program runs with `--durable`, in foreground and background shells ali
 - **The shell ends first:** its output stops there, and the job carries on, queued or running. The lines with the job directory were printed to stderr at the start, so they are in the shell's output or in the file that `2>&1` sent it to. A filter such as `2>&1 | grep OK` hides them; `admission jobs` lists the job all the same. `admission attach <job-dir>` shows all of the output.
 - **The agent stops its background shell on purpose:** the job still carries on. `admission cancel <job-dir>` stops it.
 
-Claude Code also gets a note with these commands. A program that reads the shell's own input, through a pipe, `<` or a heredoc, is queued without `--durable`, because a durable job has no input. One that is given a process substitution, `<(...)`, is not queued.
+Claude Code also gets a note with these commands. A program with an input of its own, through a pipe, `<` or a heredoc, is queued without `--durable`, because a durable job has no input. One that is given a process substitution, `<(...)`, is not queued.
 
 ### Which shells
 
@@ -300,9 +302,10 @@ The queue is plain files on one machine, designed so that no crash can wedge it:
 - **FIFO tickets.** Joining the queue writes a ticket file whose name starts with a millisecond timestamp; lexical filename order is enqueue order. A new ticket always sorts behind the waiting ones, also when the clock was set back.
 - **One lock for taking a slot.** The last look at the queue and the entry in the `held/` directory happen under a lock that lasts milliseconds, so two waiters cannot take the same slot. A process that dies with the lock blocks nobody. A job that has started never loses its slot to a ticket that sorts earlier.
 - **Older copies.** A Harnery from before this lock can share the queue. When it reaches for the same slot at the same moment, it yields; if its job already runs, the newer copy waits.
-- **Pruning dead entries.** Every participant prunes entries whose process is gone whenever it looks at the queue. Entries record when their process started, so a PID that was reused counts as gone, and a job whose process is verified keeps its slot however long it queued and runs. Where the start time cannot be read, entries expire after 6 hours. An entry also records the command that runs in the slot, and stays while either process lives: a wrapper or supervisor killed by force does not free the slot under a running command. Older copies look only at the wrapper's PID. When both are gone, the slot frees as soon as anyone else looks; no daemon, no manual cleanup.
+- **Pruning dead entries.** Every participant prunes entries whose process is gone whenever it looks at the queue. Entries record when their process started, so a PID that was reused counts as gone, and a job whose process is verified keeps its slot however long it queued and runs. Where the start time cannot be read, entries expire after 6 hours. An entry also records the command that runs in the slot, and stays while either process lives: a wrapper or supervisor killed by force does not free the slot under a running command. If that part of the entry could not be written, the job's own record is used instead. Older copies look only at the wrapper's PID. When both are gone, the slot frees as soon as anyone else looks; no daemon, no manual cleanup.
+- **Different settings.** Load limits belong to the caller. Where projects share a resource, a job without limits can take a free slot while an earlier job with limits waits for load to ease.
 - **Advisory, single-machine scope.** Only processes that opt in by wrapping themselves participate, and the state is local files, so the protocol coordinates one machine only. It is a cooperation mechanism, not a lock a hostile process cannot bypass.
-- **Lost directories.** A holder puts its entry back within seconds if something removes it, and a waiter that finds the directories gone recreates them and gives holders that time. Every wait ends at its limit.
+- **Lost directories.** A holder puts its entry back within seconds if something removes it, and a waiter that finds the directories gone recreates them and gives holders that time. So does a new job when only `held/` is missing. When the whole directory of a resource is removed, a new job cannot tell it from a first use, and can start beside a holder that has not restored its entry yet. A directory that cannot be read counts as unknown, not as empty. Every wait ends at its limit.
 - **State location.** Queue state lives under `/tmp/harnery-admission` on Linux and macOS (the system temp directory on Windows), or the directory named by the `HARNERY_ADMISSION_DIR` environment variable. The default is the literal `/tmp` rather than `$TMPDIR` because agent sandboxes often give each session a private `TMPDIR`, and a queue there would admit every session on its own. Because it sits in the temp directory, it is cleared on reboot, which is correct: stale queue state must not outlive the boot.
 
 ## Examples

@@ -10,6 +10,8 @@
  *   Windows the reading itself takes about 0.1 s, longer when nearly full.
  * - A high first reading is checked again over a few seconds, because one
  *   sample can land on a spike.
+ * - Beside jobs that started moments ago it waits a few seconds, until a
+ *   reading can show them. Only measured load can hold it for longer.
  * - After the configured maximum the job starts anyway, and the next ones on
  *   that resource skip the processor check for a while: load that outlasted
  *   one hold would otherwise cost every job in a loop the full maximum.
@@ -36,7 +38,7 @@ export interface CpuHoldConfig {
   release_per_cpu?: number;
   /** How long readings stay high before it counts as a hold, and how long a window decides the release. */
   sustained_seconds?: number;
-  /** How long a started job counts as load that readings may not show yet. */
+  /** The longest wait for a reading that can show the jobs started just before. 0 turns it off. */
   settle_seconds?: number;
   /**
    * After a hold reached its maximum, jobs on this resource start without one
@@ -71,7 +73,7 @@ export interface HoldState {
 
 export interface HoldCheck {
   start: boolean;
-  /** Present once a hold is established; absent while a high reading is being confirmed. */
+  /** Present once a hold is established; absent during the few seconds before one. */
   hold?: HoldState;
   /** The job starts although the machine is still over a limit. */
   gaveUp?: HoldState;
@@ -121,6 +123,7 @@ export class AdmissionHold {
   private readonly seam: HoldSeam;
   private samples: { at: number; value: number }[] = [];
   private highSince: number | undefined;
+  private settlingSince: number | undefined;
   private pausedAt: number | undefined;
   private pausedFor: HoldReason[] = [];
 
@@ -175,8 +178,9 @@ export class AdmissionHold {
    */
   async check(startedAgesMs: () => number[], cpuResting = false): Promise<HoldCheck> {
     this.settle(true);
-    const over: HoldState[] = [];
+    const over: (Omit<HoldState, "remainingMs"> & { maxSeconds: number })[] = [];
     let confirming = false;
+    let settling = false;
     let pollMs = 1_000;
 
     const memory = this.settings.memory;
@@ -187,7 +191,7 @@ export class AdmissionHold {
           reason: "memory",
           value,
           limit: memory.psi_full_avg10,
-          remainingMs: memory.max_wait_seconds * 1_000 - this.blockedMs,
+          maxSeconds: memory.max_wait_seconds,
         });
       }
     }
@@ -197,37 +201,43 @@ export class AdmissionHold {
       const reading = await this.seam.cpu();
       if (reading) {
         pollMs = reading.intervalMs;
-        const settleMs = Math.max(
-          (cpu.settle_seconds ?? DEFAULT_SETTLE_SECONDS) * 1_000,
-          reading.lagMs,
-        );
-        // A job that started moments ago may not have reached its full size, so
-        // count it as one full machine and let that fade as the reading catches up.
-        let value = reading.runnablePerCpu;
-        for (const age of startedAgesMs()) {
-          if (age >= 0 && age < settleMs) value += 1 - age / settleMs;
-        }
-        const verdict = this.cpuVerdict(cpu, value);
+        const verdict = this.cpuVerdict(cpu, reading.runnablePerCpu);
         if (verdict.over) {
           over.push({
             reason: "cpu",
             value: verdict.value,
             limit: cpu.runnable_per_cpu,
-            remainingMs: cpu.max_wait_seconds * 1_000 - this.blockedMs,
+            maxSeconds: cpu.max_wait_seconds,
           });
           confirming = verdict.confirming;
+        } else {
+          const leftMs = Math.min(
+            this.settlingLeftMs(cpu, reading.runnablePerCpu, startedAgesMs()),
+            cpu.max_wait_seconds * 1_000 - this.blockedMs,
+          );
+          settling = leftMs > 0;
+          if (settling) pollMs = Math.min(pollMs, Math.max(10, leftMs));
         }
       }
     }
 
-    const holding = over.filter((state) => state.remainingMs > 0);
+    // The reading can have taken seconds itself.
+    this.settle(true);
+    const states = over.map(
+      ({ maxSeconds, ...state }): HoldState => ({
+        ...state,
+        remainingMs: maxSeconds * 1_000 - this.blockedMs,
+      }),
+    );
+    const holding = states.filter((state) => state.remainingMs > 0);
     this.pausedFor = holding.map((state) => state.reason);
-    if (holding.length === 0) {
+    if (settling) this.pausedFor.push("cpu");
+    if (holding.length === 0 && !settling) {
       this.settle(false);
       return {
         start: true,
         pollMs,
-        ...(over[0] ? { gaveUp: over[0] } : {}),
+        ...(states[0] ? { gaveUp: states[0] } : {}),
         ...(over.some((state) => state.reason === "cpu") ? { cpuGaveUp: true } : {}),
       };
     }
@@ -237,6 +247,24 @@ export class AdmissionHold {
       pollMs: Math.min(pollMs, ...holding.map((state) => Math.max(10, state.remainingMs))),
       ...(shown ? { hold: shown } : {}),
     };
+  }
+
+  /**
+   * How much longer to wait for the jobs that started moments ago. A reading
+   * may not show them yet, so each counts as one full machine, fading to
+   * nothing. This is a guess, so one ticket never waits for it longer than
+   * `settle_seconds` in all.
+   */
+  private settlingLeftMs(cpu: CpuHoldConfig, measured: number, startedAgesMs: number[]): number {
+    const now = this.seam.now();
+    const settleMs = (cpu.settle_seconds ?? DEFAULT_SETTLE_SECONDS) * 1_000;
+    let expected = measured;
+    for (const age of startedAgesMs) {
+      if (age >= 0 && age < settleMs) expected += 1 - age / settleMs;
+    }
+    if (expected < cpu.runnable_per_cpu) return 0;
+    this.settlingSince ??= now;
+    return this.settlingSince + settleMs - now;
   }
 
   private cpuVerdict(

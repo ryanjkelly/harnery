@@ -65,6 +65,7 @@ import {
   type HoldState,
 } from "./admission-hold.ts";
 import { tryAdmissionLock } from "./admission-lock.ts";
+import { readJobStatus } from "./durable-job.ts";
 import { coordEnv } from "./env.ts";
 import { processMayBeAlive } from "./process-alive.ts";
 import { processDefunct, processRun, startToken } from "./process-identity.ts";
@@ -231,10 +232,14 @@ const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 const UNPARSEABLE_GRACE_MS = 60 * 1000;
 /** How long to retry a file another process has open. */
 const BUSY_FILE_MS = 2_000;
+/** How long until an entry that could not be deleted is tried again. */
+const REMOVE_RETRY_MS = 1_000;
 /** Sorts a held entry before any name an older copy can write. */
 const HELD_PREFIX = "0000000000000-";
 /** How often a holder checks that its entry is still there and complete. */
 const HOLDER_CHECK_MS = 5_000;
+/** How long an emptied queue admits nobody, so that live holders can restore their entries. */
+const QUIET_MS = 2 * HOLDER_CHECK_MS;
 /** How long to compete for the lock before looking at the queue again. */
 const LOCK_WAIT_MS = 1_000;
 const LOCK_POLL_MS = 10;
@@ -242,17 +247,33 @@ const LOCK_POLL_MS = 10;
 const OLDER_COPY_MS = 1_000;
 const REST_FILENAME = "load-rest.json";
 
-/** Delete a queue entry. Windows can refuse for a moment while a peer reads it. */
-function removeEntry(path: string): void {
-  const deadline = performance.now() + BUSY_FILE_MS;
+/** Entries that could not be deleted yet, each with the timer that tries again. */
+const undeleted = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * Delete a queue entry. Windows can refuse for a moment while a peer reads it.
+ * One that stays would keep its place for as long as this process lives, so a
+ * refusal is tried again until it works or the entry is written anew.
+ */
+function removeEntry(path: string, waitMs = BUSY_FILE_MS): void {
+  clearTimeout(undeleted.get(path));
+  undeleted.delete(path);
+  const deadline = performance.now() + waitMs;
   while (true) {
     try {
       unlinkSync(path);
       return;
     } catch (error) {
-      // Anything but a busy file means a peer already pruned it.
-      if (!isBusyFileError(error) || performance.now() >= deadline) return;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      // A peer already pruned it.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      if (isBusyFileError(error) && performance.now() < deadline) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        continue;
+      }
+      const retry = setTimeout(() => removeEntry(path, 0), REMOVE_RETRY_MS);
+      retry.unref();
+      undeleted.set(path, retry);
+      return;
     }
   }
 }
@@ -274,6 +295,8 @@ function ensureDirs(config: AdmissionConfig): boolean {
 }
 
 function writeEntry(dir: string, name: string, entry: AdmissionEntry): void {
+  clearTimeout(undeleted.get(join(dir, name)));
+  undeleted.delete(join(dir, name));
   writeWhole(dir, name, entry);
 }
 
@@ -320,11 +343,12 @@ interface LiveEntry {
   entry: AdmissionEntry;
 }
 
-/** List live entries in lexical (= enqueue) order, pruning dead-PID, expired,
- * and torn files as a side effect. Every participant prunes, so a crashed
- * holder's slot frees as soon as anyone else looks. */
 type PruneReason = Extract<AdmissionHistoryOutcome, "abandoned" | "expired">;
 
+/** List live entries in lexical (= enqueue) order, pruning dead-PID, expired,
+ * and torn files as a side effect. Every participant prunes, so a crashed
+ * holder's slot frees as soon as anyone else looks. Throws when the directory
+ * is there but cannot be listed: that is not the same as empty. */
 function listLive(
   dir: string,
   ttlMs: number,
@@ -335,8 +359,9 @@ function listLive(
     names = readdirSync(dir)
       .filter((name) => name.endsWith(".json"))
       .sort();
-  } catch {
-    return [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
   const now = Date.now();
   const live: LiveEntry[] = [];
@@ -401,6 +426,12 @@ function listLive(
     }
     const age = now - Date.parse(entry.created_at);
     const run = runOf(entry);
+    if (run === "gone" && !entry.child && entry.job_dir) {
+      // The supervisor may have died before it could add its command here. The
+      // job's own record names it as well.
+      const child = readJobStatus(entry.job_dir)?.child;
+      if (child) entry.child = child;
+    }
     const childRun = entry.child ? runOf(entry.child) : "gone";
     const dead = run === "gone" && childRun === "gone";
     const verified = run === "same" || childRun === "same";
@@ -449,6 +480,15 @@ function readChild(value: unknown): Pick<AdmissionEntry, "child"> {
   return typeof pid === "number"
     ? { child: { pid, ...(typeof start === "string" ? { start } : {}) } }
     : {};
+}
+
+/** The live entries, or none when the directory cannot be listed. For reports and estimates. */
+function listReadable(...args: Parameters<typeof listLive>): LiveEntry[] {
+  try {
+    return listLive(...args);
+  } catch {
+    return [];
+  }
 }
 
 /** Note that a processor hold on this resource reached its maximum. */
@@ -532,7 +572,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 function startedAges(dir: string, ttlMs: number): number[] {
   const now = Date.now();
   return listAdmissionResources(dir).flatMap((resource) =>
-    listLive(join(dir, resource, "held"), ttlMs)
+    listReadable(join(dir, resource, "held"), ttlMs)
       .map(({ entry }) => now - Date.parse(entry.acquired_at ?? entry.created_at))
       .filter((age) => !Number.isNaN(age)),
   );
@@ -550,6 +590,10 @@ export async function acquireAdmission(
   if (!Number.isInteger(config.capacity) || config.capacity < 1) {
     throw new Error(`admission capacity must be a positive integer, got ${config.capacity}`);
   }
+  // A queue that was used before has a directory for held entries. If it is
+  // gone, somebody removed it, and live holders have yet to restore theirs.
+  const emptied =
+    existsSync(join(config.dir, config.resource, "lock")) && !existsSync(heldDir(config));
   ensureDirs(config);
   const pollMs = config.pollMs ?? DEFAULT_POLL_MS;
   const ttlMs = config.ttlMs ?? DEFAULT_TTL_MS;
@@ -584,7 +628,7 @@ export async function acquireAdmission(
     ...(gate && gate.heldMs.cpu >= 1 ? { cpu_wait_ms: Math.round(gate.heldMs.cpu) } : {}),
   });
   // Behind every waiting ticket, also when the clock was set back since.
-  const newest = listLive(tickets, ttlMs, onPrune).at(-1)?.name ?? "";
+  const newest = listReadable(tickets, ttlMs, onPrune).at(-1)?.name ?? "";
   const stamp = Math.max(Date.now(), (nameStamp(newest) || 0) + 1);
   const myName = `${String(stamp).padStart(13, "0")}-${process.pid}-${randomUUID().slice(0, 8)}.json`;
   const heldName = `${HELD_PREFIX}${myName}`;
@@ -623,6 +667,10 @@ export async function acquireAdmission(
     await sleep(ms, options.signal);
   };
 
+  /** Without an entry of this job's own, left by a try that could not delete it. */
+  const heldByOthers = (): LiveEntry[] =>
+    listLive(held, ttlMs, onPrune).filter(({ name }) => name !== heldName);
+
   /** Take the slot if it is still free. Undefined when it is not, or the lock is busy. */
   const takeSlot = async (): Promise<Date | undefined> => {
     const lockDir = join(config.dir, config.resource, "lock");
@@ -637,7 +685,7 @@ export async function acquireAdmission(
       const ahead = listLive(tickets, ttlMs, onPrune);
       const myIndex = ahead.findIndex((ticket) => ticket.name === myName);
       ahead.length = Math.max(0, myIndex);
-      const holders = listLive(held, ttlMs, onPrune);
+      const holders = heldByOthers();
       const room = sharedCapacity(config.capacity, [...ahead, ...holders]);
       if (myIndex === -1 || myIndex >= room - holders.length) return undefined;
       const acquiredAt = new Date();
@@ -647,7 +695,7 @@ export async function acquireAdmission(
       // this entry it leaves; if it had settled before, this job has to wait.
       const settled = performance.now() + OLDER_COPY_MS;
       while (true) {
-        const others = listLive(held, ttlMs, onPrune).filter(({ name }) => name !== heldName);
+        const others = heldByOthers();
         if (others.length < room) break;
         if (others.every((other) => other.entry.acquired_at) || performance.now() >= settled) {
           removeEntry(join(held, heldName));
@@ -720,7 +768,7 @@ export async function acquireAdmission(
     };
   };
 
-  let quietUntil = 0;
+  let quietUntil = emptied ? performance.now() + QUIET_MS : 0;
   let holdersBefore: LiveEntry[] = [];
   try {
     while (true) {
@@ -728,16 +776,18 @@ export async function acquireAdmission(
         recordUnadmitted("cancelled");
         throw new AdmissionAbortedError(config.resource);
       }
+      let liveHeld: LiveEntry[];
+      let liveTickets: LiveEntry[];
       try {
         // Somebody removed the queue's directories. Give live holders time to
         // put their entries back before believing that nobody holds a slot.
-        if (ensureDirs(config)) quietUntil = performance.now() + 2 * HOLDER_CHECK_MS;
+        if (ensureDirs(config)) quietUntil = performance.now() + QUIET_MS;
+        liveHeld = heldByOthers();
+        liveTickets = listLive(tickets, ttlMs, onPrune);
       } catch (error) {
         await lookAgain(pollMs, holdersBefore, error);
         continue;
       }
-      const liveHeld = listLive(held, ttlMs, onPrune);
-      const liveTickets = listLive(tickets, ttlMs, onPrune);
       holdersBefore = liveHeld;
       const myIndex = liveTickets.findIndex((ticket) => ticket.name === myName);
       if (myIndex === -1) {
@@ -850,8 +900,8 @@ export function admissionStatus(
     recordPruned(historyDir, config.resource, entry, reason);
   return {
     resource: config.resource,
-    holders: listLive(heldDir(full), ttlMs, onPrune).map((holderEntry) => holderEntry.entry),
-    waiters: listLive(ticketsDir(full), ttlMs, onPrune).map((ticket) => ticket.entry),
+    holders: listReadable(heldDir(full), ttlMs, onPrune).map((holderEntry) => holderEntry.entry),
+    waiters: listReadable(ticketsDir(full), ttlMs, onPrune).map((ticket) => ticket.entry),
   };
 }
 

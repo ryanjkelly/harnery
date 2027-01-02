@@ -49,6 +49,33 @@ test("a file cut short by a crash blocks for a minute, not for ever", () => {
   expect(tryAdmissionLock(dir)).toBeDefined();
 });
 
+test("an owner record without a usable time is judged by the age of its file", () => {
+  // A live process without a start time to compare, and records that name nobody.
+  const live = { pid: process.pid };
+  for (const body of [{}, { at: null }, live, { ...live, at: "x" }, { ...live, at: 9e15 }]) {
+    const dir = lockDir();
+    const path = join(dir, "00000003");
+    writeFileSync(path, JSON.stringify(body));
+    expect(tryAdmissionLock(dir)).toBeUndefined();
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(path, old, old);
+    expect(tryAdmissionLock(dir)).toBeDefined();
+  }
+});
+
+test("a failed look right after taking the lock gives it back", () => {
+  const dir = lockDir();
+  let looks = 0;
+  const failing = () => {
+    looks += 1;
+    if (looks === 2) throw Object.assign(new Error("EIO"), { code: "EIO" });
+    return { last: 0, free: true };
+  };
+  expect(() => tryAdmissionLock(dir, failing)).toThrow("EIO");
+  expect(readdirSync(dir)).toEqual(["00000001.free"]);
+  expect(tryAdmissionLock(dir)).toBeDefined();
+});
+
 test("old turns are cleared away", () => {
   const dir = lockDir();
   for (let i = 0; i < 60; i++) tryAdmissionLock(dir)?.();

@@ -60,22 +60,25 @@ function readTurns(dir: string): Turns {
 }
 
 function ownerGone(path: string): boolean {
-  let owner: { pid?: unknown; start?: unknown; at?: unknown };
+  let owner: { pid?: unknown; start?: unknown; at?: unknown } | undefined;
   try {
     owner = JSON.parse(readFileSync(path, "utf8")) as typeof owner;
   } catch {
     // Ended meanwhile, or never finished where hard links are missing.
+  }
+  let age = Date.now() - (typeof owner?.at === "number" ? owner.at : Number.NaN);
+  if (!(age >= 0)) {
+    // No time in it, or one that is still to come: the file has its own.
     try {
-      return Date.now() - statSync(path).mtimeMs > UNVERIFIED_MS;
+      age = Date.now() - statSync(path).mtimeMs;
     } catch {
       return false;
     }
   }
-  const age = Date.now() - Number(owner?.at);
   if (typeof owner?.pid !== "number") return age > UNVERIFIED_MS;
   if (!processMayBeAlive(owner.pid) || processDefunct(owner.pid)) return true;
   const run = processRun(owner.pid, typeof owner.start === "string" ? owner.start : undefined);
-  return run === "different" || (run === "unknown" && !(age <= UNVERIFIED_MS));
+  return run === "different" || (run === "unknown" && age > UNVERIFIED_MS);
 }
 
 /** Create `path` with its content in one step; false when it already exists. */
@@ -116,17 +119,24 @@ function endTurn(dir: string, turn: number): void {
   }
 }
 
-/** Take the lock if nobody has it. Returns what gives it back, or undefined. */
-export function tryAdmissionLock(dir: string): (() => void) | undefined {
+/** Take the lock if nobody has it. Returns what gives it back, or undefined. Tests inject `look`. */
+export function tryAdmissionLock(dir: string, look = readTurns): (() => void) | undefined {
   mkdirSync(dir, { recursive: true });
-  const before = readTurns(dir);
+  const before = look(dir);
   if (!before.free && !ownerGone(join(dir, fileName(before.last)))) return undefined;
   const mine = before.last + 1;
   const start = startToken(process.pid);
   const body = JSON.stringify({ pid: process.pid, ...(start ? { start } : {}), at: Date.now() });
   if (!createWhole(join(dir, fileName(mine)), body)) return undefined;
   // The number can be an old one, when this process was paused since it looked.
-  const after = readTurns(dir);
+  let after: Turns;
+  try {
+    after = look(dir);
+  } catch (error) {
+    // Nobody will hear of this turn, so nobody else would end it.
+    endTurn(dir, mine);
+    throw error;
+  }
   if (after.last !== mine || after.free) {
     removeTempFile(join(dir, fileName(mine)));
     return undefined;

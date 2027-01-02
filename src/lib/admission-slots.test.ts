@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -22,6 +23,7 @@ import {
   admissionStatus,
 } from "./admission.ts";
 import type { CpuLoadReading } from "./cpu-load.ts";
+import { writeJobStatus } from "./durable-job.ts";
 import { startToken } from "./process-identity.ts";
 
 const roots: string[] = [];
@@ -228,6 +230,35 @@ describe("a holder that dies before its command", () => {
     },
   );
 
+  test("a command known only from the job's own record keeps the slot too", async () => {
+    const config = queue();
+    const command = bystander();
+    const job_dir = join(config.dir, "job");
+    mkdirSync(job_dir);
+    const start = startToken(command);
+    const now = new Date().toISOString();
+    writeJobStatus(job_dir, {
+      schema_version: 1,
+      job_id: "job",
+      pid: 1,
+      state: "running",
+      started_at: now,
+      updated_at: now,
+      child: { pid: command, ...(start ? { start } : {}) },
+    });
+    seedHeld(config, { pid: await gonePid(), job_dir });
+    expect(admissionStatus(config).holders).toMatchObject([
+      { child: { pid: command }, unsupervised: true },
+    ]);
+    expect(await outcome(acquireAdmission(config, { label: "next", timeoutMs: 100 }))).toBe(
+      "AdmissionTimeoutError",
+    );
+    children[0]?.kill("SIGKILL");
+    expect(await outcome(acquireAdmission(config, { label: "next", timeoutMs: 5_000 }))).toBe(
+      "started",
+    );
+  });
+
   test("the handle records the command", async () => {
     const config = queue();
     const handle = await acquireAdmission(config, { label: "job" });
@@ -258,6 +289,53 @@ describe("queue directories that disappear", () => {
     expect(await outcome(wait)).toBe("AdmissionTimeoutError");
     expect(performance.now() - started).toBeLessThan(1_000);
   });
+
+  test("held/ removed: a newcomer waits until the holder is back", async () => {
+    const config = queue();
+    const holder = await acquireAdmission(config, { label: "holder" });
+    const held = join(config.dir, "res", "held");
+    renameSync(held, join(config.dir, "moved"));
+    expect(await outcome(acquireAdmission(config, { label: "newcomer", timeoutMs: 300 }))).toBe(
+      "AdmissionTimeoutError",
+    );
+    holder.release();
+  });
+
+  // Windows and root ignore these permissions.
+  const PERMISSIONS = process.platform !== "win32" && process.getuid?.() !== 0;
+
+  test.if(PERMISSIONS)("held/ that cannot be listed is not an empty one", async () => {
+    const config = queue();
+    const holder = await acquireAdmission(config, { label: "holder" });
+    const held = join(config.dir, "res", "held");
+    chmodSync(held, 0o333);
+    const waiting = acquireAdmission(config, { label: "next", timeoutMs: 100 });
+    const error = await waiting.then(
+      () => undefined,
+      (reason: NodeJS.ErrnoException) => reason,
+    );
+    chmodSync(held, 0o755);
+    expect(error?.code).toBe("EACCES");
+    expect(labels(config)).toEqual(["holder"]);
+    holder.release();
+  });
+
+  test.if(PERMISSIONS)(
+    "a release that could not delete its entry tries again",
+    async () => {
+      const config = queue();
+      const holder = await acquireAdmission(config, { label: "holder" });
+      const held = join(config.dir, "res", "held");
+      chmodSync(held, 0o555);
+      holder.release();
+      chmodSync(held, 0o755);
+      expect(labels(config)).toEqual(["holder"]);
+      expect(await outcome(acquireAdmission(config, { label: "next", timeoutMs: 5_000 }))).toBe(
+        "started",
+      );
+    },
+    15_000,
+  );
 
   test("the whole queue removed: a waiter keeps waiting, and a holder comes back", async () => {
     const config = queue();

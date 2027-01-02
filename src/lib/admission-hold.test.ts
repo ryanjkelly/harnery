@@ -24,6 +24,8 @@ function simulate(
     memory?: (seconds: number) => number | undefined;
     ages?: (seconds: number) => number[];
     lagMs?: number;
+    /** How long a reading takes. */
+    slowMs?: number;
   },
 ) {
   let at = 0;
@@ -32,6 +34,7 @@ function simulate(
     now: () => at,
     memory: () => machine.memory?.(seconds()),
     cpu: async (): Promise<CpuLoadReading | undefined> => {
+      at += machine.slowMs ?? 0;
       const runnablePerCpu = machine.load?.(seconds());
       return runnablePerCpu === undefined
         ? undefined
@@ -129,12 +132,31 @@ describe("processor hold", () => {
     expect(run.seconds).toBeLessThan(10);
   });
 
-  test("a lagging source counts a new job for as long as it lags", async () => {
-    const ages = (s: number) => [20_000 + s * 1_000, 20_000 + s * 1_000];
-    const prompt = simulate({ cpu: CPU }, { load: () => 0.8, ages });
-    expect((await prompt.untilStart()).seconds).toBe(0);
-    const lagging = simulate({ cpu: CPU }, { load: () => 0.8, ages, lagMs: 60_000 });
-    expect((await lagging.untilStart()).seconds).toBeGreaterThan(0);
+  test("jobs that started moments ago delay the next one by seconds, whatever the source", async () => {
+    // More jobs keep starting, so the guess alone would never let this one go.
+    const crowd = () => [0, 0, 0];
+    for (const lagMs of [0, 60_000]) {
+      const run = await simulate(
+        { cpu: { ...CPU, settle_seconds: 8 } },
+        { load: () => 1.5, ages: crowd, lagMs },
+      ).untilStart();
+      expect(run).toEqual({ seconds: 8, announced: [], gaveUp: undefined });
+    }
+  });
+
+  test("the time a reading takes counts toward the maximum", async () => {
+    const run = await simulate(
+      { cpu: { ...CPU, max_wait_seconds: 20 } },
+      { load: () => 4, slowMs: 9_900 },
+    ).untilStart();
+    // The reading that passes the limit is the last one.
+    expect(run.gaveUp?.reason).toBe("cpu");
+    expect(run.seconds).toBeLessThan(30);
+    const once = await simulate(
+      { cpu: { ...CPU, max_wait_seconds: 9 } },
+      { load: () => 4, slowMs: 9_900 },
+    ).untilStart();
+    expect(once.seconds).toBe(9.9);
   });
 });
 
@@ -142,11 +164,11 @@ describe("two heavy jobs at a time", () => {
   const PAIR = { ...CPU, runnable_per_cpu: 2, release_per_cpu: 1.5, sustained_seconds: 15 };
 
   test("the second starts beside one healthy job, alone or next to a type check", async () => {
-    for (const load of [0.96, 1.21, 1.59]) {
+    for (const load of [1, 1.2, 1.6]) {
       const run = await simulate({ cpu: PAIR }, { load: () => load }).untilStart();
       expect(run).toEqual({ seconds: 0, announced: [], gaveUp: undefined });
     }
-    // The same average as 1.59, made of samples that a 2.6 spike lands on.
+    // The same average as 1.6, made of samples that a 2.6 spike lands on.
     const samples = [2.6, 1.3, 1.5, 1.4, 1.5, 1.3, 1.5];
     const spiky = (s: number) => samples[Math.round(s * 2) % samples.length] as number;
     const run = await simulate({ cpu: PAIR }, { load: spiky }).untilStart();
@@ -155,11 +177,23 @@ describe("two heavy jobs at a time", () => {
   });
 
   test("right after the first one started, the second waits seconds and is not held", async () => {
-    for (const load of [0.96, 1.21, 1.59]) {
+    for (const load of [1, 1.2, 1.6]) {
       const ages = (s: number) => [1_000 + s * 1_000];
       const run = await simulate({ cpu: PAIR }, { load: () => load, ages }).untilStart();
       expect(run.announced).toEqual([]);
       expect(run.seconds).toBeLessThan(15);
+    }
+  });
+
+  test("two fresh holders on a healthy machine cost the next job seconds, not the maximum", async () => {
+    // Between the release level and the limit, where a hold would not end by itself.
+    for (const lagMs of [0, 60_000]) {
+      const ages = (s: number) => [s * 1_000, s * 1_000];
+      const run = await simulate({ cpu: PAIR }, { load: () => 1.56, ages, lagMs }).untilStart();
+      expect(run.announced).toEqual([]);
+      expect(run.gaveUp).toBeUndefined();
+      expect(run.seconds).toBeGreaterThan(0);
+      expect(run.seconds).toBeLessThanOrEqual(10);
     }
   });
 
@@ -256,7 +290,7 @@ describe("holding at the front of the queue", () => {
   test("with two slots, a second job starts beside a healthy one and a third waits", async () => {
     const config = queue(2);
     const options = (label: string): AdmissionAcquireOptions => {
-      const base = loaded(label, { now: 1.59 });
+      const base = loaded(label, { now: 1.6 });
       return {
         ...base,
         timeoutMs: 200,
